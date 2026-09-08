@@ -1,0 +1,58 @@
+package main
+
+import (
+	"fmt"
+	"fundmanagementbackend/internal/services"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"go.uber.org/zap"
+)
+
+func loggingMiddleware(logger *zap.Logger) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+
+			start := time.Now()
+
+			next.ServeHTTP(w, r)
+
+			duration := time.Since(start)
+
+			logger.Info("HTTP request",
+				zap.String("method", r.Method),
+				zap.String("path", r.URL.Path),
+				zap.String("remote_ip", r.RemoteAddr),
+				zap.Duration("duration", duration),
+			)
+		})
+	}
+}
+
+func main() {
+
+	services.LoadConfiguration()
+	// creating logger
+	logger, err := zap.NewProduction()
+	if err != nil {
+		slog.Error("Failed to create logger", "error", err)
+		return
+	}
+	defer logger.Sync()
+	 // flushes buffer, if any
+	services.ConnectToDatabase()
+	// services.SynchronizeDatabase()
+
+	router := chi.NewRouter()
+	router.Use(loggingMiddleware(logger))
+	slog.Info("Starting server on :8080")
+
+	router.Get("/", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, "Hello, World!")
+	})
+
+	http.ListenAndServe(":8080", router)
+}
