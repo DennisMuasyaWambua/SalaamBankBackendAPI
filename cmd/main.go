@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"fundmanagementbackend/internal/routes"
 	"fundmanagementbackend/internal/services"
 	"log/slog"
 	"net/http"
@@ -42,9 +43,10 @@ func main() {
 		return
 	}
 	defer logger.Sync()
-	 // flushes buffer, if any
+	// flushes buffer, if any
 	services.ConnectToDatabase()
-	// services.SynchronizeDatabase()
+	services.SynchronizeDatabase()
+	services.SeedRolesAndUser()
 
 	router := chi.NewRouter()
 	router.Use(loggingMiddleware(logger))
@@ -52,7 +54,9 @@ func main() {
 
 	router.Get("/", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, "Hello, World!")
+		slog.Info("Received request", "method", r.Method, "path", r.URL.Path)
 	})
+	routes.RegisterRoutes(router)
 
 	http.ListenAndServe(":8080", router)
 }

@@ -4,8 +4,10 @@ import (
 	"log/slog"
 	"os"
 
+	"fundmanagementbackend/internal/models"
+
 	"github.com/joho/godotenv"
-	
+
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
@@ -18,10 +20,10 @@ func LoadConfiguration() {
 	if err != nil {
 		slog.Error("Error loading .env file")
 	}
-	
+
 }
 func ConnectToDatabase() {
-	dsn := os.Getenv("DB_DSAN_URL")
+	dsn := os.Getenv("DB_DSN_URL")
 	if dsn == "" {
 		slog.Error("Database DSN not found in environment variables")
 	}
@@ -30,15 +32,47 @@ func ConnectToDatabase() {
 	if err != nil {
 		slog.Error("Failed to connect to database", "error", err)
 	}
+	slog.Info("Successfully connected to the database")
 }
 
 func SynchronizeDatabase() {
 	// Synchronize the database schema with the models
-	err := DB.AutoMigrate()
+	err := DB.AutoMigrate(&models.User{},
+		&models.Role{},
+		&models.ClientProfile{},
+		&models.Permission{},
+		&models.ClientIndividualDetail{},
+		&models.ClientCorporateDetail{},
+		&models.ClientIndividualDetail{},
+		&models.ClientProfile{},
+		&models.CorporateBeneficialOwner{},
+		&models.ClientBankAccount{},
+		&models.KycDocumentChecklist{},
+		&models.ClientInvestmentObjective{})
 	if err != nil {
 		slog.Error("Failed to synchronize database", "error", err)
 	}
+	slog.Info("Migrations applied successfully!")
 }
 
-func SeedRolesAndUser(){}
+func SeedRolesAndUser() {
+	roles := []models.Role{
+		{Name: "RISK"},
+		{Name: "ADMIN"},
+		{Name: "ACCOUNT"},
+		{Name: "FINANCE MANAGER"},
+		{Name: "LEGAL"},
+		{Name: "DIRECTOR"},
+		{Name: "DEFAULT USER"},
+		{Name: "CEO"},
+	}
 
+	for _, role := range roles {
+		if err := DB.Where("name = ?", role.Name).FirstOrCreate(&role).Error; err != nil {
+			slog.Error("Failed to seed role", "role", role.Name, "error", err)
+			return
+		}
+	}
+
+	slog.Info("Roles seeded successfully")
+}

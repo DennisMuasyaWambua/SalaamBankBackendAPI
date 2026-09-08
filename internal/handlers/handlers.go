@@ -10,11 +10,21 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
+func isSalaamEmail(email string) bool {
+	return email != "" && email[len(email)-15:] == "@salaaminvestments.com"
+}
+
 func ManualRegistrationHandler(w http.ResponseWriter, r *http.Request) {
 	var payload struct {
 		Name     string `json:"name"`
 		Email    string `json:"email"`
 		Password string `json:"password"`
+	}
+
+	if !isSalaamEmail(payload.Email) {
+		slog.Error("Invalid email domain", "email", payload.Email)
+		http.Error(w, "Invalid email domain. system is only available for Salaam Investment Bank staff.", http.StatusBadRequest)
+		return
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
@@ -43,6 +53,14 @@ func ManualRegistrationHandler(w http.ResponseWriter, r *http.Request) {
 		Email:    payload.Email,
 		Password: string(hashedPassword),
 	}
+
+	var defaultRole models.Role
+	if err := services.DB.Where("name = ?", "DEFAULT USER").First(&defaultRole).Error; err != nil {
+		slog.Error("Failed to find default user role", "error", err)
+		http.Error(w, "Internal server error", http.StatusInternalServerError)
+		return
+	}
+	user.RoleID = defaultRole.ID
 
 	err = services.DB.Create(&user).Error
 	if err != nil {
