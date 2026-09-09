@@ -1,0 +1,80 @@
+package handlers
+
+import (
+	"net/http"
+	"strconv"
+
+	"fundmanagementbackend/internal/services"
+
+	"github.com/go-chi/chi/v5"
+)
+
+// DashboardSummaryHandler GET /api/dashboard/summary
+func DashboardSummaryHandler(w http.ResponseWriter, r *http.Request) {
+	summary, err := services.BuildDashboardSummary()
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, summary)
+}
+
+// ListUsersHandler GET /api/admin/users
+func ListUsersHandler(w http.ResponseWriter, r *http.Request) {
+	users, err := services.ListUsers()
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, users)
+}
+
+// ListRolesHandler GET /api/admin/roles
+func ListRolesHandler(w http.ResponseWriter, r *http.Request) {
+	roles, err := services.ListRoles()
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, roles)
+}
+
+// ListPermissionsHandler GET /api/admin/permissions
+func ListPermissionsHandler(w http.ResponseWriter, r *http.Request) {
+	permissions, err := services.ListPermissions()
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, permissions)
+}
+
+// AssignRoleHandler PATCH /api/admin/users/{userID}/role
+func AssignRoleHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	userID, err := strconv.ParseInt(chi.URLParam(r, "userID"), 10, 64)
+	if err != nil {
+		writeMessage(w, http.StatusBadRequest, "User id must be a number")
+		return
+	}
+
+	var input struct {
+		Role string `json:"role"`
+	}
+	if err := decode(r, &input); err != nil {
+		writeError(w, err)
+		return
+	}
+
+	user, err := services.AssignRole(actor, userID, input.Role)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, user)
+}

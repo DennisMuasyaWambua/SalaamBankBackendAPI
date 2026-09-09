@@ -1,0 +1,103 @@
+package handlers
+
+import (
+	"net/http"
+	"strings"
+
+	"fundmanagementbackend/internal/services"
+
+	"github.com/go-chi/chi/v5"
+)
+
+// ListOrdersHandler GET /api/orders?status=
+func ListOrdersHandler(w http.ResponseWriter, r *http.Request) {
+	orders, err := services.ListOrders(r.URL.Query().Get("status"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, orders)
+}
+
+// CreateOrderHandler raises an order and opens its approval.
+// POST /api/orders
+func CreateOrderHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	var input services.CreateOrderInput
+	if err := decode(r, &input); err != nil {
+		writeError(w, err)
+		return
+	}
+
+	order, err := services.CreateOrder(actor, input)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, order)
+}
+
+// CheckOrderHandler POST /api/orders/{orderID}/check
+func CheckOrderHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	approval, err := services.CheckOrder(actor, chi.URLParam(r, "orderID"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, approval)
+}
+
+// ApproveOrderHandler POST /api/orders/{orderID}/approve
+func ApproveOrderHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	approval, err := services.ApproveOrder(actor, chi.URLParam(r, "orderID"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, approval)
+}
+
+// RejectOrderHandler POST /api/orders/{orderID}/reject
+func RejectOrderHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	approval, err := services.RejectOrder(actor, chi.URLParam(r, "orderID"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, approval)
+}
+
+// ListApprovalsHandler GET /api/approvals?include_decided=true
+func ListApprovalsHandler(w http.ResponseWriter, r *http.Request) {
+	includeDecided := strings.EqualFold(r.URL.Query().Get("include_decided"), "true")
+
+	approvals, err := services.ListApprovals(includeDecided)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, approvals)
+}

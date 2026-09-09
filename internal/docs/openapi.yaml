@@ -1,0 +1,1183 @@
+openapi: 3.0.3
+
+info:
+  title: Salaam Investment Bank — Fund Management API
+  version: "1.0.0"
+  description: |
+    Shariah-compliant fund management service: client onboarding and KYC,
+    portfolios and IPS mandates, investment orders under maker-checker-approver
+    control, reporting and administration.
+
+    ## Authentication
+
+    Every route outside `/api/auth` needs `Authorization: Bearer <token>`.
+    Obtain a token from `POST /api/auth/login`, `POST /api/auth/register`, or
+    the Microsoft round-trip. Tokens are valid for 8 hours.
+
+    ## Authorisation
+
+    Each operation lists the permission its caller's role must grant. Permissions
+    are read from the database on every request, so a role change takes effect
+    immediately rather than when the token expires. A caller holding a valid
+    token but the wrong role gets `403`, not `401`.
+
+    ## Segregation of duties
+
+    Order permissions are deliberately separate (`orders:create`, `orders:check`,
+    `orders:approve`) and the service additionally refuses to let one person hold
+    two of maker, checker and approver on the same order — that check is on the
+    identity, not the permission, so it applies even to an administrator.
+
+servers:
+  - url: http://localhost:8080
+    description: Local development
+
+tags:
+  - name: Authentication
+    description: Sign-up, sign-in and the Microsoft (Entra ID) round-trip.
+  - name: Dashboard
+  - name: Clients
+    description: Client profiles and the KYC records hanging off them.
+  - name: Portfolios
+    description: Portfolios and their investment policy statements.
+  - name: Orders
+    description: Investment capture and the approval chain.
+  - name: Operations
+    description: Reporting, reconciliation and valuation.
+  - name: Administration
+    description: Users, roles and permissions.
+
+security:
+  - bearerAuth: []
+
+paths:
+  /api/auth/register:
+    post:
+      tags: [Authentication]
+      summary: Create a staff account
+      description: |
+        Restricted to the configured staff email domain. The first account ever
+        created becomes ADMIN; every account after it starts on DEFAULT USER
+        with no access until an administrator assigns a role.
+
+        Returns a session, so a new joiner is signed in immediately.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, email, password]
+              properties:
+                name: { type: string, example: Amina Yusuf }
+                email:
+                  type: string
+                  format: email
+                  example: amina.yusuf@salaaminvestments.com
+                password: { type: string, minLength: 8, format: password }
+      responses:
+        "201":
+          description: Account created and signed in
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Session" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "409":
+          description: An account with that email already exists
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+
+  /api/auth/login:
+    post:
+      tags: [Authentication]
+      summary: Exchange credentials for a bearer token
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string, format: password }
+      responses:
+        "200":
+          description: Signed in
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Session" }
+        "400":
+          description: The account signs in with an identity provider instead
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /api/auth/me:
+    get:
+      tags: [Authentication]
+      summary: The caller and the permissions their role grants
+      description: What the frontend uses to decide which screens and actions to offer.
+      responses:
+        "200":
+          description: Current user
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user: { $ref: "#/components/schemas/User" }
+                  permissions:
+                    type: array
+                    items: { type: string }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /api/auth/oauth/microsoft:
+    get:
+      tags: [Authentication]
+      summary: Begin the Microsoft (Entra ID) round-trip
+      description: |
+        Browser navigation, not an XHR call. Sets a short-lived CSRF state cookie
+        and redirects to Entra ID with a `domain_hint` for the staff domain.
+      security: []
+      responses:
+        "307":
+          description: Redirect to the Microsoft consent screen
+
+  /api/auth/oauth/microsoft/callback:
+    get:
+      tags: [Authentication]
+      summary: Complete the round-trip
+      description: |
+        Verifies the CSRF state, reads the profile from Microsoft Graph and
+        re-checks the email domain server-side before provisioning or adopting
+        an account. On success the browser is redirected to
+        `FRONTEND_URL/auth/callback?code=…` with a single-use handoff code; on
+        failure to `FRONTEND_URL/login?error=…`.
+      security: []
+      parameters:
+        - { name: code, in: query, schema: { type: string } }
+        - { name: state, in: query, schema: { type: string } }
+      responses:
+        "307":
+          description: Redirect back to the frontend
+
+  /api/auth/oauth/exchange:
+    post:
+      tags: [Authentication]
+      summary: Redeem a single-use handoff code for a token
+      description: |
+        Called by the frontend server over a back channel, never by the browser.
+        The code is valid once and expires after two minutes, which keeps the
+        bearer token out of URLs, browser history and proxy logs.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: { type: string }
+      responses:
+        "200":
+          description: Signed in
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Session" }
+        "401":
+          description: Code is invalid or already used
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+
+  /api/dashboard/summary:
+    get:
+      tags: [Dashboard]
+      summary: Executive figures aggregated from live data
+      description: "Requires `dashboard:read`."
+      responses:
+        "200":
+          description: Summary
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DashboardSummary" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/clients:
+    get:
+      tags: [Clients]
+      summary: Client register
+      description: |
+        Profiles with portfolio counts, AUM and KYC progress aggregated from the
+        related tables. Requires `clients:read`.
+      parameters:
+        - name: type
+          in: query
+          schema: { type: string, enum: [INDIVIDUAL, CORPORATE] }
+        - name: status
+          in: query
+          schema: { type: string, enum: [PENDING, ACTIVE, SUSPENDED, REJECTED] }
+      responses:
+        "200":
+          description: Clients
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/ClientSummary" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [Clients]
+      summary: Onboard a client
+      description: |
+        Writes the master profile and its type-specific disclosures in one
+        transaction, so a client never exists without them. The caller becomes
+        the account officer. Requires `clients:write`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateClient" }
+      responses:
+        "201":
+          description: Client created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ClientProfile" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/clients/{clientID}:
+    parameters:
+      - { name: clientID, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [Clients]
+      summary: One client with every related record
+      description: "Requires `clients:read`."
+      responses:
+        "200":
+          description: Client
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ClientProfile" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      tags: [Clients]
+      summary: Amend risk tolerance or onboarding status
+      description: "Requires `clients:write`."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                risk_tolerance:
+                  type: string
+                  enum: [Conservative, Moderate, Aggressive]
+                onboarding_status:
+                  type: string
+                  enum: [PENDING, ACTIVE, SUSPENDED, REJECTED]
+      responses:
+        "200":
+          description: Updated client
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ClientProfile" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/clients/{clientID}/bank-accounts:
+    parameters:
+      - { name: clientID, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [Clients]
+      summary: Attach a settlement account
+      description: "Requires `clients:write`."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [bank_name, account_number]
+              properties:
+                bank_name: { type: string, example: NCBA }
+                account_name: { type: string }
+                account_number: { type: string }
+                swift_bic_code: { type: string }
+                is_primary: { type: boolean }
+      responses:
+        "201":
+          description: Account added
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ClientBankAccount" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/clients/{clientID}/documents:
+    parameters:
+      - { name: clientID, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [Clients]
+      summary: Add a KYC checklist item
+      description: "Requires `clients:write`."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [document_type]
+              properties:
+                document_type: { type: string, example: National ID }
+                document_url: { type: string }
+      responses:
+        "201":
+          description: Document recorded
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/KycDocument" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/clients/{clientID}/documents/{checklistID}/verify:
+    parameters:
+      - { name: clientID, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: checklistID, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [Clients]
+      summary: Sign off a KYC item
+      description: |
+        Records who verified the document and when. Requires
+        `clients:verify_kyc`, which is deliberately separate from
+        `clients:write` so the person capturing a document need not be the one
+        who attests to it.
+      responses:
+        "200":
+          description: Document verified
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/KycDocument" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: Already verified
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+
+  /api/clients/{clientID}/objectives:
+    parameters:
+      - { name: clientID, in: path, required: true, schema: { type: string, format: uuid } }
+    put:
+      tags: [Clients]
+      summary: Replace the client's investment objectives
+      description: "Requires `clients:write`."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                objectives:
+                  type: array
+                  items: { type: string }
+                  example: [Capital Preservation, Income]
+      responses:
+        "200":
+          description: Objectives
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/InvestmentObjective" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/portfolios:
+    get:
+      tags: [Portfolios]
+      summary: Portfolio register
+      description: "Requires `portfolios:read`."
+      parameters:
+        - name: client_id
+          in: query
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Portfolios
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/PortfolioSummary" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [Portfolios]
+      summary: Create a portfolio against a client
+      description: "Requires `portfolios:write`. Defaults the manager to the caller."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [client_id, name]
+              properties:
+                client_id: { type: string, format: uuid }
+                name: { type: string, example: ABC Shariah Pension }
+                mandate_type: { type: string, example: Balanced Shariah }
+                custodian: { type: string, example: Custodian 1 }
+                aum: { type: number, format: double }
+                cash_balance: { type: number, format: double }
+                manager_id: { type: integer, format: int64 }
+      responses:
+        "201":
+          description: Portfolio created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Portfolio" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/portfolios/{portfolioID}:
+    parameters:
+      - { name: portfolioID, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [Portfolios]
+      summary: One portfolio with its mandate and orders
+      description: "Requires `portfolios:read`."
+      responses:
+        "200":
+          description: Portfolio
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Portfolio" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/portfolios/{portfolioID}/ips:
+    parameters:
+      - { name: portfolioID, in: path, required: true, schema: { type: string, format: uuid } }
+    put:
+      tags: [Portfolios]
+      summary: Create or replace the investment policy statement
+      description: |
+        Limits are stored against the portfolio and are what pre-trade checks
+        measure orders against. Requires `portfolios:write`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                min_cash_pct: { type: number, format: double, example: 10 }
+                sukuk_max_pct: { type: number, format: double, example: 50 }
+                property_max_pct: { type: number, format: double, example: 25 }
+                review_date: { type: string, format: date, example: "2027-01-31" }
+      responses:
+        "200":
+          description: Mandate saved
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/IPSMandate" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/ips:
+    get:
+      tags: [Portfolios]
+      summary: All investment policy statements
+      description: "Requires `portfolios:read`."
+      responses:
+        "200":
+          description: Mandates
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/IPSMandate" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/orders:
+    get:
+      tags: [Orders]
+      summary: Order blotter
+      description: "Requires `orders:read`."
+      parameters:
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [PENDING_APPROVAL, CHECKED, APPROVED, REJECTED]
+      responses:
+        "200":
+          description: Orders
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/OrderSummary" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [Orders]
+      summary: Raise an investment order
+      description: |
+        One capture flow for every asset class: sukuk trades, placements,
+        property acquisitions, special fund subscriptions and private financing
+        differ only by `asset_class` and `side`. The order opens at the checker
+        stage and the caller becomes its maker, which bars them from checking or
+        approving it. Requires `orders:create`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateOrder" }
+      responses:
+        "201":
+          description: Order raised and approval opened
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Order" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/orders/{orderID}/check:
+    parameters:
+      - { name: orderID, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [Orders]
+      summary: Second pair of eyes
+      description: |
+        Moves the approval from the checker stage to the approver stage.
+        Requires `orders:check`, and refuses if the caller raised the order.
+      responses:
+        "200":
+          description: Checked
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Approval" }
+        "403":
+          description: Caller lacks the permission, or raised this order
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: Order is not awaiting a checker
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+
+  /api/orders/{orderID}/approve:
+    parameters:
+      - { name: orderID, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [Orders]
+      summary: Final authority
+      description: |
+        Requires `orders:approve`, and refuses if the caller raised or checked
+        the order — so three distinct people touch every approved transaction.
+      responses:
+        "200":
+          description: Approved
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Approval" }
+        "403":
+          description: Caller lacks the permission, or already acted on this order
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: Order has not been checked yet
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+
+  /api/orders/{orderID}/reject:
+    parameters:
+      - { name: orderID, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [Orders]
+      summary: Decline an order at either control stage
+      description: "Requires `orders:check` or `orders:approve`. The maker cannot decide their own order."
+      responses:
+        "200":
+          description: Rejected
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Approval" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409":
+          description: Order has already been decided
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+
+  /api/approvals:
+    get:
+      tags: [Orders]
+      summary: Approval queue
+      description: "Requires `approvals:read`."
+      parameters:
+        - name: include_decided
+          in: query
+          schema: { type: boolean, default: false }
+      responses:
+        "200":
+          description: Approvals
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Approval" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/reports:
+    get:
+      tags: [Operations]
+      summary: Available exports
+      description: "Requires `reports:generate`."
+      responses:
+        "200":
+          description: Report catalogue
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  reports:
+                    type: array
+                    items: { type: string }
+                    example:
+                      [management-pack, clients, portfolios, orders, approvals, cash, maturity, kyc-compliance]
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/reports/{kind}:
+    parameters:
+      - name: kind
+        in: path
+        required: true
+        schema:
+          type: string
+          enum: [management-pack, clients, portfolios, orders, approvals, cash, maturity, kyc-compliance]
+    get:
+      tags: [Operations]
+      summary: Generate an export as CSV
+      description: |
+        Every export is derived from live records. Responses carry a
+        `Content-Disposition` attachment filename. Requires `reports:generate`.
+      responses:
+        "200":
+          description: CSV export
+          headers:
+            Content-Disposition:
+              schema: { type: string }
+              example: attachment; filename="cash-position-2026-09-09.csv"
+          content:
+            text/csv:
+              schema: { type: string }
+        "400":
+          description: Unknown report kind
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/reconciliation/run:
+    post:
+      tags: [Operations]
+      summary: Reconcile the ledger against approved positions
+      description: |
+        Internal consistency check: each portfolio's invested balance against
+        the sum of its approved orders. Reconciling against an external
+        custodian statement requires that statement to be ingested first.
+        Requires `portfolios:read`.
+      responses:
+        "200":
+          description: Reconciliation result
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReconciliationResult" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/valuation/run:
+    post:
+      tags: [Operations]
+      summary: Total the book and check the NAV controls
+      description: "Requires `portfolios:read`."
+      responses:
+        "200":
+          description: Valuation result
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ValuationResult" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/admin/users:
+    get:
+      tags: [Administration]
+      summary: All users with their roles
+      description: "Requires `admin:users`."
+      responses:
+        "200":
+          description: Users
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/User" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/admin/users/{userID}/role:
+    parameters:
+      - { name: userID, in: path, required: true, schema: { type: integer, format: int64 } }
+    patch:
+      tags: [Administration]
+      summary: Assign a role
+      description: |
+        Requires `admin:users`. An administrator cannot change their own role,
+        which stops the last administrator locking everyone out.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [role]
+              properties:
+                role:
+                  type: string
+                  enum: [ADMIN, CEO, DIRECTOR, FINANCE MANAGER, RISK, LEGAL, ACCOUNT, DEFAULT USER]
+      responses:
+        "200":
+          description: Updated user
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/User" }
+        "403":
+          description: Caller lacks the permission, or targeted their own account
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/admin/roles:
+    get:
+      tags: [Administration]
+      summary: Roles with their granted permissions
+      description: "Requires `admin:roles`."
+      responses:
+        "200":
+          description: Roles
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Role" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/admin/permissions:
+    get:
+      tags: [Administration]
+      summary: The permission catalogue
+      description: "Requires `admin:roles`."
+      responses:
+        "200":
+          description: Permissions
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Permission" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  responses:
+    BadRequest:
+      description: The request was rejected by validation
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Message" }
+    Unauthorized:
+      description: Missing, invalid or expired bearer token
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Message" }
+    Forbidden:
+      description: The caller's role does not grant the required permission
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Message" }
+    NotFound:
+      description: No such record
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Message" }
+
+  schemas:
+    Message:
+      type: object
+      properties:
+        message: { type: string }
+
+    Session:
+      type: object
+      properties:
+        token: { type: string, description: Bearer token, valid 8 hours }
+        expires_at: { type: string, format: date-time }
+        user: { $ref: "#/components/schemas/User" }
+        permissions:
+          type: array
+          items: { type: string }
+
+    Permission:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        name: { type: string, example: "clients:read" }
+
+    Role:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        name: { type: string, example: RISK }
+        description: { type: string }
+        permissions:
+          type: array
+          items: { $ref: "#/components/schemas/Permission" }
+
+    User:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        role_id: { type: integer, format: int64 }
+        role: { $ref: "#/components/schemas/Role" }
+        name: { type: string }
+        email: { type: string, format: email }
+        provider: { type: string, enum: [LOCAL, MICROSOFT] }
+        last_login_at: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time, nullable: true }
+        updated_at: { type: string, format: date-time, nullable: true }
+
+    CreateClient:
+      type: object
+      required: [client_type]
+      description: |
+        `full_legal_name` is required for an individual; `company_name` for a
+        corporate.
+      properties:
+        client_type: { type: string, enum: [INDIVIDUAL, CORPORATE] }
+        risk_tolerance:
+          type: string
+          enum: [Conservative, Moderate, Aggressive]
+          default: Moderate
+        onboarding_status:
+          type: string
+          enum: [PENDING, ACTIVE, SUSPENDED, REJECTED]
+          default: PENDING
+        full_legal_name: { type: string, example: Amina Yusuf }
+        id_passport_number: { type: string }
+        date_of_birth: { type: string, format: date }
+        nationality: { type: string }
+        company_name: { type: string, example: ABC Pension Scheme }
+        registration_number: { type: string }
+        date_of_incorporation: { type: string, format: date }
+        kra_pin: { type: string, example: A012345678Z }
+        objectives:
+          type: array
+          items: { type: string }
+
+    ClientProfile:
+      type: object
+      properties:
+        client_id: { type: string, format: uuid }
+        user_id: { type: integer, format: int64, nullable: true }
+        client_type: { type: string, enum: [INDIVIDUAL, CORPORATE] }
+        onboarding_status: { type: string }
+        risk_tolerance: { type: string }
+        account_officer_id: { type: integer, format: int64 }
+        account_officer: { $ref: "#/components/schemas/User" }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        individual_details:
+          nullable: true
+          allOf: [{ $ref: "#/components/schemas/IndividualDetail" }]
+        corporate_details:
+          nullable: true
+          allOf: [{ $ref: "#/components/schemas/CorporateDetail" }]
+        bank_accounts:
+          type: array
+          items: { $ref: "#/components/schemas/ClientBankAccount" }
+        documents:
+          type: array
+          items: { $ref: "#/components/schemas/KycDocument" }
+        investment_goals:
+          type: array
+          items: { $ref: "#/components/schemas/InvestmentObjective" }
+
+    ClientSummary:
+      allOf:
+        - $ref: "#/components/schemas/ClientProfile"
+        - type: object
+          description: Figures aggregated from the portfolio and KYC tables.
+          properties:
+            client_name: { type: string }
+            portfolio_count: { type: integer, format: int64 }
+            aum: { type: number, format: double }
+            documents_total: { type: integer, format: int64 }
+            documents_verified: { type: integer, format: int64 }
+
+    IndividualDetail:
+      type: object
+      properties:
+        detail_id: { type: string, format: uuid }
+        client_id: { type: string, format: uuid }
+        full_legal_name: { type: string }
+        date_of_birth: { type: string, format: date, nullable: true }
+        nationality: { type: string }
+        kra_pin: { type: string }
+        id_passport_number: { type: string }
+        residential_address: { type: string }
+        city: { type: string }
+        county: { type: string }
+        mobile_number: { type: string }
+        email_address: { type: string }
+        occupation: { type: string }
+        employer_name: { type: string }
+
+    CorporateDetail:
+      type: object
+      properties:
+        corporate_id: { type: string, format: uuid }
+        client_id: { type: string, format: uuid }
+        company_name: { type: string }
+        registration_number: { type: string }
+        date_of_incorporation: { type: string, format: date, nullable: true }
+        place_of_incorporation: { type: string }
+        kra_pin: { type: string }
+        registered_office_address: { type: string }
+        primary_contact_name: { type: string }
+        primary_contact_mobile: { type: string }
+        primary_contact_email: { type: string }
+        nature_of_business: { type: string }
+        beneficial_owners:
+          type: array
+          items: { $ref: "#/components/schemas/BeneficialOwner" }
+
+    BeneficialOwner:
+      type: object
+      properties:
+        owner_id: { type: string, format: uuid }
+        corporate_id: { type: string, format: uuid }
+        full_legal_name: { type: string }
+        nationality: { type: string }
+        kra_pin: { type: string }
+        id_passport_number: { type: string }
+        residential_address: { type: string }
+        ownership_percentage: { type: number, format: double }
+
+    ClientBankAccount:
+      type: object
+      properties:
+        bank_account_id: { type: string, format: uuid }
+        client_id: { type: string, format: uuid }
+        bank_name: { type: string }
+        account_name: { type: string }
+        account_number: { type: string }
+        swift_bic_code: { type: string }
+        is_primary: { type: boolean }
+
+    KycDocument:
+      type: object
+      properties:
+        checklist_id: { type: string, format: uuid }
+        client_id: { type: string, format: uuid }
+        document_type: { type: string }
+        document_url: { type: string }
+        is_verified: { type: boolean }
+        verified_by: { type: integer, format: int64, nullable: true }
+        verified_at: { type: string, format: date-time, nullable: true }
+
+    InvestmentObjective:
+      type: object
+      properties:
+        client_id: { type: string, format: uuid }
+        objective_name: { type: string }
+
+    IPSMandate:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        portfolio_id: { type: string, format: uuid }
+        min_cash_pct: { type: number, format: double }
+        sukuk_max_pct: { type: number, format: double }
+        property_max_pct: { type: number, format: double }
+        review_date: { type: string, format: date-time }
+
+    Portfolio:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        client_id: { type: string, format: uuid }
+        manager_id: { type: integer, format: int64 }
+        name: { type: string }
+        mandate_type: { type: string }
+        custodian: { type: string }
+        aum: { type: number, format: double }
+        cash_balance: { type: number, format: double }
+        created_at: { type: string, format: date-time }
+        ips: { $ref: "#/components/schemas/IPSMandate" }
+
+    PortfolioSummary:
+      allOf:
+        - $ref: "#/components/schemas/Portfolio"
+        - type: object
+          properties:
+            client_name: { type: string }
+            manager_name: { type: string }
+
+    CreateOrder:
+      type: object
+      required: [portfolio_id, instrument_id, side, amount]
+      properties:
+        portfolio_id: { type: string, format: uuid }
+        instrument_id: { type: string, example: XS3072231809 }
+        asset_class:
+          type: string
+          example: Sukuk
+          description: Sukuk, Fixed Deposit, Property, Special Fund or Private Financing.
+        side: { type: string, enum: [BUY, SELL, PLACE] }
+        amount: { type: number, format: double, example: 100000000 }
+        price_rate: { type: number, format: double, example: 98.42 }
+        maturity_date:
+          type: string
+          format: date
+          description: Dated instruments only. Drives the maturity ladder.
+        counterparty: { type: string, example: NCBA }
+        rationale: { type: string }
+
+    Order:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        portfolio_id: { type: string, format: uuid }
+        instrument_id: { type: string }
+        asset_class: { type: string }
+        side: { type: string, enum: [BUY, SELL, PLACE] }
+        amount: { type: number, format: double }
+        price_rate: { type: number, format: double }
+        status:
+          type: string
+          enum: [PENDING_APPROVAL, CHECKED, APPROVED, REJECTED]
+        maker_id: { type: integer, format: int64 }
+        maturity_date: { type: string, format: date, nullable: true }
+        counterparty: { type: string }
+        rationale: { type: string }
+        created_at: { type: string, format: date-time }
+
+    OrderSummary:
+      allOf:
+        - $ref: "#/components/schemas/Order"
+        - type: object
+          properties:
+            portfolio_name: { type: string }
+            maker_name: { type: string }
+            approval:
+              nullable: true
+              allOf: [{ $ref: "#/components/schemas/Approval" }]
+
+    Approval:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        reference_id:
+          type: string
+          format: uuid
+          description: The order (or other record) this approval governs.
+        module: { type: string, example: ORDER }
+        checker_id: { type: integer, format: int64, nullable: true }
+        approver_id: { type: integer, format: int64, nullable: true }
+        stage:
+          type: string
+          enum: [CHECKER, APPROVER, APPROVED, REJECTED]
+        approved_at: { type: string, format: date-time, nullable: true }
+
+    DashboardSummary:
+      type: object
+      properties:
+        total_aum: { type: number, format: double }
+        cash_balance: { type: number, format: double }
+        invested_amount: { type: number, format: double }
+        client_count: { type: integer, format: int64 }
+        active_clients: { type: integer, format: int64 }
+        pending_kyc: { type: integer, format: int64 }
+        portfolio_count: { type: integer, format: int64 }
+        open_orders: { type: integer, format: int64 }
+        pending_approvals: { type: integer, format: int64 }
+        allocation:
+          type: array
+          items:
+            type: object
+            properties:
+              asset_class: { type: string }
+              amount: { type: number, format: double }
+
+    ReconciliationResult:
+      type: object
+      properties:
+        run_at: { type: string, format: date-time }
+        matched: { type: integer }
+        exceptions: { type: integer }
+        lines:
+          type: array
+          items:
+            type: object
+            properties:
+              portfolio_id: { type: string, format: uuid }
+              portfolio_name: { type: string }
+              client_name: { type: string }
+              custodian: { type: string }
+              ledger_aum: { type: number, format: double }
+              order_position: { type: number, format: double }
+              cash_balance: { type: number, format: double }
+              difference: { type: number, format: double }
+              matched: { type: boolean }
+              reason: { type: string }
+
+    ValuationResult:
+      type: object
+      properties:
+        run_at: { type: string, format: date-time }
+        gross_assets: { type: number, format: double }
+        cash_balance: { type: number, format: double }
+        invested: { type: number, format: double }
+        net_asset_value: { type: number, format: double }
+        controls:
+          type: array
+          items:
+            type: object
+            properties:
+              label: { type: string }
+              passed: { type: boolean }
+              detail: { type: string }

@@ -1,80 +1,58 @@
+// Package handlers adapts HTTP requests onto the service layer. Handlers parse
+// input, delegate, and render — business rules live in internal/services.
 package handlers
 
 import (
 	"encoding/json"
-	"fundmanagementbackend/internal/models"
-	"fundmanagementbackend/internal/services"
+	"errors"
 	"log/slog"
 	"net/http"
 
-	"golang.org/x/crypto/bcrypt"
+	"fundmanagementbackend/internal/auth"
+	"fundmanagementbackend/internal/models"
+	"fundmanagementbackend/internal/services"
 )
 
-func isSalaamEmail(email string) bool {
-	return email != "" && email[len(email)-15:] == "@salaaminvestments.com"
-}
-
-func ManualRegistrationHandler(w http.ResponseWriter, r *http.Request) {
-	var payload struct {
-		Name     string `json:"name"`
-		Email    string `json:"email"`
-		Password string `json:"password"`
-	}
-
-	if !isSalaamEmail(payload.Email) {
-		slog.Error("Invalid email domain", "email", payload.Email)
-		http.Error(w, "Invalid email domain. system is only available for Salaam Investment Bank staff.", http.StatusBadRequest)
-		return
-	}
-
-	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-		slog.Error("Failed to decode request body", "error", err)
-		http.Error(w, "Invalid request payload", http.StatusBadRequest)
-		return
-	}
-
-	defer r.Body.Close()
-
-	if r.Method != http.MethodPost {
-		slog.Error("Method not allowed", "method", r.Method)
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
-	hashedPassword, err := bcrypt.GenerateFromPassword([]byte(payload.Password), bcrypt.DefaultCost)
-	if err != nil {
-		slog.Error("Failed to hash password", "error", err)
-		http.Error(w, "Internal server error", http.StatusInternalServerError)
-		return
-	}
-
-	user := models.User{
-		Name:     payload.Name,
-		Email:    payload.Email,
-		Password: string(hashedPassword),
-	}
-
-	var defaultRole models.Role
-	if err := services.DB.Where("name = ?", "DEFAULT USER").First(&defaultRole).Error; err != nil {
-		slog.Error("Failed to find default user role", "error", err)
-		http.Error(w, "Internal server error", http.StatusInternalServerError)
-		return
-	}
-	user.RoleID = defaultRole.ID
-
-	err = services.DB.Create(&user).Error
-	if err != nil {
-		slog.Error("Failed to create user", "error", err)
-		http.Error(w, "Internal server error", http.StatusInternalServerError)
-		return
-	}
-
-	w.WriteHeader(http.StatusCreated)
+func writeJSON(w http.ResponseWriter, status int, payload any) {
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]string{"message": "User registered successfully"})
-
+	w.WriteHeader(status)
+	if payload == nil {
+		return
+	}
+	if err := json.NewEncoder(w).Encode(payload); err != nil {
+		slog.Error("Failed to encode response", "error", err)
+	}
 }
-func OauthRegistrationHandler(w http.ResponseWriter, r *http.Request) {
 
+func writeMessage(w http.ResponseWriter, status int, message string) {
+	writeJSON(w, status, map[string]string{"message": message})
 }
-func LoginHandler(w http.ResponseWriter, r *http.Request) {}
+
+// writeError renders a service error with its intended status, and hides the
+// detail of anything unexpected behind a 500.
+func writeError(w http.ResponseWriter, err error) {
+	var serviceErr *services.Error
+	if errors.As(err, &serviceErr) {
+		writeMessage(w, serviceErr.Status, serviceErr.Message)
+		return
+	}
+	slog.Error("Unhandled request failure", "error", err)
+	writeMessage(w, http.StatusInternalServerError, "Internal server error")
+}
+
+func decode(r *http.Request, destination any) error {
+	defer r.Body.Close()
+	if err := json.NewDecoder(r.Body).Decode(destination); err != nil {
+		return services.BadRequest("Invalid request payload")
+	}
+	return nil
+}
+
+// currentUser returns the caller established by the Authenticate middleware.
+func currentUser(r *http.Request) (*models.User, error) {
+	user, ok := auth.UserFromContext(r.Context())
+	if !ok {
+		return nil, services.Unauthorized("Not authenticated")
+	}
+	return user, nil
+}

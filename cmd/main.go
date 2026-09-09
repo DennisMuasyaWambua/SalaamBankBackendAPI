@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"fundmanagementbackend/internal/auth"
 	"fundmanagementbackend/internal/routes"
 	"fundmanagementbackend/internal/services"
 	"log/slog"
@@ -36,6 +37,13 @@ func loggingMiddleware(logger *zap.Logger) func(http.Handler) http.Handler {
 func main() {
 
 	services.LoadConfiguration()
+
+	// Refuse to serve without a signing key rather than failing on first login.
+	if err := auth.CheckConfiguration(); err != nil {
+		slog.Error("Authentication is not configured", "error", err)
+		return
+	}
+
 	// creating logger
 	logger, err := zap.NewProduction()
 	if err != nil {
@@ -47,6 +55,8 @@ func main() {
 	services.ConnectToDatabase()
 	services.SynchronizeDatabase()
 	services.SeedRolesAndUser()
+	services.SeedPermissions()
+	services.EnsureBootstrapAdmin()
 
 	router := chi.NewRouter()
 	router.Use(loggingMiddleware(logger))

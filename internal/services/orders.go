@@ -1,0 +1,311 @@
+package services
+
+import (
+	"errors"
+	"strings"
+	"time"
+
+	"fundmanagementbackend/internal/models"
+
+	"github.com/google/uuid"
+	"gorm.io/gorm"
+)
+
+// Order lifecycle. An order is only executable once a checker and a separate
+// approver have both signed it.
+const (
+	OrderPendingApproval = "PENDING_APPROVAL"
+	OrderChecked         = "CHECKED"
+	OrderApproved        = "APPROVED"
+	OrderRejected        = "REJECTED"
+)
+
+// Approval stages mirror the order lifecycle on the approvals queue.
+const (
+	StageChecker  = "CHECKER"
+	StageApprover = "APPROVER"
+	StageApproved = "APPROVED"
+	StageRejected = "REJECTED"
+)
+
+const ModuleOrder = "ORDER"
+
+var validSides = map[string]bool{"BUY": true, "SELL": true, "PLACE": true}
+
+// OrderSummary joins the order to the names the execution blotter displays.
+type OrderSummary struct {
+	models.Order
+	PortfolioName string                  `json:"portfolio_name"`
+	MakerName     string                  `json:"maker_name"`
+	Approval      *models.ApprovalRequest `json:"approval"`
+}
+
+func ListOrders(status string) ([]OrderSummary, error) {
+	query := DB.Model(&models.Order{})
+	if status != "" {
+		query = query.Where("status = ?", strings.ToUpper(status))
+	}
+
+	var orders []models.Order
+	if err := query.Order("created_at DESC").Find(&orders).Error; err != nil {
+		return nil, err
+	}
+	if len(orders) == 0 {
+		return []OrderSummary{}, nil
+	}
+
+	orderIDs := make([]string, 0, len(orders))
+	portfolioIDs := make([]string, 0, len(orders))
+	makerIDs := make([]int64, 0, len(orders))
+	for _, order := range orders {
+		orderIDs = append(orderIDs, order.ID)
+		portfolioIDs = append(portfolioIDs, order.PortfolioID)
+		makerIDs = append(makerIDs, order.MakerID)
+	}
+
+	var portfolios []models.Portfolio
+	if err := DB.Where("id IN ?", portfolioIDs).Find(&portfolios).Error; err != nil {
+		return nil, err
+	}
+	portfolioNames := make(map[string]string, len(portfolios))
+	for _, portfolio := range portfolios {
+		portfolioNames[portfolio.ID] = portfolio.Name
+	}
+
+	var makers []models.User
+	if err := DB.Where("id IN ?", makerIDs).Find(&makers).Error; err != nil {
+		return nil, err
+	}
+	makerNames := make(map[int64]string, len(makers))
+	for _, maker := range makers {
+		makerNames[maker.ID] = maker.Name
+	}
+
+	var approvals []models.ApprovalRequest
+	if err := DB.Where("module = ? AND reference_id IN ?", ModuleOrder, orderIDs).
+		Find(&approvals).Error; err != nil {
+		return nil, err
+	}
+	approvalsByOrder := make(map[string]models.ApprovalRequest, len(approvals))
+	for _, approval := range approvals {
+		approvalsByOrder[approval.ReferenceID] = approval
+	}
+
+	summaries := make([]OrderSummary, 0, len(orders))
+	for _, order := range orders {
+		summary := OrderSummary{
+			Order:         order,
+			PortfolioName: portfolioNames[order.PortfolioID],
+			MakerName:     makerNames[order.MakerID],
+		}
+		if approval, found := approvalsByOrder[order.ID]; found {
+			summary.Approval = &approval
+		}
+		summaries = append(summaries, summary)
+	}
+	return summaries, nil
+}
+
+type CreateOrderInput struct {
+	PortfolioID  string  `json:"portfolio_id"`
+	InstrumentID string  `json:"instrument_id"`
+	AssetClass   string  `json:"asset_class"`
+	Side         string  `json:"side"`
+	Amount       float64 `json:"amount"`
+	PriceRate    float64 `json:"price_rate"`
+	MaturityDate string  `json:"maturity_date"`
+	Counterparty string  `json:"counterparty"`
+	Rationale    string  `json:"rationale"`
+}
+
+// CreateOrder raises an order and opens the approval it must pass through. The
+// caller becomes the maker and is therefore barred from checking or approving it.
+func CreateOrder(actor *models.User, input CreateOrderInput) (*models.Order, error) {
+	if _, err := GetPortfolio(input.PortfolioID); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(input.InstrumentID) == "" {
+		return nil, BadRequest("Instrument is required")
+	}
+
+	side := strings.ToUpper(strings.TrimSpace(input.Side))
+	if !validSides[side] {
+		return nil, BadRequest("Side must be BUY, SELL or PLACE")
+	}
+	if input.Amount <= 0 {
+		return nil, BadRequest("Amount must be greater than zero")
+	}
+
+	maturityDate, err := optionalDate(input.MaturityDate)
+	if err != nil {
+		return nil, err
+	}
+
+	order := models.Order{
+		ID:           uuid.NewString(),
+		PortfolioID:  input.PortfolioID,
+		InstrumentID: strings.TrimSpace(input.InstrumentID),
+		AssetClass:   strings.TrimSpace(input.AssetClass),
+		Side:         side,
+		Amount:       input.Amount,
+		PriceRate:    input.PriceRate,
+		MaturityDate: maturityDate,
+		Counterparty: strings.TrimSpace(input.Counterparty),
+		Rationale:    strings.TrimSpace(input.Rationale),
+		Status:       OrderPendingApproval,
+		MakerID:      actor.ID,
+		CreatedAt:    time.Now(),
+	}
+
+	err = DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Omit("Approval").Create(&order).Error; err != nil {
+			return err
+		}
+		approval := models.ApprovalRequest{
+			ID:          uuid.NewString(),
+			ReferenceID: order.ID,
+			Module:      ModuleOrder,
+			Stage:       StageChecker,
+		}
+		return tx.Create(&approval).Error
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return &order, nil
+}
+
+// CheckOrder records the second pair of eyes. The maker cannot check their own
+// order — that separation is the whole point of the control.
+func CheckOrder(actor *models.User, orderID string) (*models.ApprovalRequest, error) {
+	order, approval, err := loadOrderApproval(orderID)
+	if err != nil {
+		return nil, err
+	}
+
+	if approval.Stage != StageChecker {
+		return nil, Conflict("This order is not awaiting a checker")
+	}
+	if order.MakerID == actor.ID {
+		return nil, Forbidden("You raised this order, so you cannot check it")
+	}
+
+	approval.CheckerID = &actor.ID
+	approval.Stage = StageApprover
+
+	err = DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Save(approval).Error; err != nil {
+			return err
+		}
+		return tx.Model(&models.Order{}).Where("id = ?", orderID).
+			Update("status", OrderChecked).Error
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return approval, nil
+}
+
+// ApproveOrder is the final authority. The approver must be neither the maker
+// nor the checker.
+func ApproveOrder(actor *models.User, orderID string) (*models.ApprovalRequest, error) {
+	order, approval, err := loadOrderApproval(orderID)
+	if err != nil {
+		return nil, err
+	}
+
+	if approval.Stage != StageApprover {
+		return nil, Conflict("This order has not been checked yet")
+	}
+	if order.MakerID == actor.ID {
+		return nil, Forbidden("You raised this order, so you cannot approve it")
+	}
+	if approval.CheckerID != nil && *approval.CheckerID == actor.ID {
+		return nil, Forbidden("You checked this order, so you cannot also approve it")
+	}
+
+	now := time.Now()
+	approval.ApproverID = &actor.ID
+	approval.ApprovedAt = &now
+	approval.Stage = StageApproved
+
+	err = DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Save(approval).Error; err != nil {
+			return err
+		}
+		return tx.Model(&models.Order{}).Where("id = ?", orderID).
+			Update("status", OrderApproved).Error
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return approval, nil
+}
+
+// RejectOrder can be exercised by either control stage.
+func RejectOrder(actor *models.User, orderID string) (*models.ApprovalRequest, error) {
+	order, approval, err := loadOrderApproval(orderID)
+	if err != nil {
+		return nil, err
+	}
+
+	if approval.Stage == StageApproved || approval.Stage == StageRejected {
+		return nil, Conflict("This order has already been decided")
+	}
+	if order.MakerID == actor.ID {
+		return nil, Forbidden("You raised this order, so you cannot decide it")
+	}
+
+	approval.Stage = StageRejected
+
+	err = DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Save(approval).Error; err != nil {
+			return err
+		}
+		return tx.Model(&models.Order{}).Where("id = ?", orderID).
+			Update("status", OrderRejected).Error
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return approval, nil
+}
+
+// ListApprovals returns the outstanding approval queue across modules.
+func ListApprovals(includeDecided bool) ([]models.ApprovalRequest, error) {
+	query := DB.Order("id")
+	if !includeDecided {
+		query = query.Where("stage IN ?", []string{StageChecker, StageApprover})
+	}
+
+	var approvals []models.ApprovalRequest
+	if err := query.Find(&approvals).Error; err != nil {
+		return nil, err
+	}
+	return approvals, nil
+}
+
+func loadOrderApproval(orderID string) (*models.Order, *models.ApprovalRequest, error) {
+	var order models.Order
+	if err := DB.Where("id = ?", orderID).First(&order).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil, NotFound("Order not found")
+		}
+		return nil, nil, err
+	}
+
+	var approval models.ApprovalRequest
+	err := DB.Where("module = ? AND reference_id = ?", ModuleOrder, orderID).First(&approval).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil, NotFound("No approval is open for this order")
+		}
+		return nil, nil, err
+	}
+
+	return &order, &approval, nil
+}

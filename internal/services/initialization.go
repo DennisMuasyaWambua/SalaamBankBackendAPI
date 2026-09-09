@@ -37,18 +37,22 @@ func ConnectToDatabase() {
 
 func SynchronizeDatabase() {
 	// Synchronize the database schema with the models
-	err := DB.AutoMigrate(&models.User{},
+	err := DB.AutoMigrate(
+		&models.User{},
 		&models.Role{},
 		&models.ClientProfile{},
 		&models.Permission{},
 		&models.ClientIndividualDetail{},
 		&models.ClientCorporateDetail{},
-		&models.ClientIndividualDetail{},
-		&models.ClientProfile{},
 		&models.CorporateBeneficialOwner{},
 		&models.ClientBankAccount{},
 		&models.KycDocumentChecklist{},
-		&models.ClientInvestmentObjective{})
+		&models.ClientInvestmentObjective{},
+		&models.Portfolio{},
+		&models.IPSMandate{},
+		&models.Order{},
+		&models.ApprovalRequest{},
+	)
 	if err != nil {
 		slog.Error("Failed to synchronize database", "error", err)
 	}

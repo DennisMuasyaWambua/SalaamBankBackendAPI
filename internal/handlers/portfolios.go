@@ -1,0 +1,77 @@
+package handlers
+
+import (
+	"net/http"
+
+	"fundmanagementbackend/internal/services"
+
+	"github.com/go-chi/chi/v5"
+)
+
+// ListPortfoliosHandler GET /api/portfolios?client_id=
+func ListPortfoliosHandler(w http.ResponseWriter, r *http.Request) {
+	portfolios, err := services.ListPortfolios(r.URL.Query().Get("client_id"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, portfolios)
+}
+
+// GetPortfolioHandler GET /api/portfolios/{portfolioID}
+func GetPortfolioHandler(w http.ResponseWriter, r *http.Request) {
+	portfolio, err := services.GetPortfolio(chi.URLParam(r, "portfolioID"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, portfolio)
+}
+
+// CreatePortfolioHandler POST /api/portfolios
+func CreatePortfolioHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	var input services.CreatePortfolioInput
+	if err := decode(r, &input); err != nil {
+		writeError(w, err)
+		return
+	}
+
+	portfolio, err := services.CreatePortfolio(actor, input)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, portfolio)
+}
+
+// ListIPSHandler GET /api/ips
+func ListIPSHandler(w http.ResponseWriter, r *http.Request) {
+	mandates, err := services.ListIPSMandates()
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, mandates)
+}
+
+// UpsertIPSHandler PUT /api/portfolios/{portfolioID}/ips
+func UpsertIPSHandler(w http.ResponseWriter, r *http.Request) {
+	var input services.IPSInput
+	if err := decode(r, &input); err != nil {
+		writeError(w, err)
+		return
+	}
+
+	mandate, err := services.UpsertIPS(chi.URLParam(r, "portfolioID"), input)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, mandate)
+}

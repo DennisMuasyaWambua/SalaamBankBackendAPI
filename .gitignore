@@ -1,1 +1,6 @@
 .env
+
+# Build artifacts (air writes tmp/, go build writes *.exe)
+tmp/
+*.exe
+*.exe~
