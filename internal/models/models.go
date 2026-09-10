@@ -228,3 +228,156 @@ type IPSMandate struct {
 	PropertyMaxPct float64   `gorm:"type:decimal(5,2)" json:"property_max_pct"`
 	ReviewDate     time.Time `gorm:"type:date" json:"review_date"`
 }
+/* ---- Accounting -------------------------------------------------------
+   The accounting hub is double-entry: a Transaction is the business event a
+   user captures, and posting it writes the two JournalEntry rows that move the
+   ledger. Nothing reaches the financial statements until a second person posts
+   it, and a posted entry is never rewritten — it is reversed by a linked
+   contra transaction. */
+
+// Ledger account classifications.
+const (
+	AccountAsset     = "ASSET"
+	AccountLiability = "LIABILITY"
+	AccountEquity    = "EQUITY"
+	AccountIncome    = "INCOME"
+	AccountExpense   = "EXPENSE"
+)
+
+// LedgerAccount is one line of the chart of accounts. The code is the key
+// because journal entries, posting rules and statements all address accounts
+// by their code rather than a surrogate id.
+type LedgerAccount struct {
+	Code      string    `gorm:"size:20;primaryKey" json:"code"`
+	Name      string    `gorm:"size:150;not null" json:"name"`
+	Type      string    `gorm:"size:20;not null;index" json:"type"`
+	SubLedger string    `gorm:"size:50" json:"sub_ledger"`
+	Currency  string    `gorm:"size:10;default:'MULTI'" json:"currency"`
+	IsActive  bool      `gorm:"default:true" json:"is_active"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// Transaction lifecycle. A maker captures it as PENDING; a different person
+// posts it, which is the point the journal entries are written.
+const (
+	TxnPending  = "PENDING"
+	TxnPosted   = "POSTED"
+	TxnReversed = "REVERSED"
+)
+
+// Transaction types recognised by the posting engine.
+const (
+	TxnTypeReceipt    = "RECEIPT"
+	TxnTypeInvestment = "INVESTMENT"
+	TxnTypeProfit     = "PROFIT"
+	TxnTypeFee        = "FEE"
+	TxnTypeWithdrawal = "WITHDRAWAL"
+	TxnTypeTransfer   = "TRANSFER"
+	TxnTypeJournal    = "JOURNAL"
+)
+
+// Transaction is the single capture point behind the client funds ledger, the
+// general ledger and the audit trail.
+type Transaction struct {
+	ID        string `gorm:"type:char(36);primaryKey" json:"id"`
+	Reference string `gorm:"size:60;not null;index" json:"reference"`
+	TxnType   string `gorm:"size:20;not null;index" json:"txn_type"`
+	// Stored as a date string for the same reason as Order.MaturityDate: the
+	// column is a date, and Go's zero time would land in year 1.
+	TxnDate string `gorm:"type:date;not null;index" json:"txn_date"`
+	// Nullable so a house journal (an operating expense, say) can be posted
+	// without belonging to any client portfolio.
+	PortfolioID *string `gorm:"type:char(36);index" json:"portfolio_id"`
+	ClientID    *string `gorm:"type:char(36);index" json:"client_id"`
+	// Links an investment or profit movement back to the order that caused it,
+	// which is what lets investment accounting show profit received per trade.
+	OrderID *string `gorm:"type:char(36);index" json:"order_id"`
+	// The receiving portfolio on a TRANSFER. A transfer is one event with two
+	// sides, so the funds ledger debits PortfolioID and credits this one; a
+	// one-sided transfer would leave client money unaccounted for.
+	CounterPortfolioID *string `gorm:"type:char(36);index" json:"counter_portfolio_id"`
+
+	Currency string  `gorm:"size:10;not null;default:'KES'" json:"currency"`
+	Amount   float64 `gorm:"type:decimal(18,2);not null" json:"amount"`
+	FXRate   float64 `gorm:"type:decimal(18,6);not null;default:1" json:"fx_rate"`
+	// Amount restated into the reporting currency. The general ledger is kept
+	// in base currency only; the transaction currency is retained for the
+	// client statement.
+	BaseAmount float64 `gorm:"type:decimal(18,2);not null" json:"base_amount"`
+
+	DebitAccount  string `gorm:"size:20;not null" json:"debit_account"`
+	CreditAccount string `gorm:"size:20;not null" json:"credit_account"`
+	Narration     string `gorm:"type:text" json:"narration"`
+	DocumentURL   string `gorm:"size:500" json:"document_url"`
+
+	Status    string     `gorm:"size:20;not null;default:'PENDING';index" json:"status"`
+	MakerID   int64      `gorm:"not null" json:"maker_id"`
+	CheckerID *int64     `json:"checker_id"`
+	PostedAt  *time.Time `json:"posted_at"`
+	// Set on the contra transaction a reversal creates, pointing at the
+	// transaction it backs out. The original is left exactly as posted.
+	ReversalOfID *string   `gorm:"type:char(36);index" json:"reversal_of_id"`
+	CreatedAt    time.Time `json:"created_at"`
+}
+
+// Journal entry sides.
+const (
+	SideDebit  = "DEBIT"
+	SideCredit = "CREDIT"
+)
+
+// JournalEntry is one leg of a posted transaction. Two rows share an EntryNo:
+// the debit and the credit. Keeping the legs as separate rows makes the trial
+// balance a group-by rather than a special case.
+type JournalEntry struct {
+	ID            string    `gorm:"type:char(36);primaryKey" json:"id"`
+	EntryNo       string    `gorm:"size:30;not null;index" json:"entry_no"`
+	TransactionID string    `gorm:"type:char(36);not null;index" json:"transaction_id"`
+	EntryDate     string    `gorm:"type:date;not null;index" json:"entry_date"`
+	Narrative     string    `gorm:"type:text" json:"narrative"`
+	AccountCode   string    `gorm:"size:20;not null;index" json:"account_code"`
+	Side          string    `gorm:"size:10;not null" json:"side"`
+	Amount        float64   `gorm:"type:decimal(18,2);not null" json:"amount"`
+	Currency      string    `gorm:"size:10;not null;default:'KES'" json:"currency"`
+	CreatedAt     time.Time `json:"created_at"`
+}
+
+// AuditLog is the append-only record behind the audit trail screen. Nothing
+// updates or deletes a row here.
+type AuditLog struct {
+	ID        string    `gorm:"type:char(36);primaryKey" json:"id"`
+	UserID    *int64    `gorm:"index" json:"user_id"`
+	UserName  string    `gorm:"size:255" json:"user_name"`
+	Module    string    `gorm:"size:50;index" json:"module"`
+	Action    string    `gorm:"size:150" json:"action"`
+	Reference string    `gorm:"size:120" json:"reference"`
+	Detail    string    `gorm:"type:text" json:"detail"`
+	Source    string    `gorm:"size:50" json:"source"`
+	CreatedAt time.Time `gorm:"index" json:"created_at"`
+}
+
+/* ---- Foreign exchange -------------------------------------------------
+   The Central Bank of Kenya publishes an indicative mean rate per currency
+   each business day and offers no API, so the service scrapes it. Every rate
+   it uses is stored: a statement or valuation produced today has to reproduce
+   identically next year, which it cannot do if the rate is re-fetched at read
+   time. Storing it also means a CBK outage degrades to yesterday's published
+   rate rather than to no dashboard. */
+
+// ExchangeRate is one currency's indicative mean against the shilling on one
+// published date.
+type ExchangeRate struct {
+	ID string `gorm:"type:char(36);primaryKey" json:"id"`
+	// ISO code, normalised from the label CBK publishes under.
+	Currency string `gorm:"size:10;not null;uniqueIndex:idx_fx_currency_date" json:"currency"`
+	// The date CBK published the rate for, not the date it was fetched. Rates
+	// exist on business days only, so this is frequently before today.
+	RateDate string `gorm:"type:date;not null;uniqueIndex:idx_fx_currency_date" json:"rate_date"`
+	// Shillings per one unit of Currency, the direction CBK quotes in.
+	KESPerUnit float64 `gorm:"type:decimal(18,6);not null" json:"kes_per_unit"`
+	Source     string  `gorm:"size:60;not null" json:"source"`
+	// The raw label the rate was published under, kept so a renamed row on the
+	// CBK side is diagnosable rather than merely missing.
+	SourceLabel string    `gorm:"size:60" json:"source_label"`
+	FetchedAt   time.Time `json:"fetched_at"`
+}

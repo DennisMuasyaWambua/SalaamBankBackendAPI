@@ -25,6 +25,9 @@ const (
 	PermComplianceRead   = "compliance:read"
 	PermReportsGenerate  = "reports:generate"
 	PermAuditRead        = "audit:read"
+	PermAccountingRead   = "accounting:read"
+	PermAccountingWrite  = "accounting:write"
+	PermAccountingPost   = "accounting:post"
 	PermAdminUsers       = "admin:users"
 	PermAdminRoles       = "admin:roles"
 )
@@ -47,6 +50,9 @@ var AllPermissions = []string{
 	PermComplianceRead,
 	PermReportsGenerate,
 	PermAuditRead,
+	PermAccountingRead,
+	PermAccountingWrite,
+	PermAccountingPost,
 	PermAdminUsers,
 	PermAdminRoles,
 }
@@ -70,24 +76,29 @@ var RolePermissions = map[string][]string{
 	RoleCEO: {
 		PermDashboardRead, PermClientsRead, PermPortfoliosRead, PermOrdersRead,
 		PermOrdersApprove, PermApprovalsRead, PermRiskRead, PermComplianceRead,
-		PermReportsGenerate, PermAuditRead,
+		PermReportsGenerate, PermAuditRead, PermAccountingRead,
 	},
 
 	RoleDirector: {
 		PermDashboardRead, PermClientsRead, PermPortfoliosRead, PermOrdersRead,
 		PermOrdersApprove, PermApprovalsRead, PermRiskRead, PermComplianceRead,
-		PermReportsGenerate, PermAuditRead,
+		PermReportsGenerate, PermAuditRead, PermAccountingRead,
 	},
 
+	// Accounting mirrors the order blotter's split: the accountant captures a
+	// movement and the finance manager posts it, so no one person can move
+	// client money into the ledger unaided.
 	RoleFinanceManager: {
 		PermDashboardRead, PermClientsRead, PermClientsWrite,
 		PermPortfoliosRead, PermPortfoliosWrite,
 		PermOrdersRead, PermOrdersCreate, PermApprovalsRead, PermReportsGenerate,
+		PermAccountingRead, PermAccountingPost, PermAuditRead,
 	},
 
 	RoleRisk: {
 		PermDashboardRead, PermClientsRead, PermPortfoliosRead, PermOrdersRead,
 		PermOrdersCheck, PermApprovalsRead, PermRiskRead, PermComplianceRead,
+		PermAccountingRead,
 	},
 
 	RoleLegal: {
@@ -98,6 +109,7 @@ var RolePermissions = map[string][]string{
 	RoleAccount: {
 		PermDashboardRead, PermClientsRead, PermClientsWrite, PermClientsVerifyKYC,
 		PermPortfoliosRead, PermOrdersRead, PermReportsGenerate,
+		PermAccountingRead, PermAccountingWrite, PermAuditRead,
 	},
 
 	// New sign-ups land here with no domain access until an administrator

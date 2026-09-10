@@ -1,4 +1,4 @@
-services:
+services: 
   postgres:
     image: postgres:17-alpine
     restart: unless-stopped
@@ -15,7 +15,7 @@ services:
       retries: 10
 
   app:
-    image: docker.io/${DOCKERHUB_USERNAME:-dennismuasyawambua}/fundmanagementbackend:latest
+    image: docker.io/${DOCKERHUB_USERNAME:-muasya1}/fundmanagementbackend:latest
     build:
       context: .
       dockerfile: dockerfile

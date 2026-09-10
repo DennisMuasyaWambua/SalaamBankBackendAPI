@@ -1,0 +1,232 @@
+package handlers
+
+import (
+	"net/http"
+
+	"fundmanagementbackend/internal/services"
+
+	"github.com/go-chi/chi/v5"
+)
+
+// AccountingSummaryHandler GET /api/accounting/summary
+func AccountingSummaryHandler(w http.ResponseWriter, r *http.Request) {
+	summary, err := services.BuildAccountingSummary()
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, summary)
+}
+
+// ListLedgerAccountsHandler GET /api/accounting/accounts
+func ListLedgerAccountsHandler(w http.ResponseWriter, r *http.Request) {
+	accounts, err := services.ListLedgerAccounts()
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, accounts)
+}
+
+// CreateLedgerAccountHandler POST /api/accounting/accounts
+func CreateLedgerAccountHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	var input services.CreateAccountInput
+	if err := decode(r, &input); err != nil {
+		writeError(w, err)
+		return
+	}
+
+	account, err := services.CreateLedgerAccount(actor, input)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, account)
+}
+
+// ListTransactionsHandler GET /api/accounting/transactions?type=&status=&client_id=&portfolio_id=&from=&to=
+func ListTransactionsHandler(w http.ResponseWriter, r *http.Request) {
+	transactions, err := services.ListTransactions(transactionFilters(r))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, transactions)
+}
+
+// CreateTransactionHandler captures a movement for a checker to post.
+// POST /api/accounting/transactions
+func CreateTransactionHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	var input services.CreateTransactionInput
+	if err := decode(r, &input); err != nil {
+		writeError(w, err)
+		return
+	}
+
+	transaction, err := services.CreateTransaction(actor, input)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, transaction)
+}
+
+// PostTransactionHandler POST /api/accounting/transactions/{transactionID}/post
+func PostTransactionHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	transaction, err := services.PostTransaction(actor, chi.URLParam(r, "transactionID"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, transaction)
+}
+
+// ReverseTransactionHandler POST /api/accounting/transactions/{transactionID}/reverse
+func ReverseTransactionHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	var input struct {
+		Reason string `json:"reason"`
+	}
+	// A reason is optional, so an empty body is not an error.
+	if r.ContentLength > 0 {
+		if err := decode(r, &input); err != nil {
+			writeError(w, err)
+			return
+		}
+	}
+
+	reversal, err := services.ReverseTransaction(actor, chi.URLParam(r, "transactionID"), input.Reason)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, reversal)
+}
+
+// FundsLedgerHandler GET /api/accounting/client-funds
+func FundsLedgerHandler(w http.ResponseWriter, r *http.Request) {
+	ledger, err := services.BuildFundsLedger(transactionFilters(r))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, ledger)
+}
+
+// ClientStatementHandler GET /api/accounting/statement?client_id=&portfolio_id=&from=&to=
+func ClientStatementHandler(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+
+	statement, err := services.BuildClientStatement(
+		query.Get("client_id"),
+		query.Get("portfolio_id"),
+		query.Get("from"),
+		query.Get("to"),
+	)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, statement)
+}
+
+// InvestmentAccountingHandler GET /api/accounting/investments?asset_class=
+func InvestmentAccountingHandler(w http.ResponseWriter, r *http.Request) {
+	rows, err := services.BuildInvestmentAccounting(r.URL.Query().Get("asset_class"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, rows)
+}
+
+// GeneralLedgerHandler GET /api/accounting/journal?account=&from=&to=
+func GeneralLedgerHandler(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+
+	rows, err := services.BuildGeneralLedger(query.Get("account"), query.Get("from"), query.Get("to"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, rows)
+}
+
+// TrialBalanceHandler GET /api/accounting/trial-balance?from=&to=
+func TrialBalanceHandler(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+
+	trialBalance, err := services.BuildTrialBalance(query.Get("from"), query.Get("to"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, trialBalance)
+}
+
+// ProfitAndLossHandler GET /api/accounting/profit-and-loss?from=&to=
+func ProfitAndLossHandler(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+
+	report, err := services.BuildProfitAndLoss(query.Get("from"), query.Get("to"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, report)
+}
+
+// BalanceSheetHandler GET /api/accounting/balance-sheet?as_at=
+func BalanceSheetHandler(w http.ResponseWriter, r *http.Request) {
+	sheet, err := services.BuildBalanceSheet(r.URL.Query().Get("as_at"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, sheet)
+}
+
+// AccountingReconciliationHandler GET /api/accounting/reconciliation
+func AccountingReconciliationHandler(w http.ResponseWriter, r *http.Request) {
+	result, err := services.BuildAccountingReconciliation()
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func transactionFilters(r *http.Request) services.TransactionFilters {
+	query := r.URL.Query()
+	return services.TransactionFilters{
+		Type:        query.Get("type"),
+		Status:      query.Get("status"),
+		ClientID:    query.Get("client_id"),
+		PortfolioID: query.Get("portfolio_id"),
+		From:        query.Get("from"),
+		To:          query.Get("to"),
+	}
+}

@@ -28,6 +28,13 @@ info:
     two of maker, checker and approver on the same order — that check is on the
     identity, not the permission, so it applies even to an administrator.
 
+    Accounting works the same way. `accounting:write` captures a movement and
+    `accounting:post` lets it reach the ledger, and whoever captured a
+    transaction cannot post it. Nothing appears in the client funds ledger, the
+    statements, the trial balance, the P&L or the balance sheet until it is
+    posted. A posted entry is never rewritten: reversing one writes a linked
+    contra transaction and leaves the original in place, marked `REVERSED`.
+
 servers:
   - url: http://localhost:8080
     description: Local development
@@ -44,6 +51,13 @@ tags:
     description: Investment capture and the approval chain.
   - name: Operations
     description: Reporting, reconciliation and valuation.
+  - name: Accounting
+    description: |
+      Client money, the general ledger and the financial statements. A
+      transaction is the business event a user captures; posting it writes the
+      double-entry pair that reaches the ledger.
+  - name: Audit
+    description: The append-only record of actions taken.
   - name: Administration
     description: Users, roles and permissions.
 
@@ -728,6 +742,376 @@ paths:
               schema: { $ref: "#/components/schemas/ValuationResult" }
         "403": { $ref: "#/components/responses/Forbidden" }
 
+  /api/accounting/summary:
+    get:
+      tags: [Accounting]
+      summary: Movement totals behind the accounting hub
+      description: |
+        Posted movements only, in the reporting currency, plus the counts of
+        transactions awaiting posting, posted and reversed. Requires
+        `accounting:read`.
+      responses:
+        "200":
+          description: Totals
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AccountingSummary" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/accounting/accounts:
+    get:
+      tags: [Accounting]
+      summary: Chart of accounts
+      description: "Requires `accounting:read`."
+      responses:
+        "200":
+          description: Ledger accounts, by code
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/LedgerAccount" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [Accounting]
+      summary: Add a ledger account
+      description: |
+        The code is the key journal entries address, so it must be unique.
+        Requires `accounting:write`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateLedgerAccount" }
+      responses:
+        "201":
+          description: Account created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LedgerAccount" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409":
+          description: An account with that code already exists
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+
+  /api/accounting/transactions:
+    get:
+      tags: [Accounting]
+      summary: Central transaction ledger
+      description: "Requires `accounting:read`."
+      parameters:
+        - name: type
+          in: query
+          schema:
+            type: string
+            enum: [RECEIPT, INVESTMENT, PROFIT, FEE, WITHDRAWAL, TRANSFER, JOURNAL]
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [PENDING, POSTED, REVERSED]
+        - { name: client_id, in: query, schema: { type: string, format: uuid } }
+        - { name: portfolio_id, in: query, schema: { type: string, format: uuid } }
+        - { name: from, in: query, schema: { type: string, format: date } }
+        - { name: to, in: query, schema: { type: string, format: date } }
+      responses:
+        "200":
+          description: Transactions, newest first
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/TransactionSummary" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [Accounting]
+      summary: Capture a movement
+      description: |
+        Saved as `PENDING` and writes no journal entry — the caller becomes its
+        maker, which bars them from posting it.
+
+        The debit and credit accounts follow from the type: a receipt is
+        Dr 1000 / Cr 2100, an investment Dr the investment account for its asset
+        class / Cr 1000, profit Dr 1100 / Cr 2100 (profit earned on client
+        assets belongs to the client), a fee Dr 2100 / Cr 4400, a withdrawal
+        Dr 2100 / Cr 1000. A `JOURNAL` names both sides itself. Every type but
+        `JOURNAL` needs a portfolio; a `TRANSFER` also needs the portfolio the
+        funds move to. Requires `accounting:write`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateTransaction" }
+      responses:
+        "201":
+          description: Captured, awaiting posting
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Transaction" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/accounting/transactions/{transactionID}/post:
+    parameters:
+      - { name: transactionID, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [Accounting]
+      summary: Post a captured movement to the ledger
+      description: |
+        Writes the debit and credit legs in the same database transaction that
+        flips the status, so a posted transaction cannot exist without its
+        journal entries. Refused for the account that captured it. Requires
+        `accounting:post`.
+      responses:
+        "200":
+          description: Posted
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Transaction" }
+        "403":
+          description: |
+            The role lacks `accounting:post`, or the caller captured this
+            transaction and so cannot post it.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: Already posted, or reversed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+
+  /api/accounting/transactions/{transactionID}/reverse:
+    parameters:
+      - { name: transactionID, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [Accounting]
+      summary: Reverse a posted movement
+      description: |
+        Creates a contra transaction with the sides swapped, linked by
+        `reversal_of_id`, and marks the original `REVERSED`. The original rows
+        and their journal entries are left exactly as posted. A reversal cannot
+        itself be reversed. Requires `accounting:post`.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason: { type: string, example: "Fee charged to the wrong mandate" }
+      responses:
+        "201":
+          description: Contra transaction, already posted
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Transaction" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: Not posted, already reversed, or itself a reversal
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+
+  /api/accounting/client-funds:
+    get:
+      tags: [Accounting]
+      summary: Client funds ledger
+      description: |
+        Every posted movement with the six control columns and the running
+        balance of its portfolio, newest first. The control formula is
+        `opening + receipts - investments + profit - fees - withdrawals +/-
+        transfers = closing`. Takes the same filters as the transaction ledger.
+        Requires `accounting:read`.
+      parameters:
+        - { name: type, in: query, schema: { type: string } }
+        - { name: client_id, in: query, schema: { type: string, format: uuid } }
+        - { name: portfolio_id, in: query, schema: { type: string, format: uuid } }
+        - { name: from, in: query, schema: { type: string, format: date } }
+        - { name: to, in: query, schema: { type: string, format: date } }
+      responses:
+        "200":
+          description: Funds ledger
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FundsLedger" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/accounting/statement:
+    get:
+      tags: [Accounting]
+      summary: Client statement for a period
+      description: |
+        The control formula stated for one client, with the movements behind it.
+        Everything posted before `from` builds the opening balance. Requires
+        `accounting:read`.
+      parameters:
+        - { name: client_id, in: query, required: true, schema: { type: string, format: uuid } }
+        - { name: portfolio_id, in: query, schema: { type: string, format: uuid } }
+        - { name: from, in: query, schema: { type: string, format: date } }
+        - { name: to, in: query, schema: { type: string, format: date } }
+      responses:
+        "200":
+          description: Statement
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ClientStatement" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/accounting/investments:
+    get:
+      tags: [Accounting]
+      summary: Investment accounting
+      description: |
+        Each trade's capitalised cost against the profit it has accrued and the
+        profit posted against it.
+
+        `accrued_profit` is apportioned actual/365 on whole days from the trade
+        date, capped at maturity, and only for asset classes whose `price_rate`
+        is a rate - a deposit or a financing facility. A sukuk's price field
+        holds a clean price, and an order that is not approved has not been
+        placed, so both report zero with the reason in `accrual_basis` rather
+        than a figure that merely looks calculated. Realised and unrealised
+        gains are absent for the same reason: both need a market price, and no
+        price feed is modelled. Requires `accounting:read`.
+      parameters:
+        - { name: asset_class, in: query, schema: { type: string } }
+      responses:
+        "200":
+          description: Trades
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/InvestmentAccountingRow" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/accounting/journal:
+    get:
+      tags: [Accounting]
+      summary: General ledger
+      description: |
+        Posted journals newest first, each presenting the two legs that share an
+        entry number as one line. Filtering by account returns both legs of a
+        matching entry. Requires `accounting:read`.
+      parameters:
+        - { name: account, in: query, schema: { type: string, example: "2100" } }
+        - { name: from, in: query, schema: { type: string, format: date } }
+        - { name: to, in: query, schema: { type: string, format: date } }
+      responses:
+        "200":
+          description: Journal entries
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/GeneralLedgerRow" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/accounting/trial-balance:
+    get:
+      tags: [Accounting]
+      summary: Trial balance
+      description: |
+        Each account's net on its natural side. Every posting writes an equal
+        debit and credit, so `balanced` is false only if the ledger has been
+        corrupted. Requires `accounting:read`.
+      parameters:
+        - { name: from, in: query, schema: { type: string, format: date } }
+        - { name: to, in: query, schema: { type: string, format: date } }
+      responses:
+        "200":
+          description: Trial balance
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TrialBalance" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/accounting/profit-and-loss:
+    get:
+      tags: [Accounting]
+      summary: Profit and loss
+      description: |
+        Income as credits less debits, expenses the other way round, so both
+        read positive. Requires `accounting:read`.
+      parameters:
+        - { name: from, in: query, schema: { type: string, format: date } }
+        - { name: to, in: query, schema: { type: string, format: date } }
+      responses:
+        "200":
+          description: Profit and loss
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ProfitAndLoss" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/accounting/balance-sheet:
+    get:
+      tags: [Accounting]
+      summary: Balance sheet
+      description: |
+        The position as at a date. The period's result is carried into equity as
+        its own line, which is what makes the two sides agree before any
+        year-end close has been run. Requires `accounting:read`.
+      parameters:
+        - { name: as_at, in: query, schema: { type: string, format: date } }
+      responses:
+        "200":
+          description: Balance sheet
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BalanceSheet" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/accounting/reconciliation:
+    get:
+      tags: [Accounting]
+      summary: Reconcile the control accounts against the sub-ledgers
+      description: |
+        Three controls. Client funds nets the general ledger's client-money
+        liability against investments at cost, which the posting rules make
+        exactly equal to the funds ledger closing - a break there means
+        something reached the control account without a matching movement. Cash
+        and investments compare the ledger against the balances recorded on
+        portfolios, and legitimately break while a portfolio's AUM is set
+        directly rather than built up from postings. Requires `accounting:read`.
+      responses:
+        "200":
+          description: Reconciliation result
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AccountingReconciliation" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/audit:
+    get:
+      tags: [Audit]
+      summary: Audit trail
+      description: |
+        Newest first. Rows are only ever appended - nothing updates or deletes
+        one. Requires `audit:read`.
+      parameters:
+        - { name: module, in: query, schema: { type: string, example: "Accounting" } }
+        - { name: reference, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, default: 200, maximum: 1000 } }
+      responses:
+        "200":
+          description: Audit entries
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/AuditLogEntry" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
   /api/admin/users:
     get:
       tags: [Administration]
@@ -1181,3 +1565,380 @@ components:
               label: { type: string }
               passed: { type: boolean }
               detail: { type: string }
+
+    LedgerAccount:
+      type: object
+      description: One line of the chart of accounts, keyed by its code.
+      properties:
+        code: { type: string, example: "2100" }
+        name: { type: string, example: Client Funds }
+        type:
+          type: string
+          enum: [ASSET, LIABILITY, EQUITY, INCOME, EXPENSE]
+        sub_ledger: { type: string, example: Client Money }
+        currency: { type: string, example: MULTI }
+        is_active: { type: boolean }
+        created_at: { type: string, format: date-time }
+
+    CreateLedgerAccount:
+      type: object
+      required: [code, name, type]
+      properties:
+        code: { type: string, example: "6000" }
+        name: { type: string, example: Custody fees }
+        type:
+          type: string
+          enum: [ASSET, LIABILITY, EQUITY, INCOME, EXPENSE]
+        sub_ledger: { type: string }
+        currency:
+          type: string
+          default: MULTI
+          description: MULTI where the account holds more than one currency.
+
+    Transaction:
+      type: object
+      description: |
+        The business event a user captures. It reaches the ledger only when a
+        second person posts it.
+      properties:
+        id: { type: string, format: uuid }
+        reference: { type: string, example: RCT-00001 }
+        txn_type:
+          type: string
+          enum: [RECEIPT, INVESTMENT, PROFIT, FEE, WITHDRAWAL, TRANSFER, JOURNAL]
+        txn_date: { type: string, format: date }
+        portfolio_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: Null only on a house journal.
+        client_id: { type: string, format: uuid, nullable: true }
+        order_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: Links the movement to the trade that caused it.
+        counter_portfolio_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: The receiving portfolio on a transfer.
+        currency: { type: string, example: USD }
+        amount: { type: number, format: double, example: 1000000 }
+        fx_rate: { type: number, format: double, example: 129.5 }
+        base_amount:
+          type: number
+          format: double
+          example: 129500000
+          description: Amount restated into KES; the ledger is kept in KES only.
+        debit_account: { type: string, example: "1200" }
+        credit_account: { type: string, example: "1000" }
+        narration: { type: string }
+        document_url: { type: string }
+        status:
+          type: string
+          enum: [PENDING, POSTED, REVERSED]
+        maker_id: { type: integer, format: int64 }
+        checker_id: { type: integer, format: int64, nullable: true }
+        posted_at: { type: string, format: date-time, nullable: true }
+        reversal_of_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: Set on a contra transaction, naming the one it backs out.
+        created_at: { type: string, format: date-time }
+
+    TransactionSummary:
+      allOf:
+        - $ref: "#/components/schemas/Transaction"
+        - type: object
+          properties:
+            client_name: { type: string }
+            portfolio_name: { type: string }
+            maker_name: { type: string }
+            checker_name: { type: string }
+
+    CreateTransaction:
+      type: object
+      required: [txn_type, amount]
+      properties:
+        txn_type:
+          type: string
+          enum: [RECEIPT, INVESTMENT, PROFIT, FEE, WITHDRAWAL, TRANSFER, JOURNAL]
+        txn_date:
+          type: string
+          format: date
+          description: Defaults to today.
+        reference:
+          type: string
+          description: Left blank, the service allocates the next in sequence.
+        portfolio_id:
+          type: string
+          format: uuid
+          description: Required for every type except JOURNAL.
+        counter_portfolio_id:
+          type: string
+          format: uuid
+          description: Required for TRANSFER, and must differ from portfolio_id.
+        order_id: { type: string, format: uuid }
+        asset_class:
+          type: string
+          example: Wakala Fixed Deposit
+          description: On an INVESTMENT, decides which account the cost is capitalised in.
+        currency: { type: string, default: KES }
+        amount: { type: number, format: double, minimum: 0 }
+        fx_rate: { type: number, format: double, default: 1 }
+        debit_account:
+          type: string
+          description: Required on a JOURNAL; otherwise the posting rule decides.
+        credit_account:
+          type: string
+          description: Required on a JOURNAL; otherwise the posting rule decides.
+        narration: { type: string }
+        document_url: { type: string }
+
+    AccountingSummary:
+      type: object
+      properties:
+        client_funds: { type: number, format: double }
+        receipts: { type: number, format: double }
+        investments: { type: number, format: double }
+        profit_allocated: { type: number, format: double }
+        fees: { type: number, format: double }
+        withdrawals: { type: number, format: double }
+        pending_transactions: { type: integer, format: int64 }
+        posted_transactions: { type: integer, format: int64 }
+        reversed_transactions: { type: integer, format: int64 }
+        currency: { type: string, example: KES }
+
+    FundsLedgerRow:
+      type: object
+      properties:
+        transaction_id: { type: string, format: uuid }
+        date: { type: string, format: date }
+        client_id: { type: string, format: uuid }
+        client_name: { type: string }
+        portfolio_id: { type: string, format: uuid }
+        portfolio_name: { type: string }
+        txn_type: { type: string }
+        reference: { type: string }
+        currency: { type: string }
+        receipts: { type: number, format: double }
+        investments: { type: number, format: double }
+        profit: { type: number, format: double }
+        fees: { type: number, format: double }
+        withdrawals: { type: number, format: double }
+        transfers:
+          type: number
+          format: double
+          description: Signed - negative on the paying side of a transfer.
+        closing:
+          type: number
+          format: double
+          description: The portfolio's running balance at this movement.
+
+    FundsLedger:
+      type: object
+      properties:
+        rows:
+          type: array
+          items: { $ref: "#/components/schemas/FundsLedgerRow" }
+        totals:
+          type: object
+          properties:
+            receipts: { type: number, format: double }
+            investments: { type: number, format: double }
+            profit: { type: number, format: double }
+            fees: { type: number, format: double }
+            withdrawals: { type: number, format: double }
+            transfers: { type: number, format: double }
+            closing: { type: number, format: double }
+        currency: { type: string, example: KES }
+
+    StatementLine:
+      type: object
+      properties:
+        date: { type: string, format: date }
+        transaction: { type: string, example: Profit allocation }
+        reference: { type: string }
+        currency: { type: string }
+        debit: { type: number, format: double }
+        credit: { type: number, format: double }
+        balance: { type: number, format: double }
+
+    ClientStatement:
+      type: object
+      properties:
+        client_id: { type: string, format: uuid }
+        client_name: { type: string }
+        portfolio_id: { type: string, format: uuid }
+        from: { type: string, format: date }
+        to: { type: string, format: date }
+        currency: { type: string }
+        opening: { type: number, format: double }
+        receipts: { type: number, format: double }
+        investments: { type: number, format: double }
+        profit: { type: number, format: double }
+        fees: { type: number, format: double }
+        withdrawals: { type: number, format: double }
+        transfers: { type: number, format: double }
+        closing: { type: number, format: double }
+        lines:
+          type: array
+          items: { $ref: "#/components/schemas/StatementLine" }
+
+    InvestmentAccountingRow:
+      type: object
+      properties:
+        order_id: { type: string, format: uuid }
+        instrument: { type: string, example: XS3072231809 }
+        asset_class: { type: string }
+        portfolio_id: { type: string, format: uuid }
+        portfolio_name: { type: string }
+        trade_date:
+          type: string
+          description: Empty where the order carries no usable trade date.
+        maturity_date: { type: string }
+        side: { type: string }
+        cost: { type: number, format: double }
+        rate:
+          type: number
+          format: double
+          description: A profit rate on a deposit or facility, a clean price on a sukuk.
+        accrued_profit: { type: number, format: double }
+        profit_received:
+          type: number
+          format: double
+          description: Posted PROFIT transactions linked to this trade.
+        outstanding: { type: number, format: double }
+        accrual_basis:
+          type: string
+          description: The method used, or why no accrual was made.
+          example: Actual/365 on the placement rate, from the trade date
+        order_status: { type: string }
+        accounting_status:
+          type: string
+          enum: [Posted, Pending post]
+          description: Whether the purchase has been capitalised in the ledger.
+        ledger_account: { type: string, example: "1220" }
+
+    GeneralLedgerRow:
+      type: object
+      description: Both legs of one entry number, presented as a single line.
+      properties:
+        entry_no: { type: string, example: JE-0001 }
+        entry_date: { type: string, format: date }
+        narrative: { type: string }
+        transaction_id: { type: string, format: uuid }
+        debit_account: { type: string, example: "1000" }
+        debit_name: { type: string }
+        credit_account: { type: string, example: "2100" }
+        credit_name: { type: string }
+        amount: { type: number, format: double }
+        currency: { type: string, example: KES }
+        status:
+          type: string
+          enum: [Posted, Reversed]
+
+    TrialBalance:
+      type: object
+      properties:
+        from: { type: string, format: date }
+        to: { type: string, format: date }
+        currency: { type: string }
+        rows:
+          type: array
+          items:
+            type: object
+            properties:
+              code: { type: string }
+              name: { type: string }
+              type: { type: string }
+              debit: { type: number, format: double }
+              credit: { type: number, format: double }
+        total_debit: { type: number, format: double }
+        total_credit: { type: number, format: double }
+        balanced: { type: boolean }
+
+    StatementRow:
+      type: object
+      properties:
+        code: { type: string }
+        name: { type: string }
+        amount: { type: number, format: double }
+
+    ProfitAndLoss:
+      type: object
+      properties:
+        from: { type: string, format: date }
+        to: { type: string, format: date }
+        currency: { type: string }
+        income:
+          type: array
+          items: { $ref: "#/components/schemas/StatementRow" }
+        expenses:
+          type: array
+          items: { $ref: "#/components/schemas/StatementRow" }
+        total_income: { type: number, format: double }
+        total_expense: { type: number, format: double }
+        net_profit: { type: number, format: double }
+
+    BalanceSheet:
+      type: object
+      properties:
+        as_at: { type: string, format: date }
+        currency: { type: string }
+        assets:
+          type: array
+          items: { $ref: "#/components/schemas/StatementRow" }
+        liabilities:
+          type: array
+          items: { $ref: "#/components/schemas/StatementRow" }
+        equity:
+          type: array
+          items: { $ref: "#/components/schemas/StatementRow" }
+          description: |
+            Includes a "Profit for the period" line with no account code, which
+            is what makes the two sides agree before a year-end close.
+        total_assets: { type: number, format: double }
+        total_liabilities: { type: number, format: double }
+        total_equity: { type: number, format: double }
+        total_liabilities_equity: { type: number, format: double }
+        balanced: { type: boolean }
+
+    AccountingControl:
+      type: object
+      properties:
+        control: { type: string, example: Client funds control }
+        source_a: { type: string }
+        source_b: { type: string }
+        amount_a: { type: number, format: double }
+        amount_b: { type: number, format: double }
+        difference: { type: number, format: double }
+        matched: { type: boolean }
+        owner: { type: string, example: Finance }
+        reason: { type: string, description: Set only on a break. }
+
+    AccountingReconciliation:
+      type: object
+      properties:
+        run_at: { type: string, format: date-time }
+        currency: { type: string }
+        matched: { type: integer }
+        exceptions: { type: integer }
+        controls:
+          type: array
+          items: { $ref: "#/components/schemas/AccountingControl" }
+
+    AuditLogEntry:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        user_id: { type: integer, format: int64, nullable: true }
+        user_name: { type: string, example: Amina }
+        module: { type: string, example: Accounting }
+        action: { type: string, example: Posted journal entry }
+        reference: { type: string, example: RCT-00001 }
+        detail: { type: string, example: "Dr 1000 / Cr 2100 KES 50000000.00" }
+        source: { type: string, enum: [API, Batch] }
+        created_at: { type: string, format: date-time }

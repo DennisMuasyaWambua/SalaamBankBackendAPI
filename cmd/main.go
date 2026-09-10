@@ -56,6 +56,7 @@ func main() {
 	services.SynchronizeDatabase()
 	services.SeedRolesAndUser()
 	services.SeedPermissions()
+	services.SeedChartOfAccounts()
 	services.EnsureBootstrapAdmin()
 
 	router := chi.NewRouter()

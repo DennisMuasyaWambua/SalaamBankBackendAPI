@@ -23,7 +23,45 @@ its test script stores the bearer token in the `token` variable and every other 
 it. **Create client**, **Create portfolio** and **Create order** likewise store the ids they
 create, so the follow-up requests work without editing anything by hand.
 
-35 requests across 7 folders, each noting the permission its caller's role must grant.
+54 requests across 9 folders, each noting the permission its caller's role must grant.
+
+The Accounting folder's capture requests store the transaction id they create, so **Post
+transaction** and **Reverse transaction** work without editing anything. Posting needs a
+second sign-in: the service refuses the account that captured the movement.
+
+## Accounting
+
+`internal/services/accounting.go` captures and posts; `accounting_reports.go`
+derives everything read off those postings. The split is the point: a
+`Transaction` is the business event a user captures, and posting it writes the
+two `JournalEntry` rows that move the ledger.
+
+- **A capture writes no journal entry.** It is saved `PENDING`. Nothing reaches
+  the client funds ledger, the statements, the trial balance, the P&L or the
+  balance sheet until someone with `accounting:post` posts it — and never the
+  account that captured it.
+- **Posting is atomic.** The debit and credit legs are written in the same
+  database transaction that flips the status, so a posted transaction cannot
+  exist without its journal entries.
+- **A posted entry is never rewritten.** Reversing one writes a contra
+  transaction with the sides swapped, linked by `reversal_of_id`, and marks the
+  original `REVERSED`. Its rows and journal entries stay exactly as posted.
+- **Profit belongs to the client.** `PROFIT` posts Dr 1100 / Cr 2100, not to
+  income: profit earned on client assets raises the client-money liability. The
+  manager's own revenue is the fee, Dr 2100 / Cr 4400. Posting profit to 4100
+  would both overstate income and break the client-funds control.
+- **The client-funds control is an identity, not an estimate.** The posting
+  rules make `2100 − investments at cost` exactly equal the funds ledger
+  closing, so a break there means something reached the control account without
+  a matching movement. The cash and investment controls compare the ledger
+  against the balances recorded on portfolios, and legitimately break while a
+  portfolio's AUM is set directly rather than built up from postings.
+- **A figure that cannot be measured is not reported.** Accrued profit is
+  apportioned actual/365 on whole days, and only where `price_rate` is a rate
+  and the order is approved; otherwise it is zero with the reason in
+  `accrual_basis`. Realised and unrealised gains are absent entirely, because
+  both need a price feed that is not modelled — reporting them as zero would
+  read as "no gain" rather than "not measured".
 
 ## Two things that look like bugs and are not
 
@@ -32,4 +70,8 @@ route requires. Check `GET /api/auth/me` for what the signed-in role actually ho
 
 **Check and Approve refuse for the account that raised the order.** Segregation of duties is
 enforced on identity, not permission, so it applies even to an administrator. Walking an order
-through the chain needs three different accounts.
+through the chain needs three different accounts. **Posting an accounting transaction** refuses
+for its maker for the same reason, so a full accounting cycle needs two.
+
+**A newly captured transaction is missing from every report but the transaction ledger.** That is
+the control working: it is `PENDING` until a checker posts it.

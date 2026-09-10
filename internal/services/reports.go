@@ -27,6 +27,9 @@ const (
 	ReportMaturity      = "maturity"
 	ReportKYCCompliance = "kyc-compliance"
 	ReportManagement    = "management-pack"
+	ReportClientFunds   = "client-funds"
+	ReportGeneralLedger = "general-ledger"
+	ReportTrialBalance  = "trial-balance"
 )
 
 // AvailableReports is the catalogue the reporting centre offers.
@@ -39,6 +42,9 @@ var AvailableReports = []string{
 	ReportCash,
 	ReportMaturity,
 	ReportKYCCompliance,
+	ReportClientFunds,
+	ReportGeneralLedger,
+	ReportTrialBalance,
 }
 
 // BuildReport assembles the named export.
@@ -62,6 +68,12 @@ func BuildReport(kind string) (*Report, error) {
 		return buildKYCReport(stamp)
 	case ReportManagement:
 		return buildManagementReport(stamp)
+	case ReportClientFunds:
+		return buildClientFundsReport(stamp)
+	case ReportGeneralLedger:
+		return buildGeneralLedgerReport(stamp)
+	case ReportTrialBalance:
+		return buildTrialBalanceReport(stamp)
 	default:
 		return nil, BadRequest("Unknown report: " + kind)
 	}
@@ -327,6 +339,88 @@ func buildManagementReport(stamp string) (*Report, error) {
 		Filename: "management-pack-" + stamp + ".csv",
 		Title:    "Management Pack",
 		Header:   []string{"Measure", "Value"},
+		Rows:     rows,
+	}, nil
+}
+
+// buildClientFundsReport exports the client funds ledger with the control
+// columns the statement formula is built from.
+func buildClientFundsReport(stamp string) (*Report, error) {
+	ledger, err := BuildFundsLedger(TransactionFilters{})
+	if err != nil {
+		return nil, err
+	}
+
+	rows := make([][]string, 0, len(ledger.Rows)+1)
+	for _, row := range ledger.Rows {
+		rows = append(rows, []string{
+			row.Date, row.ClientName, row.PortfolioName, row.TxnType, row.Reference, row.Currency,
+			money(row.Receipts), money(row.Investments), money(row.Profit),
+			money(row.Fees), money(row.Withdrawals), money(row.Transfers), money(row.Closing),
+		})
+	}
+	rows = append(rows, []string{
+		"", "", "", "TOTAL", "", baseCurrency,
+		money(ledger.Totals.Receipts), money(ledger.Totals.Investments), money(ledger.Totals.Profit),
+		money(ledger.Totals.Fees), money(ledger.Totals.Withdrawals), money(ledger.Totals.Transfers),
+		money(ledger.Totals.Closing),
+	})
+
+	return &Report{
+		Filename: "client-funds-ledger-" + stamp + ".csv",
+		Title:    "Client Funds Ledger",
+		Header: []string{
+			"Date", "Client", "Portfolio", "Type", "Reference", "Currency",
+			"Receipts", "Investments", "Profit", "Fees", "Withdrawals", "Transfers", "Closing",
+		},
+		Rows: rows,
+	}, nil
+}
+
+func buildGeneralLedgerReport(stamp string) (*Report, error) {
+	entries, err := BuildGeneralLedger("", "", "")
+	if err != nil {
+		return nil, err
+	}
+
+	rows := make([][]string, 0, len(entries))
+	for _, entry := range entries {
+		rows = append(rows, []string{
+			entry.EntryDate, entry.EntryNo, entry.Narrative,
+			entry.DebitAccount + " · " + entry.DebitName,
+			entry.CreditAccount + " · " + entry.CreditName,
+			money(entry.Amount), entry.Currency, entry.Status,
+		})
+	}
+
+	return &Report{
+		Filename: "general-ledger-" + stamp + ".csv",
+		Title:    "General Ledger",
+		Header:   []string{"Date", "JE No.", "Narrative", "Debit Account", "Credit Account", "Amount", "Currency", "Status"},
+		Rows:     rows,
+	}, nil
+}
+
+func buildTrialBalanceReport(stamp string) (*Report, error) {
+	trialBalance, err := BuildTrialBalance("", "")
+	if err != nil {
+		return nil, err
+	}
+
+	rows := make([][]string, 0, len(trialBalance.Rows)+1)
+	for _, row := range trialBalance.Rows {
+		rows = append(rows, []string{
+			row.Code, row.Name, row.Type, money(row.Debit), money(row.Credit),
+		})
+	}
+	rows = append(rows, []string{
+		"", "Total", "", money(trialBalance.TotalDebit), money(trialBalance.TotalCredit),
+	})
+
+	return &Report{
+		Filename: "trial-balance-" + stamp + ".csv",
+		Title:    "Trial Balance",
+		Header:   []string{"Account", "Name", "Type", "Debit (KES)", "Credit (KES)"},
 		Rows:     rows,
 	}, nil
 }

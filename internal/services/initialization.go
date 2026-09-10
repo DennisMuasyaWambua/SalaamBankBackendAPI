@@ -52,6 +52,11 @@ func SynchronizeDatabase() {
 		&models.IPSMandate{},
 		&models.Order{},
 		&models.ApprovalRequest{},
+		&models.LedgerAccount{},
+		&models.Transaction{},
+		&models.JournalEntry{},
+		&models.AuditLog{},
+		&models.ExchangeRate{},
 	)
 	if err != nil {
 		slog.Error("Failed to synchronize database", "error", err)

@@ -26,6 +26,9 @@ func RegisterRoutes(r *chi.Mux) {
 		registerPortfolioRoutes(r)
 		registerOrderRoutes(r)
 		registerOperationsRoutes(r)
+		registerAccountingRoutes(r)
+		registerFXRoutes(r)
+		registerAuditRoutes(r)
 		registerAdminRoutes(r)
 	})
 }
@@ -49,6 +52,60 @@ func registerOperationsRoutes(r chi.Router) {
 		r.Use(auth.Authenticate)
 		r.With(auth.RequirePermission(services.PermPortfoliosRead)).
 			Post("/run", handlers.RunValuationHandler)
+	})
+}
+
+// registerAccountingRoutes wires the accounting hub. Reading the ledger, writing
+// a movement and posting one to the ledger are three separate permissions, so a
+// maker cannot also be the checker that lets an entry reach the statements.
+func registerAccountingRoutes(r chi.Router) {
+	r.Route("/accounting", func(r chi.Router) {
+		r.Use(auth.Authenticate)
+
+		read := auth.RequirePermission(services.PermAccountingRead)
+		write := auth.RequirePermission(services.PermAccountingWrite)
+		post := auth.RequirePermission(services.PermAccountingPost)
+
+		r.With(read).Get("/summary", handlers.AccountingSummaryHandler)
+
+		r.With(read).Get("/accounts", handlers.ListLedgerAccountsHandler)
+		r.With(write).Post("/accounts", handlers.CreateLedgerAccountHandler)
+
+		r.With(read).Get("/transactions", handlers.ListTransactionsHandler)
+		r.With(write).Post("/transactions", handlers.CreateTransactionHandler)
+		r.With(post).Post("/transactions/{transactionID}/post", handlers.PostTransactionHandler)
+		r.With(post).Post("/transactions/{transactionID}/reverse", handlers.ReverseTransactionHandler)
+
+		r.With(read).Get("/client-funds", handlers.FundsLedgerHandler)
+		r.With(read).Get("/statement", handlers.ClientStatementHandler)
+		r.With(read).Get("/investments", handlers.InvestmentAccountingHandler)
+		r.With(read).Get("/journal", handlers.GeneralLedgerHandler)
+		r.With(read).Get("/trial-balance", handlers.TrialBalanceHandler)
+		r.With(read).Get("/profit-and-loss", handlers.ProfitAndLossHandler)
+		r.With(read).Get("/balance-sheet", handlers.BalanceSheetHandler)
+		r.With(read).Get("/reconciliation", handlers.AccountingReconciliationHandler)
+	})
+}
+
+// registerFXRoutes exposes the published exchange rates.
+//
+// This is the one authenticated route that names no permission, and
+// deliberately: the figures are a central bank's public daily publication, not
+// client or position data, and every screen that renders money may need them.
+// Gating them behind a domain permission would only mean a role could see an
+// amount but not the rate it was converted at.
+func registerFXRoutes(r chi.Router) {
+	r.Route("/fx", func(r chi.Router) {
+		r.Use(auth.Authenticate)
+		r.Get("/rates", handlers.ExchangeRatesHandler)
+	})
+}
+
+func registerAuditRoutes(r chi.Router) {
+	r.Route("/audit", func(r chi.Router) {
+		r.Use(auth.Authenticate)
+		r.With(auth.RequirePermission(services.PermAuditRead)).
+			Get("/", handlers.ListAuditHandler)
 	})
 }
 

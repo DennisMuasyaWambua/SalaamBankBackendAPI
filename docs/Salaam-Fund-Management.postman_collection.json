@@ -1,23 +1,69 @@
 {
   "info": {
     "name": "Salaam Fund Management API",
-    "description": "Fund management service for Salaam Investment Bank.\n\n## Getting started\n\n1. Set the `staffEmail` and `password` collection variables.\n2. Run **Authentication > Login**. Its test script stores the bearer token in the `token` variable, and every other request inherits it.\n3. Run **Clients > Create client**, then **Portfolios > Create portfolio**, then **Orders > Create order** — each stores the id it creates, so follow-up requests work without editing anything.\n\n## Authorisation\n\nEvery request notes the permission its caller's role must grant. A valid token with the wrong role returns 403, not 401. Permissions are re-read on every request, so a role change takes effect without signing in again.\n\n## Segregation of duties\n\nCheck and Approve will refuse if the same account raised the order. That is deliberate, not a bug — sign in as a second user to walk an order through the chain.",
+    "description": "Fund management service for Salaam Investment Bank.\n\n## Getting started\n\n1. Set the `staffEmail` and `password` collection variables.\n2. Run **Authentication > Login**. Its test script stores the bearer token in the `token` variable, and every other request inherits it.\n3. Run **Clients > Create client**, then **Portfolios > Create portfolio**, then **Orders > Create order** \u2014 each stores the id it creates, so follow-up requests work without editing anything.\n\n## Authorisation\n\nEvery request notes the permission its caller's role must grant. A valid token with the wrong role returns 403, not 401. Permissions are re-read on every request, so a role change takes effect without signing in again.\n\n## Segregation of duties\n\nCheck and Approve will refuse if the same account raised the order. That is deliberate, not a bug \u2014 sign in as a second user to walk an order through the chain.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
     "type": "bearer",
-    "bearer": [{ "key": "token", "value": "{{token}}", "type": "string" }]
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{token}}",
+        "type": "string"
+      }
+    ]
   },
   "variable": [
-    { "key": "baseUrl", "value": "http://localhost:8080", "type": "string" },
-    { "key": "token", "value": "", "type": "string" },
-    { "key": "staffEmail", "value": "you@salaaminvestments.com", "type": "string" },
-    { "key": "password", "value": "", "type": "string" },
-    { "key": "clientId", "value": "", "type": "string" },
-    { "key": "portfolioId", "value": "", "type": "string" },
-    { "key": "orderId", "value": "", "type": "string" },
-    { "key": "checklistId", "value": "", "type": "string" },
-    { "key": "userId", "value": "", "type": "string" }
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:8080",
+      "type": "string"
+    },
+    {
+      "key": "token",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "staffEmail",
+      "value": "you@salaaminvestments.com",
+      "type": "string"
+    },
+    {
+      "key": "password",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "clientId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "portfolioId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "orderId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "checklistId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "userId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "transactionId",
+      "value": ""
+    }
   ],
   "item": [
     {
@@ -45,18 +91,35 @@
             }
           ],
           "request": {
-            "auth": { "type": "noauth" },
+            "auth": {
+              "type": "noauth"
+            },
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
             "body": {
               "mode": "raw",
               "raw": "{\n  \"name\": \"Amina Yusuf\",\n  \"email\": \"{{staffEmail}}\",\n  \"password\": \"{{password}}\"\n}",
-              "options": { "raw": { "language": "json" } }
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
             },
             "url": {
               "raw": "{{baseUrl}}/api/auth/register",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "auth", "register"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "register"
+              ]
             },
             "description": "Restricted to the staff email domain. The first account ever created becomes ADMIN; everyone after starts on DEFAULT USER with no access until an administrator assigns a role. Returns a session, so the new account is signed in immediately."
           },
@@ -83,18 +146,35 @@
             }
           ],
           "request": {
-            "auth": { "type": "noauth" },
+            "auth": {
+              "type": "noauth"
+            },
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
             "body": {
               "mode": "raw",
               "raw": "{\n  \"email\": \"{{staffEmail}}\",\n  \"password\": \"{{password}}\"\n}",
-              "options": { "raw": { "language": "json" } }
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
             },
             "url": {
               "raw": "{{baseUrl}}/api/auth/login",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "auth", "login"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "login"
+              ]
             },
             "description": "Stores the bearer token in the `token` collection variable and logs the role and permissions to the Postman console."
           },
@@ -107,8 +187,14 @@
             "header": [],
             "url": {
               "raw": "{{baseUrl}}/api/auth/me",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "auth", "me"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "me"
+              ]
             },
             "description": "The caller and the permission names their role grants."
           },
@@ -117,15 +203,24 @@
         {
           "name": "OAuth: begin Microsoft sign-in",
           "request": {
-            "auth": { "type": "noauth" },
+            "auth": {
+              "type": "noauth"
+            },
             "method": "GET",
             "header": [],
             "url": {
               "raw": "{{baseUrl}}/api/auth/oauth/microsoft",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "auth", "oauth", "microsoft"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "oauth",
+                "microsoft"
+              ]
             },
-            "description": "Browser navigation, not an API call — open this URL in a browser. Sets a CSRF state cookie and redirects to Entra ID with a domain hint for the staff domain."
+            "description": "Browser navigation, not an API call \u2014 open this URL in a browser. Sets a CSRF state cookie and redirects to Entra ID with a domain hint for the staff domain."
           },
           "response": []
         },
@@ -145,20 +240,38 @@
             }
           ],
           "request": {
-            "auth": { "type": "noauth" },
+            "auth": {
+              "type": "noauth"
+            },
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
             "body": {
               "mode": "raw",
               "raw": "{\n  \"code\": \"paste-the-code-from-the-callback-redirect\"\n}",
-              "options": { "raw": { "language": "json" } }
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
             },
             "url": {
               "raw": "{{baseUrl}}/api/auth/oauth/exchange",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "auth", "oauth", "exchange"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "oauth",
+                "exchange"
+              ]
             },
-            "description": "Single-use code, valid two minutes, issued by the OAuth callback. Normally redeemed by the frontend server over a back channel rather than by hand — it exists so the bearer token never travels in a URL."
+            "description": "Single-use code, valid two minutes, issued by the OAuth callback. Normally redeemed by the frontend server over a back channel rather than by hand \u2014 it exists so the bearer token never travels in a URL."
           },
           "response": []
         }
@@ -174,8 +287,14 @@
             "header": [],
             "url": {
               "raw": "{{baseUrl}}/api/dashboard/summary",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "dashboard", "summary"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "dashboard",
+                "summary"
+              ]
             },
             "description": "Executive figures aggregated from live portfolio, client and order data. Requires `dashboard:read`."
           },
@@ -193,11 +312,24 @@
             "header": [],
             "url": {
               "raw": "{{baseUrl}}/api/clients?type=INDIVIDUAL&status=ACTIVE",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "clients"],
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "clients"
+              ],
               "query": [
-                { "key": "type", "value": "INDIVIDUAL", "disabled": true },
-                { "key": "status", "value": "ACTIVE", "disabled": true }
+                {
+                  "key": "type",
+                  "value": "INDIVIDUAL",
+                  "disabled": true
+                },
+                {
+                  "key": "status",
+                  "value": "ACTIVE",
+                  "disabled": true
+                }
               ]
             },
             "description": "Profiles with portfolio counts, AUM and KYC progress aggregated from the related tables. Requires `clients:read`."
@@ -224,16 +356,30 @@
           ],
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
             "body": {
               "mode": "raw",
               "raw": "{\n  \"client_type\": \"INDIVIDUAL\",\n  \"risk_tolerance\": \"Moderate\",\n  \"onboarding_status\": \"ACTIVE\",\n  \"full_legal_name\": \"Amina Yusuf\",\n  \"id_passport_number\": \"31234567\",\n  \"date_of_birth\": \"1988-04-12\",\n  \"nationality\": \"Kenyan\",\n  \"kra_pin\": \"A012345678Z\",\n  \"objectives\": [\"Capital Preservation\", \"Income\"]\n}",
-              "options": { "raw": { "language": "json" } }
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
             },
             "url": {
               "raw": "{{baseUrl}}/api/clients",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "clients"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "clients"
+              ]
             },
             "description": "Writes the master profile and its individual disclosures in one transaction, so a client never exists without them. The caller becomes the account officer. Requires `clients:write`."
           },
@@ -256,16 +402,30 @@
           ],
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
             "body": {
               "mode": "raw",
               "raw": "{\n  \"client_type\": \"CORPORATE\",\n  \"risk_tolerance\": \"Conservative\",\n  \"onboarding_status\": \"PENDING\",\n  \"company_name\": \"ABC Pension Scheme\",\n  \"registration_number\": \"CPR-2019-0041\",\n  \"kra_pin\": \"P051234567X\"\n}",
-              "options": { "raw": { "language": "json" } }
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
             },
             "url": {
               "raw": "{{baseUrl}}/api/clients",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "clients"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "clients"
+              ]
             },
             "description": "Requires `clients:write`."
           },
@@ -278,8 +438,14 @@
             "header": [],
             "url": {
               "raw": "{{baseUrl}}/api/clients/{{clientId}}",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "clients", "{{clientId}}"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "clients",
+                "{{clientId}}"
+              ]
             },
             "description": "Full profile with bank accounts, KYC documents, objectives and account officer. Requires `clients:read`."
           },
@@ -289,16 +455,31 @@
           "name": "Update client",
           "request": {
             "method": "PATCH",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
             "body": {
               "mode": "raw",
               "raw": "{\n  \"risk_tolerance\": \"Aggressive\",\n  \"onboarding_status\": \"ACTIVE\"\n}",
-              "options": { "raw": { "language": "json" } }
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
             },
             "url": {
               "raw": "{{baseUrl}}/api/clients/{{clientId}}",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "clients", "{{clientId}}"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "clients",
+                "{{clientId}}"
+              ]
             },
             "description": "Requires `clients:write`."
           },
@@ -308,16 +489,32 @@
           "name": "Add bank account",
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
             "body": {
               "mode": "raw",
               "raw": "{\n  \"bank_name\": \"NCBA\",\n  \"account_name\": \"Amina Yusuf\",\n  \"account_number\": \"1234567890\",\n  \"swift_bic_code\": \"CBAFKENX\",\n  \"is_primary\": true\n}",
-              "options": { "raw": { "language": "json" } }
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
             },
             "url": {
               "raw": "{{baseUrl}}/api/clients/{{clientId}}/bank-accounts",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "clients", "{{clientId}}", "bank-accounts"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "clients",
+                "{{clientId}}",
+                "bank-accounts"
+              ]
             },
             "description": "Requires `clients:write`."
           },
@@ -340,16 +537,32 @@
           ],
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
             "body": {
               "mode": "raw",
               "raw": "{\n  \"document_type\": \"National ID\",\n  \"document_url\": \"https://files.internal/kyc/id.pdf\"\n}",
-              "options": { "raw": { "language": "json" } }
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
             },
             "url": {
               "raw": "{{baseUrl}}/api/clients/{{clientId}}/documents",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "clients", "{{clientId}}", "documents"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "clients",
+                "{{clientId}}",
+                "documents"
+              ]
             },
             "description": "Requires `clients:write`."
           },
@@ -362,8 +575,17 @@
             "header": [],
             "url": {
               "raw": "{{baseUrl}}/api/clients/{{clientId}}/documents/{{checklistId}}/verify",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "clients", "{{clientId}}", "documents", "{{checklistId}}", "verify"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "clients",
+                "{{clientId}}",
+                "documents",
+                "{{checklistId}}",
+                "verify"
+              ]
             },
             "description": "Records who attested to the document and when. Requires `clients:verify_kyc`, which is deliberately separate from `clients:write` so the person capturing a document need not be the one who attests to it."
           },
@@ -373,16 +595,32 @@
           "name": "Set investment objectives",
           "request": {
             "method": "PUT",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
             "body": {
               "mode": "raw",
               "raw": "{\n  \"objectives\": [\"Capital Preservation\", \"Income\", \"Growth\"]\n}",
-              "options": { "raw": { "language": "json" } }
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
             },
             "url": {
               "raw": "{{baseUrl}}/api/clients/{{clientId}}/objectives",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "clients", "{{clientId}}", "objectives"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "clients",
+                "{{clientId}}",
+                "objectives"
+              ]
             },
             "description": "Replaces the whole set. Requires `clients:write`."
           },
@@ -400,9 +638,20 @@
             "header": [],
             "url": {
               "raw": "{{baseUrl}}/api/portfolios?client_id={{clientId}}",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "portfolios"],
-              "query": [{ "key": "client_id", "value": "{{clientId}}", "disabled": true }]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "portfolios"
+              ],
+              "query": [
+                {
+                  "key": "client_id",
+                  "value": "{{clientId}}",
+                  "disabled": true
+                }
+              ]
             },
             "description": "Requires `portfolios:read`."
           },
@@ -428,16 +677,30 @@
           ],
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
             "body": {
               "mode": "raw",
               "raw": "{\n  \"client_id\": \"{{clientId}}\",\n  \"name\": \"ABC Shariah Pension\",\n  \"mandate_type\": \"Balanced Shariah\",\n  \"custodian\": \"Custodian 1\",\n  \"aum\": 620000000,\n  \"cash_balance\": 62000000\n}",
-              "options": { "raw": { "language": "json" } }
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
             },
             "url": {
               "raw": "{{baseUrl}}/api/portfolios",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "portfolios"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "portfolios"
+              ]
             },
             "description": "Manager defaults to the caller when `manager_id` is omitted. Requires `portfolios:write`."
           },
@@ -450,8 +713,14 @@
             "header": [],
             "url": {
               "raw": "{{baseUrl}}/api/portfolios/{{portfolioId}}",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "portfolios", "{{portfolioId}}"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "portfolios",
+                "{{portfolioId}}"
+              ]
             },
             "description": "Requires `portfolios:read`."
           },
@@ -461,16 +730,32 @@
           "name": "Create or replace IPS",
           "request": {
             "method": "PUT",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
             "body": {
               "mode": "raw",
               "raw": "{\n  \"min_cash_pct\": 10,\n  \"sukuk_max_pct\": 50,\n  \"property_max_pct\": 25,\n  \"review_date\": \"2027-01-31\"\n}",
-              "options": { "raw": { "language": "json" } }
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
             },
             "url": {
               "raw": "{{baseUrl}}/api/portfolios/{{portfolioId}}/ips",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "portfolios", "{{portfolioId}}", "ips"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "portfolios",
+                "{{portfolioId}}",
+                "ips"
+              ]
             },
             "description": "Mandate limits that pre-trade checks measure orders against. Requires `portfolios:write`."
           },
@@ -483,8 +768,13 @@
             "header": [],
             "url": {
               "raw": "{{baseUrl}}/api/ips",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "ips"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "ips"
+              ]
             },
             "description": "Requires `portfolios:read`."
           },
@@ -502,16 +792,27 @@
             "header": [],
             "url": {
               "raw": "{{baseUrl}}/api/orders?status=PENDING_APPROVAL",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "orders"],
-              "query": [{ "key": "status", "value": "PENDING_APPROVAL", "disabled": true }]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "orders"
+              ],
+              "query": [
+                {
+                  "key": "status",
+                  "value": "PENDING_APPROVAL",
+                  "disabled": true
+                }
+              ]
             },
             "description": "Requires `orders:read`."
           },
           "response": []
         },
         {
-          "name": "Create order — Sukuk",
+          "name": "Create order \u2014 Sukuk",
           "event": [
             {
               "listen": "test",
@@ -522,7 +823,7 @@
                   "pm.test('request succeeded', () => pm.expect(ok).to.be.true);",
                   "if (ok) {",
                   "  pm.collectionVariables.set('orderId', pm.response.json().id);",
-                  "  console.log('saved orderId — now awaiting a checker');",
+                  "  console.log('saved orderId \u2014 now awaiting a checker');",
                   "}"
                 ]
               }
@@ -530,23 +831,37 @@
           ],
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
             "body": {
               "mode": "raw",
               "raw": "{\n  \"portfolio_id\": \"{{portfolioId}}\",\n  \"instrument_id\": \"XS3072231809\",\n  \"asset_class\": \"Sukuk\",\n  \"side\": \"BUY\",\n  \"amount\": 100000000,\n  \"price_rate\": 98.42,\n  \"maturity_date\": \"2029-06-30\",\n  \"counterparty\": \"Custodian 1\",\n  \"rationale\": \"Core Shariah income holding.\"\n}",
-              "options": { "raw": { "language": "json" } }
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
             },
             "url": {
               "raw": "{{baseUrl}}/api/orders",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "orders"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "orders"
+              ]
             },
             "description": "Opens the approval at the checker stage. The caller becomes the maker and is therefore barred from checking or approving it. Requires `orders:create`."
           },
           "response": []
         },
         {
-          "name": "Create order — Fixed Deposit placement",
+          "name": "Create order \u2014 Fixed Deposit placement",
           "event": [
             {
               "listen": "test",
@@ -562,18 +877,32 @@
           ],
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
             "body": {
               "mode": "raw",
               "raw": "{\n  \"portfolio_id\": \"{{portfolioId}}\",\n  \"instrument_id\": \"NCBA-FD-0301\",\n  \"asset_class\": \"Fixed Deposit\",\n  \"side\": \"PLACE\",\n  \"amount\": 150000000,\n  \"price_rate\": 9.5,\n  \"maturity_date\": \"2026-12-18\",\n  \"counterparty\": \"NCBA\",\n  \"rationale\": \"Six-month placement at 9.5%.\"\n}",
-              "options": { "raw": { "language": "json" } }
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
             },
             "url": {
               "raw": "{{baseUrl}}/api/orders",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "orders"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "orders"
+              ]
             },
-            "description": "Same endpoint as any other investment — sukuk trades, placements, property acquisitions, special fund subscriptions and private financing differ only by `asset_class` and `side`. Requires `orders:create`."
+            "description": "Same endpoint as any other investment \u2014 sukuk trades, placements, property acquisitions, special fund subscriptions and private financing differ only by `asset_class` and `side`. Requires `orders:create`."
           },
           "response": []
         },
@@ -584,10 +913,17 @@
             "header": [],
             "url": {
               "raw": "{{baseUrl}}/api/orders/{{orderId}}/check",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "orders", "{{orderId}}", "check"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "orders",
+                "{{orderId}}",
+                "check"
+              ]
             },
-            "description": "Second pair of eyes; moves the approval to the approver stage. Requires `orders:check`, and returns 403 if you raised the order — sign in as another user first."
+            "description": "Second pair of eyes; moves the approval to the approver stage. Requires `orders:check`, and returns 403 if you raised the order \u2014 sign in as another user first."
           },
           "response": []
         },
@@ -598,10 +934,17 @@
             "header": [],
             "url": {
               "raw": "{{baseUrl}}/api/orders/{{orderId}}/approve",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "orders", "{{orderId}}", "approve"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "orders",
+                "{{orderId}}",
+                "approve"
+              ]
             },
-            "description": "Requires `orders:approve`, and returns 403 if you raised or checked the order — so three distinct people touch every approved transaction."
+            "description": "Requires `orders:approve`, and returns 403 if you raised or checked the order \u2014 so three distinct people touch every approved transaction."
           },
           "response": []
         },
@@ -612,8 +955,15 @@
             "header": [],
             "url": {
               "raw": "{{baseUrl}}/api/orders/{{orderId}}/reject",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "orders", "{{orderId}}", "reject"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "orders",
+                "{{orderId}}",
+                "reject"
+              ]
             },
             "description": "Available at either control stage. Requires `orders:check` or `orders:approve`."
           },
@@ -626,9 +976,20 @@
             "header": [],
             "url": {
               "raw": "{{baseUrl}}/api/approvals?include_decided=true",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "approvals"],
-              "query": [{ "key": "include_decided", "value": "true", "disabled": true }]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "approvals"
+              ],
+              "query": [
+                {
+                  "key": "include_decided",
+                  "value": "true",
+                  "disabled": true
+                }
+              ]
             },
             "description": "Outstanding approvals by default. Requires `approvals:read`."
           },
@@ -646,8 +1007,13 @@
             "header": [],
             "url": {
               "raw": "{{baseUrl}}/api/reports",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "reports"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "reports"
+              ]
             },
             "description": "Requires `reports:generate`."
           },
@@ -660,8 +1026,14 @@
             "header": [],
             "url": {
               "raw": "{{baseUrl}}/api/reports/cash",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "reports", "cash"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "reports",
+                "cash"
+              ]
             },
             "description": "Swap `cash` for management-pack, clients, portfolios, orders, approvals, maturity or kyc-compliance. Returns CSV as an attachment, built from live records. Requires `reports:generate`."
           },
@@ -674,8 +1046,14 @@
             "header": [],
             "url": {
               "raw": "{{baseUrl}}/api/reconciliation/run",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "reconciliation", "run"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "reconciliation",
+                "run"
+              ]
             },
             "description": "Compares each portfolio's invested balance against the sum of its approved orders. Reconciling against an external custodian statement needs that statement ingested first. Requires `portfolios:read`."
           },
@@ -688,10 +1066,699 @@
             "header": [],
             "url": {
               "raw": "{{baseUrl}}/api/valuation/run",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "valuation", "run"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "valuation",
+                "run"
+              ]
             },
             "description": "Totals the book and reports whether the controls that gate a final NAV are satisfied. Requires `portfolios:read`."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Accounting",
+      "description": "Client money, the general ledger and the financial statements. A capture writes no journal entry: it sits at PENDING until someone other than its maker posts it, which is when the double-entry pair is written. Run **Capture a receipt** with the account holding `accounting:write`, then sign in as a second account holding `accounting:post` and run **Post transaction** - the service refuses the maker's own.",
+      "item": [
+        {
+          "name": "Accounting summary",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/accounting/summary",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "accounting",
+                "summary"
+              ]
+            },
+            "description": "Movement totals behind the hub's KPI strip, posted movements only. Requires `accounting:read`."
+          },
+          "response": []
+        },
+        {
+          "name": "Chart of accounts",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/accounting/accounts",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "accounting",
+                "accounts"
+              ]
+            },
+            "description": "Every account the posting rules and statements address, by code. Requires `accounting:read`."
+          },
+          "response": []
+        },
+        {
+          "name": "Add ledger account",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"code\": \"6000\",\n  \"name\": \"Custody fees\",\n  \"type\": \"EXPENSE\",\n  \"sub_ledger\": \"Expense\",\n  \"currency\": \"KES\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/accounting/accounts",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "accounting",
+                "accounts"
+              ]
+            },
+            "description": "The code is the key journal entries address, so it must be unique. Requires `accounting:write`."
+          },
+          "response": []
+        },
+        {
+          "name": "Transaction ledger",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/accounting/transactions?type=RECEIPT&status=PENDING&client_id={{clientId}}&portfolio_id={{portfolioId}}&from=2026-01-01&to=2026-12-31",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "accounting",
+                "transactions"
+              ],
+              "query": [
+                {
+                  "key": "type",
+                  "value": "RECEIPT",
+                  "disabled": true
+                },
+                {
+                  "key": "status",
+                  "value": "PENDING",
+                  "disabled": true
+                },
+                {
+                  "key": "client_id",
+                  "value": "{{clientId}}",
+                  "disabled": true
+                },
+                {
+                  "key": "portfolio_id",
+                  "value": "{{portfolioId}}",
+                  "disabled": true
+                },
+                {
+                  "key": "from",
+                  "value": "2026-01-01",
+                  "disabled": true
+                },
+                {
+                  "key": "to",
+                  "value": "2026-12-31",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Requires `accounting:read`."
+          },
+          "response": []
+        },
+        {
+          "name": "Capture a receipt",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"txn_type\": \"RECEIPT\",\n  \"portfolio_id\": \"{{portfolioId}}\",\n  \"amount\": 50000000,\n  \"currency\": \"KES\",\n  \"narration\": \"Contribution received\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/accounting/transactions",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "accounting",
+                "transactions"
+              ]
+            },
+            "description": "Saved PENDING and writes no journal entry. Posts Dr 1000 Cash / Cr 2100 Client Funds once a checker posts it. Requires `accounting:write`."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Store the captured transaction so Post and Reverse work without editing anything.",
+                  "if (pm.response.code === 201) {",
+                  "    pm.collectionVariables.set('transactionId', pm.response.json().id);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Capture a foreign-currency investment",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"txn_type\": \"INVESTMENT\",\n  \"portfolio_id\": \"{{portfolioId}}\",\n  \"asset_class\": \"Sukuk\",\n  \"amount\": 1000000,\n  \"currency\": \"USD\",\n  \"fx_rate\": 129.5,\n  \"narration\": \"Sukuk purchase\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/accounting/transactions",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "accounting",
+                "transactions"
+              ]
+            },
+            "description": "The ledger is kept in KES, so `fx_rate` restates the amount into `base_amount`. `asset_class` decides which investment account the cost is capitalised in. Requires `accounting:write`."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Store the captured transaction so Post and Reverse work without editing anything.",
+                  "if (pm.response.code === 201) {",
+                  "    pm.collectionVariables.set('transactionId', pm.response.json().id);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Capture a transfer",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"txn_type\": \"TRANSFER\",\n  \"portfolio_id\": \"{{portfolioId}}\",\n  \"counter_portfolio_id\": \"REPLACE-WITH-A-SECOND-PORTFOLIO-ID\",\n  \"amount\": 5000000,\n  \"narration\": \"Rebalance between mandates\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/accounting/transactions",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "accounting",
+                "transactions"
+              ]
+            },
+            "description": "A transfer has two sides: it pays out of `portfolio_id` and into `counter_portfolio_id`, which must differ. Requires `accounting:write`."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Store the captured transaction so Post and Reverse work without editing anything.",
+                  "if (pm.response.code === 201) {",
+                  "    pm.collectionVariables.set('transactionId', pm.response.json().id);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Capture a journal entry",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"txn_type\": \"JOURNAL\",\n  \"amount\": 180000,\n  \"debit_account\": \"5000\",\n  \"credit_account\": \"2200\",\n  \"narration\": \"Office utilities accrual\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/accounting/transactions",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "accounting",
+                "transactions"
+              ]
+            },
+            "description": "A journal names both sides itself and may stand alone, without a portfolio, for something that touches no client money. Requires `accounting:write`."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Store the captured transaction so Post and Reverse work without editing anything.",
+                  "if (pm.response.code === 201) {",
+                  "    pm.collectionVariables.set('transactionId', pm.response.json().id);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Post transaction",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/accounting/transactions/{{transactionId}}/post",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "accounting",
+                "transactions",
+                "{{transactionId}}",
+                "post"
+              ]
+            },
+            "description": "Writes the debit and credit legs in the same database transaction that flips the status. Refused for the account that captured it. Requires `accounting:post`."
+          },
+          "response": []
+        },
+        {
+          "name": "Reverse transaction",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"Posted to the wrong mandate\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/accounting/transactions/{{transactionId}}/reverse",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "accounting",
+                "transactions",
+                "{{transactionId}}",
+                "reverse"
+              ]
+            },
+            "description": "Writes a contra transaction with the sides swapped and marks the original REVERSED. The original rows stay exactly as posted. Requires `accounting:post`."
+          },
+          "response": []
+        },
+        {
+          "name": "Client funds ledger",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/accounting/client-funds?portfolio_id={{portfolioId}}&type=RECEIPT&from=2026-01-01&to=2026-12-31",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "accounting",
+                "client-funds"
+              ],
+              "query": [
+                {
+                  "key": "portfolio_id",
+                  "value": "{{portfolioId}}",
+                  "disabled": true
+                },
+                {
+                  "key": "type",
+                  "value": "RECEIPT",
+                  "disabled": true
+                },
+                {
+                  "key": "from",
+                  "value": "2026-01-01",
+                  "disabled": true
+                },
+                {
+                  "key": "to",
+                  "value": "2026-12-31",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Posted movements with the six control columns and each portfolio's running balance. Requires `accounting:read`."
+          },
+          "response": []
+        },
+        {
+          "name": "Client statement",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/accounting/statement?client_id={{clientId}}&from=2026-01-01&to=2026-12-31&portfolio_id={{portfolioId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "accounting",
+                "statement"
+              ],
+              "query": [
+                {
+                  "key": "client_id",
+                  "value": "{{clientId}}",
+                  "disabled": false
+                },
+                {
+                  "key": "from",
+                  "value": "2026-01-01",
+                  "disabled": false
+                },
+                {
+                  "key": "to",
+                  "value": "2026-12-31",
+                  "disabled": false
+                },
+                {
+                  "key": "portfolio_id",
+                  "value": "{{portfolioId}}",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "The control formula for one client over a period. Everything posted before `from` builds the opening balance. Requires `accounting:read`."
+          },
+          "response": []
+        },
+        {
+          "name": "Investment accounting",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/accounting/investments?asset_class=Sukuk",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "accounting",
+                "investments"
+              ],
+              "query": [
+                {
+                  "key": "asset_class",
+                  "value": "Sukuk",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Cost against accrued and received profit per trade. Rows that cannot be accrued report zero with the reason in `accrual_basis`. Requires `accounting:read`."
+          },
+          "response": []
+        },
+        {
+          "name": "General ledger",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/accounting/journal?account=2100&from=2026-01-01&to=2026-12-31",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "accounting",
+                "journal"
+              ],
+              "query": [
+                {
+                  "key": "account",
+                  "value": "2100",
+                  "disabled": true
+                },
+                {
+                  "key": "from",
+                  "value": "2026-01-01",
+                  "disabled": true
+                },
+                {
+                  "key": "to",
+                  "value": "2026-12-31",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Posted journals, each presenting the two legs that share an entry number as one line. Requires `accounting:read`."
+          },
+          "response": []
+        },
+        {
+          "name": "Trial balance",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/accounting/trial-balance?from=2026-01-01&to=2026-12-31",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "accounting",
+                "trial-balance"
+              ],
+              "query": [
+                {
+                  "key": "from",
+                  "value": "2026-01-01",
+                  "disabled": true
+                },
+                {
+                  "key": "to",
+                  "value": "2026-12-31",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Each account's net on its natural side. `balanced` is false only if the ledger has been corrupted. Requires `accounting:read`."
+          },
+          "response": []
+        },
+        {
+          "name": "Profit and loss",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/accounting/profit-and-loss?from=2026-01-01&to=2026-12-31",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "accounting",
+                "profit-and-loss"
+              ],
+              "query": [
+                {
+                  "key": "from",
+                  "value": "2026-01-01",
+                  "disabled": true
+                },
+                {
+                  "key": "to",
+                  "value": "2026-12-31",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Income and expenses for the period, both read positive. Requires `accounting:read`."
+          },
+          "response": []
+        },
+        {
+          "name": "Balance sheet",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/accounting/balance-sheet?as_at=2026-12-31",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "accounting",
+                "balance-sheet"
+              ],
+              "query": [
+                {
+                  "key": "as_at",
+                  "value": "2026-12-31",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "The position as at a date, with the period's result carried into equity as its own line. Requires `accounting:read`."
+          },
+          "response": []
+        },
+        {
+          "name": "Accounting reconciliation",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/accounting/reconciliation",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "accounting",
+                "reconciliation"
+              ]
+            },
+            "description": "The general ledger control accounts against the sub-ledgers that should agree with them. Requires `accounting:read`."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Audit",
+      "description": "The append-only record of actions taken. Rows are never updated or deleted.",
+      "item": [
+        {
+          "name": "Audit trail",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/audit?module=Accounting&reference=RCT-00001&limit=200",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "audit"
+              ],
+              "query": [
+                {
+                  "key": "module",
+                  "value": "Accounting",
+                  "disabled": true
+                },
+                {
+                  "key": "reference",
+                  "value": "RCT-00001",
+                  "disabled": true
+                },
+                {
+                  "key": "limit",
+                  "value": "200",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Newest first. Requires `audit:read`."
           },
           "response": []
         }
@@ -723,8 +1790,14 @@
             "header": [],
             "url": {
               "raw": "{{baseUrl}}/api/admin/users",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "admin", "users"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "admin",
+                "users"
+              ]
             },
             "description": "Requires `admin:users`."
           },
@@ -734,18 +1807,35 @@
           "name": "Assign role",
           "request": {
             "method": "PATCH",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
             "body": {
               "mode": "raw",
               "raw": "{\n  \"role\": \"FINANCE MANAGER\"\n}",
-              "options": { "raw": { "language": "json" } }
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
             },
             "url": {
               "raw": "{{baseUrl}}/api/admin/users/{{userId}}/role",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "admin", "users", "{{userId}}", "role"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "admin",
+                "users",
+                "{{userId}}",
+                "role"
+              ]
             },
-            "description": "One of ADMIN, CEO, DIRECTOR, FINANCE MANAGER, RISK, LEGAL, ACCOUNT, DEFAULT USER. Requires `admin:users`. You cannot change your own role — that stops the last administrator locking everyone out."
+            "description": "One of ADMIN, CEO, DIRECTOR, FINANCE MANAGER, RISK, LEGAL, ACCOUNT, DEFAULT USER. Requires `admin:users`. You cannot change your own role \u2014 that stops the last administrator locking everyone out."
           },
           "response": []
         },
@@ -756,8 +1846,14 @@
             "header": [],
             "url": {
               "raw": "{{baseUrl}}/api/admin/roles",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "admin", "roles"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "admin",
+                "roles"
+              ]
             },
             "description": "Requires `admin:roles`."
           },
@@ -770,8 +1866,14 @@
             "header": [],
             "url": {
               "raw": "{{baseUrl}}/api/admin/permissions",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "admin", "permissions"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "admin",
+                "permissions"
+              ]
             },
             "description": "Requires `admin:roles`."
           },
