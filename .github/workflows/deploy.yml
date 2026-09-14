@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 jobs:
-  build-and-deploy:
+  build:
     runs-on: ubuntu-latest
 
     steps:
@@ -32,27 +32,69 @@ jobs:
             docker.io/${{ secrets.DOCKERHUB_USERNAME }}/fundmanagementbackend:latest
             docker.io/${{ secrets.DOCKERHUB_USERNAME }}/fundmanagementbackend:${{ github.sha }}
 
-      - name: Copy Compose file to office server
-        uses: appleboy/scp-action@v1
-        with:
-          host: ${{ secrets.SERVER_HOST }}
-          username: ${{ secrets.SERVER_USER }}
-          key: ${{ secrets.SERVER_SSH_KEY }}
-          source: docker-compose.yml
-          target: ${{ secrets.SERVER_APP_DIR }}
+  deploy:
+    needs: build
+    # Office server is on a private LAN, so the deploy runs on a runner installed there
+    runs-on: [self-hosted, salaam-backend]
 
-      - name: Deploy on office server
-        uses: appleboy/ssh-action@v1
-        with:
-          host: ${{ secrets.SERVER_HOST }}
-          username: ${{ secrets.SERVER_USER }}
-          key: ${{ secrets.SERVER_SSH_KEY }}
-          envs: SERVER_APP_DIR,DOCKERHUB_USERNAME,DOCKERHUB_TOKEN
-          envs_format: SERVER_APP_DIR=${{ secrets.SERVER_APP_DIR }},DOCKERHUB_USERNAME=${{ secrets.DOCKERHUB_USERNAME }},DOCKERHUB_TOKEN=${{ secrets.DOCKERHUB_TOKEN }}
-          script: |
-            set -eu
-            cd "$SERVER_APP_DIR"
-            printf '%s' "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USERNAME" --password-stdin
-            docker compose pull app
-            docker compose up -d --no-build app
-            docker image prune -f
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Deploy with Docker Compose
+        env:
+          APP_DIR: /home/srv/apps/backend
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          POSTGRES_USER: ${{ secrets.POSTGRES_USER }}
+          POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
+          POSTGRES_DB: ${{ secrets.POSTGRES_DB }}
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          APP_ENV: ${{ secrets.APP_ENV || 'production' }}
+          # Office server topology; set the secret to override
+          FRONTEND_URL: ${{ secrets.FRONTEND_URL || 'http://172.17.0.100' }}
+          OAUTH_REDIRECT_URL: ${{ secrets.OAUTH_REDIRECT_URL || 'http://172.17.0.100:8080/api/auth/oauth/microsoft/callback' }}
+          STAFF_EMAIL_DOMAIN: ${{ secrets.STAFF_EMAIL_DOMAIN }}
+          MICROSOFT_OAUTH_CLIENT_ID: ${{ secrets.MICROSOFT_OAUTH_CLIENT_ID }}
+          MICROSOFT_OAUTH_CLIENT_SECRET: ${{ secrets.MICROSOFT_OAUTH_CLIENT_SECRET }}
+          MICROSOFT_OAUTH_TENANT_ID: ${{ secrets.MICROSOFT_OAUTH_TENANT_ID }}
+          BOOTSTRAP_ADMIN_EMAIL: ${{ secrets.BOOTSTRAP_ADMIN_EMAIL }}
+        run: |
+          set -eu
+          mkdir -p "$APP_DIR"
+          cp docker-compose.yml "$APP_DIR/docker-compose.yml"
+          cd "$APP_DIR"
+          umask 077
+          cat > .env <<ENVEOF
+          POSTGRES_USER=$POSTGRES_USER
+          POSTGRES_PASSWORD=$POSTGRES_PASSWORD
+          POSTGRES_DB=$POSTGRES_DB
+          DOCKERHUB_USERNAME=$DOCKERHUB_USERNAME
+          JWT_SECRET=$JWT_SECRET
+          APP_ENV=$APP_ENV
+          FRONTEND_URL=$FRONTEND_URL
+          OAUTH_REDIRECT_URL=$OAUTH_REDIRECT_URL
+          STAFF_EMAIL_DOMAIN=$STAFF_EMAIL_DOMAIN
+          MICROSOFT_OAUTH_CLIENT_ID=$MICROSOFT_OAUTH_CLIENT_ID
+          MICROSOFT_OAUTH_CLIENT_SECRET=$MICROSOFT_OAUTH_CLIENT_SECRET
+          MICROSOFT_OAUTH_TENANT_ID=$MICROSOFT_OAUTH_TENANT_ID
+          BOOTSTRAP_ADMIN_EMAIL=$BOOTSTRAP_ADMIN_EMAIL
+          ENVEOF
+          printf '%s' "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USERNAME" --password-stdin
+          docker compose pull app
+          docker compose up -d --no-build app
+          docker image prune -f
+
+      - name: Smoke test
+        run: |
+          for i in $(seq 1 30); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/api/auth/me || true)
+            if [ "$code" != "000" ] && [ "$code" != "502" ]; then
+              echo "backend responded through nginx with HTTP $code"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "backend did not come up"
+          cd /home/srv/apps/backend && docker compose logs --tail=50 app
+          exit 1

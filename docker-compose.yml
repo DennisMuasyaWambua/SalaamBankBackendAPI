@@ -25,8 +25,18 @@ services:
         condition: service_healthy
     environment:
       DB_DSN_URL: "host=postgres user=${POSTGRES_USER:-fundmanager} password=${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env} dbname=${POSTGRES_DB:-sibk_fundmanagement} port=5432 sslmode=disable"
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
+      APP_ENV: ${APP_ENV:-production}
+      FRONTEND_URL: ${FRONTEND_URL:?Set FRONTEND_URL in .env}
+      OAUTH_REDIRECT_URL: ${OAUTH_REDIRECT_URL:?Set OAUTH_REDIRECT_URL in .env}
+      STAFF_EMAIL_DOMAIN: ${STAFF_EMAIL_DOMAIN:-@salaaminvestments.com}
+      MICROSOFT_OAUTH_CLIENT_ID: ${MICROSOFT_OAUTH_CLIENT_ID:-}
+      MICROSOFT_OAUTH_CLIENT_SECRET: ${MICROSOFT_OAUTH_CLIENT_SECRET:-}
+      MICROSOFT_OAUTH_TENANT_ID: ${MICROSOFT_OAUTH_TENANT_ID:-}
+      BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL:-}
     ports:
-      - "8080:8080"
+      # Loopback only; nginx on the host exposes it on :8080
+      - "127.0.0.1:8081:8080"
 
 volumes:
   postgres_data:
