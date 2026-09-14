@@ -81,8 +81,14 @@ jobs:
           BOOTSTRAP_ADMIN_EMAIL=$BOOTSTRAP_ADMIN_EMAIL
           ENVEOF
           printf '%s' "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USERNAME" --password-stdin
-          docker compose pull app
-          docker compose up -d --no-build app
+          # Concurrent pulls on the same host have hit transient containerd extract errors
+          pulled=0
+          for attempt in 1 2 3; do
+            if docker compose pull; then pulled=1; break; fi
+            echo "pull failed (attempt $attempt); retrying in 10s"; sleep 10
+          done
+          [ "$pulled" = 1 ] || { echo "image pull failed after 3 attempts"; exit 1; }
+          docker compose up -d --no-build
           docker image prune -f
 
       - name: Smoke test
