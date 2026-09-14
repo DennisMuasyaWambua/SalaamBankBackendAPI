@@ -52,8 +52,8 @@ jobs:
           JWT_SECRET: ${{ secrets.JWT_SECRET }}
           APP_ENV: ${{ secrets.APP_ENV || 'production' }}
           # Office server topology; set the secret to override
-          FRONTEND_URL: ${{ secrets.FRONTEND_URL || 'http://172.17.0.100' }}
-          OAUTH_REDIRECT_URL: ${{ secrets.OAUTH_REDIRECT_URL || 'http://172.17.0.100:8080/api/auth/oauth/microsoft/callback' }}
+          FRONTEND_URL: ${{ secrets.FRONTEND_URL || 'https://172.17.0.100' }}
+          OAUTH_REDIRECT_URL: ${{ secrets.OAUTH_REDIRECT_URL || 'https://172.17.0.100:8443/api/auth/oauth/microsoft/callback' }}
           STAFF_EMAIL_DOMAIN: ${{ secrets.STAFF_EMAIL_DOMAIN }}
           MICROSOFT_OAUTH_CLIENT_ID: ${{ secrets.MICROSOFT_OAUTH_CLIENT_ID }}
           MICROSOFT_OAUTH_CLIENT_SECRET: ${{ secrets.MICROSOFT_OAUTH_CLIENT_SECRET }}
@@ -94,9 +94,9 @@ jobs:
       - name: Smoke test
         run: |
           for i in $(seq 1 30); do
-            code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/api/auth/me || true)
+            code=$(curl -s --cacert /etc/ssl/salaam/ca.crt -o /dev/null -w '%{http_code}' https://172.17.0.100:8443/api/auth/me || true)
             if [ "$code" != "000" ] && [ "$code" != "502" ]; then
-              echo "backend responded through nginx with HTTP $code"
+              echo "backend responded through nginx (TLS) with HTTP $code"
               exit 0
             fi
             sleep 2

@@ -35,7 +35,7 @@ services:
       MICROSOFT_OAUTH_TENANT_ID: ${MICROSOFT_OAUTH_TENANT_ID:-}
       BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL:-}
     ports:
-      # Loopback only; nginx on the host exposes it on :8080
+      # Loopback only; nginx on the host exposes it on :8443
       - "127.0.0.1:8081:8080"
 
 volumes:
