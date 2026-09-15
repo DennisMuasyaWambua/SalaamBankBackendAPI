@@ -56,6 +56,8 @@ func SynchronizeDatabase() {
 		&models.LedgerAccount{},
 		&models.Transaction{},
 		&models.JournalEntry{},
+		&models.Invoice{},
+		&models.Bill{},
 		&models.AuditLog{},
 		&models.ExchangeRate{},
 	)

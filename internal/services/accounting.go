@@ -22,6 +22,7 @@ import (
 const (
 	AccCash              = "1000"
 	AccProfitReceivable  = "1100"
+	AccReceivables       = "1150"
 	AccSukuk             = "1200"
 	AccProperty          = "1210"
 	AccFixedDeposits     = "1220"
@@ -48,6 +49,7 @@ const dateLayout = "2006-01-02"
 var defaultChartOfAccounts = []models.LedgerAccount{
 	{Code: AccCash, Name: "Cash — Operating Bank", Type: models.AccountAsset, SubLedger: "Cash", Currency: "MULTI"},
 	{Code: AccProfitReceivable, Name: "Profit Receivable", Type: models.AccountAsset, SubLedger: "Income", Currency: "MULTI"},
+	{Code: AccReceivables, Name: "Accounts Receivable", Type: models.AccountAsset, SubLedger: "Receivables", Currency: "MULTI"},
 	{Code: AccSukuk, Name: "Sukuk Investments", Type: models.AccountAsset, SubLedger: "Investment", Currency: "MULTI"},
 	{Code: AccProperty, Name: "Investment Property", Type: models.AccountAsset, SubLedger: "Investment", Currency: "MULTI"},
 	{Code: AccFixedDeposits, Name: "Wakala Fixed Deposits", Type: models.AccountAsset, SubLedger: "Investment", Currency: "MULTI"},

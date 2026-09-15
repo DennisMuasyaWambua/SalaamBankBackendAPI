@@ -76,6 +76,18 @@ func registerAccountingRoutes(r chi.Router) {
 		r.With(post).Post("/transactions/{transactionID}/post", handlers.PostTransactionHandler)
 		r.With(post).Post("/transactions/{transactionID}/reverse", handlers.ReverseTransactionHandler)
 
+		// Accounts receivable, accounts payable and the banking feed. Raising an
+		// invoice or bill and applying a payment post straight to the ledger, so
+		// they need the write permission; the lists and overview only read.
+		r.With(read).Get("/overview", handlers.BillingOverviewHandler)
+		r.With(read).Get("/invoices", handlers.ListInvoicesHandler)
+		r.With(write).Post("/invoices", handlers.CreateInvoiceHandler)
+		r.With(write).Post("/invoices/{invoiceID}/payments", handlers.ReceiveInvoicePaymentHandler)
+		r.With(read).Get("/bills", handlers.ListBillsHandler)
+		r.With(write).Post("/bills", handlers.CreateBillHandler)
+		r.With(write).Post("/bills/{billID}/payments", handlers.PayBillHandler)
+		r.With(read).Get("/banking", handlers.BankMovementsHandler)
+
 		r.With(read).Get("/client-funds", handlers.FundsLedgerHandler)
 		r.With(read).Get("/statement", handlers.ClientStatementHandler)
 		r.With(read).Get("/investments", handlers.InvestmentAccountingHandler)

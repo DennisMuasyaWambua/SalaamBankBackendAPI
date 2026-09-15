@@ -825,6 +825,128 @@ paths:
               schema: { $ref: "#/components/schemas/ValuationResult" }
         "403": { $ref: "#/components/responses/Forbidden" }
 
+  /api/accounting/overview:
+    get:
+      tags: [Accounting]
+      summary: Receivables and payables ageing plus control counts
+      responses:
+        "200": { description: Billing overview }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/accounting/invoices:
+    get:
+      tags: [Accounting]
+      summary: List accounts-receivable invoices
+      responses:
+        "200": { description: Invoices }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [Accounting]
+      summary: Raise an invoice (Dr Receivable, Cr income)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [customer, amount]
+              properties:
+                number: { type: string }
+                customer: { type: string }
+                kind: { type: string }
+                income_account: { type: string }
+                currency: { type: string }
+                amount: { type: number }
+                due_date: { type: string, format: date }
+                description: { type: string }
+      responses:
+        "201": { description: Invoice raised }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/accounting/invoices/{invoiceID}/payments:
+    post:
+      tags: [Accounting]
+      summary: Receive payment against an invoice (Dr Cash, Cr Receivable)
+      parameters:
+        - { name: invoiceID, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [amount]
+              properties:
+                amount: { type: number }
+                bank_account: { type: string }
+                payment_date: { type: string, format: date }
+      responses:
+        "200": { description: Payment applied }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/accounting/bills:
+    get:
+      tags: [Accounting]
+      summary: List accounts-payable bills
+      responses:
+        "200": { description: Bills }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [Accounting]
+      summary: Enter a bill (Dr expense, Cr Payables)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [supplier, amount]
+              properties:
+                number: { type: string }
+                supplier: { type: string }
+                category: { type: string }
+                expense_account: { type: string }
+                currency: { type: string }
+                amount: { type: number }
+                due_date: { type: string, format: date }
+                description: { type: string }
+      responses:
+        "201": { description: Bill entered }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/accounting/bills/{billID}/payments:
+    post:
+      tags: [Accounting]
+      summary: Pay a bill (Dr Payables, Cr Cash)
+      parameters:
+        - { name: billID, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [amount]
+              properties:
+                amount: { type: number }
+                bank_account: { type: string }
+                payment_date: { type: string, format: date }
+      responses:
+        "200": { description: Payment applied }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/accounting/banking:
+    get:
+      tags: [Accounting]
+      summary: Cash-account movements, as money in / money out
+      responses:
+        "200": { description: Bank movements }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
   /api/accounting/summary:
     get:
       tags: [Accounting]
