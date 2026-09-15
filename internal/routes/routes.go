@@ -114,6 +114,11 @@ func registerAuthRoutes(r chi.Router) {
 		r.Post("/register", handlers.ManualRegistrationHandler)
 		r.Post("/login", handlers.LoginHandler)
 
+		// Password reset: request a link, then redeem it. Both are public — the
+		// token in the second call is the credential.
+		r.Post("/forgot-password", handlers.ForgotPasswordHandler)
+		r.Post("/reset-password", handlers.ResetPasswordHandler)
+
 		// Microsoft (Entra ID) sign-in: the browser is redirected through these
 		// two, then the frontend server redeems the handoff code over a back
 		// channel.
@@ -122,6 +127,7 @@ func registerAuthRoutes(r chi.Router) {
 		r.Post("/oauth/exchange", handlers.OauthExchangeHandler)
 
 		r.With(auth.Authenticate).Get("/me", handlers.MeHandler)
+		r.With(auth.Authenticate).Post("/change-password", handlers.ChangePasswordHandler)
 	})
 }
 

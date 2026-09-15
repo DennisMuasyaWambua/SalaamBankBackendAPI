@@ -131,6 +131,89 @@ paths:
               schema: { $ref: "#/components/schemas/Message" }
         "401": { $ref: "#/components/responses/Unauthorized" }
 
+  /api/auth/forgot-password:
+    post:
+      tags: [Authentication]
+      summary: Request a password reset link
+      description: >-
+        Emails a single-use reset link when the address belongs to a
+        password-backed staff account. Always answers 200 with the same
+        message, so it cannot be used to tell which addresses are registered.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: { type: string, format: email }
+      responses:
+        "200":
+          description: Handled
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+
+  /api/auth/reset-password:
+    post:
+      tags: [Authentication]
+      summary: Set a new password from an emailed token
+      description: Redeems the link's token and signs the user in with a fresh session.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token, password]
+              properties:
+                token: { type: string }
+                password: { type: string, format: password, minLength: 8 }
+      responses:
+        "200":
+          description: Password changed and signed in
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Session" }
+        "400":
+          description: The token is missing, invalid, expired or already used
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+
+  /api/auth/change-password:
+    post:
+      tags: [Authentication]
+      summary: Change the signed-in user's password
+      description: >-
+        Verifies the current password, sets the new one, and returns a fresh
+        token. Every session that knew the old password is retired.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [current_password, new_password]
+              properties:
+                current_password: { type: string, format: password }
+                new_password: { type: string, format: password, minLength: 8 }
+      responses:
+        "200":
+          description: Password changed and re-issued session
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Session" }
+        "400":
+          description: The new password is too short or matches the current one
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
   /api/auth/me:
     get:
       tags: [Authentication]

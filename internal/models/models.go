@@ -47,11 +47,26 @@ type User struct {
 	// Subject claim from the identity provider, empty for local accounts.
 	ProviderID  string     `gorm:"size:255" json:"-"`
 	LastLoginAt *time.Time `json:"last_login_at"`
-	CreatedAt   *time.Time `json:"created_at"`
-	UpdatedAt   *time.Time `json:"updated_at"`
+	// Bearer tokens issued before this instant are refused, so a reset or
+	// change signs out every other session that knew the old password.
+	PasswordChangedAt *time.Time `json:"-"`
+	CreatedAt         *time.Time `json:"created_at"`
+	UpdatedAt         *time.Time `json:"updated_at"`
 
 	// Relations
 	ManagedClients []ClientProfile `gorm:"foreignKey:AccountOfficerID" json:"managed_clients,omitempty"`
+}
+
+// PasswordResetToken is one emailed reset link. Only a SHA-256 of the token is
+// stored, so a copy of the table cannot be used to take over an account.
+type PasswordResetToken struct {
+	ID        int64      `gorm:"primaryKey;autoIncrement" json:"-"`
+	UserID    int64      `gorm:"not null;index" json:"-"`
+	User      User       `gorm:"foreignKey:UserID" json:"-"`
+	TokenHash string     `gorm:"size:64;uniqueIndex;not null" json:"-"`
+	ExpiresAt time.Time  `gorm:"not null" json:"-"`
+	UsedAt    *time.Time `json:"-"`
+	CreatedAt time.Time  `json:"-"`
 }
 
 // HasPermission reports whether the user's role grants the named permission.

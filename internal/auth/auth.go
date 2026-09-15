@@ -68,10 +68,10 @@ func IssueToken(user *models.User) (string, time.Time, error) {
 	return signed, expiresAt, nil
 }
 
-func parseToken(raw string) (int64, error) {
+func parseToken(raw string) (userID int64, issuedAt time.Time, err error) {
 	key, err := signingKey()
 	if err != nil {
-		return 0, err
+		return 0, time.Time{}, err
 	}
 
 	claims := &jwt.RegisteredClaims{}
@@ -84,10 +84,17 @@ func parseToken(raw string) (int64, error) {
 		jwt.WithExpirationRequired(),
 	)
 	if err != nil || !token.Valid {
-		return 0, errors.New("invalid token")
+		return 0, time.Time{}, errors.New("invalid token")
 	}
 
-	return strconv.ParseInt(claims.Subject, 10, 64)
+	id, err := strconv.ParseInt(claims.Subject, 10, 64)
+	if err != nil {
+		return 0, time.Time{}, err
+	}
+	if claims.IssuedAt != nil {
+		issuedAt = claims.IssuedAt.Time
+	}
+	return id, issuedAt, nil
 }
 
 // Authenticate resolves the bearer token into the authenticated user and puts
@@ -100,7 +107,7 @@ func Authenticate(next http.Handler) http.Handler {
 			return
 		}
 
-		userID, err := parseToken(raw)
+		userID, issuedAt, err := parseToken(raw)
 		if err != nil {
 			if errors.Is(err, ErrMissingSecret) {
 				slog.Error("Cannot verify tokens", "error", err)
@@ -114,6 +121,15 @@ func Authenticate(next http.Handler) http.Handler {
 		user, err := services.LoadUserWithPermissions(userID)
 		if err != nil {
 			writeJSON(w, http.StatusUnauthorized, "Session is no longer valid")
+			return
+		}
+
+		// A password reset or change stamps PasswordChangedAt, retiring every
+		// token minted before it — so a stolen or shared session dies the
+		// moment the password is replaced. The one-second slack absorbs the
+		// truncation of the token's IssuedAt claim to whole seconds.
+		if user.PasswordChangedAt != nil && issuedAt.Add(time.Second).Before(*user.PasswordChangedAt) {
+			writeJSON(w, http.StatusUnauthorized, "Your session ended because the password was changed")
 			return
 		}
 

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"fundmanagementbackend/internal/auth"
+	"fundmanagementbackend/internal/mail"
 	"fundmanagementbackend/internal/models"
 	"fundmanagementbackend/internal/services"
 )
@@ -194,6 +195,101 @@ func OauthExchangeHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeSession(w, http.StatusOK, user)
+}
+
+// ForgotPasswordHandler starts the reset flow: if the address belongs to a
+// password account, an email carries a single-use link. The response is the
+// same whether or not the account exists, so the endpoint cannot be used to
+// discover who is registered.
+// POST /api/auth/forgot-password
+func ForgotPasswordHandler(w http.ResponseWriter, r *http.Request) {
+	var payload struct {
+		Email string `json:"email"`
+	}
+	if err := decode(r, &payload); err != nil {
+		writeError(w, err)
+		return
+	}
+
+	request, err := services.RequestPasswordReset(payload.Email)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if request != nil {
+		go sendResetEmail(request)
+	}
+
+	writeMessage(w, http.StatusOK,
+		"If that email belongs to a staff account, a reset link is on its way.")
+}
+
+// ResetPasswordHandler redeems an emailed token and signs the user in with a
+// fresh token, so they land straight in the app.
+// POST /api/auth/reset-password
+func ResetPasswordHandler(w http.ResponseWriter, r *http.Request) {
+	var payload struct {
+		Token    string `json:"token"`
+		Password string `json:"password"`
+	}
+	if err := decode(r, &payload); err != nil {
+		writeError(w, err)
+		return
+	}
+
+	user, err := services.ResetPassword(payload.Token, payload.Password)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	writeSession(w, http.StatusOK, user)
+}
+
+// ChangePasswordHandler updates the signed-in user's password after checking
+// the current one. Mounted behind Authenticate.
+// POST /api/auth/change-password
+func ChangePasswordHandler(w http.ResponseWriter, r *http.Request) {
+	user, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	var payload struct {
+		CurrentPassword string `json:"current_password"`
+		NewPassword     string `json:"new_password"`
+	}
+	if err := decode(r, &payload); err != nil {
+		writeError(w, err)
+		return
+	}
+
+	if err := services.ChangePassword(user, payload.CurrentPassword, payload.NewPassword); err != nil {
+		writeError(w, err)
+		return
+	}
+
+	// The old token is now retired; hand back a fresh one so this session lives.
+	writeSession(w, http.StatusOK, user)
+}
+
+// sendResetEmail composes and delivers the reset link. It runs off the request
+// path, so a slow mailbox never holds up the caller, and a delivery failure is
+// logged rather than surfaced (which would leak whether the address exists).
+func sendResetEmail(request *services.PasswordResetRequest) {
+	link := auth.FrontendURL() + "/reset-password?token=" + url.QueryEscape(request.Token)
+	body := "Hello " + request.User.Name + ",\n\n" +
+		"We received a request to reset the password on your Salaam Fund Management " +
+		"account. Open the link below within the hour to choose a new one:\n\n" +
+		link + "\n\n" +
+		"If you did not ask for this, you can ignore this email; your password stays " +
+		"the same.\n\n" +
+		"Salaam Investment Bank"
+
+	if err := mail.Send(request.User.Email, "Reset your Salaam Fund Management password", body); err != nil {
+		slog.Error("Failed to send password reset email", "email", request.User.Email, "error", err)
+	}
 }
 
 func redirectToLogin(w http.ResponseWriter, r *http.Request, message string) {

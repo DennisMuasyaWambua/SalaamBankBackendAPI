@@ -40,6 +40,7 @@ func SynchronizeDatabase() {
 	err := DB.AutoMigrate(
 		&models.User{},
 		&models.Role{},
+		&models.PasswordResetToken{},
 		&models.ClientProfile{},
 		&models.Permission{},
 		&models.ClientIndividualDetail{},
