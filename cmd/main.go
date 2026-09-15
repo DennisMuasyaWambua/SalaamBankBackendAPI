@@ -56,7 +56,10 @@ func main() {
 	services.SynchronizeDatabase()
 	services.SeedRolesAndUser()
 	services.SeedPermissions()
-	services.SeedChartOfAccounts()
+	// The chart of accounts is no longer pre-seeded: each deployment defines
+	// its own ledger accounts through the Chart of Accounts screen. The posting
+	// engine still addresses accounts by code, so nothing posts until the codes
+	// it needs exist — CreateLedgerAccount is the way in.
 	services.EnsureBootstrapAdmin()
 
 	router := chi.NewRouter()
