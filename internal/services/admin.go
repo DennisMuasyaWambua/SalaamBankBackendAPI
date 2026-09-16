@@ -29,10 +29,115 @@ func ListUsers() ([]models.User, error) {
 
 func ListRoles() ([]models.Role, error) {
 	var roles []models.Role
-	if err := DB.Preload("Permissions").Order("name").Find(&roles).Error; err != nil {
+	err := DB.Preload("Permissions", func(db *gorm.DB) *gorm.DB { return db.Order("name") }).
+		Order("name").Find(&roles).Error
+	if err != nil {
 		return nil, err
 	}
+	for i := range roles {
+		roles[i].PermissionsFixed = IsFixedRole(roles[i].Name)
+	}
 	return roles, nil
+}
+
+// SetRolePermissions replaces a role's grants with exactly the named set, so
+// one call both assigns and revokes. Every holder of the role sees the change
+// on their next request: permissions are read from the database per call, not
+// carried in the token.
+//
+// The two fixed roles are refused — see IsFixedRole. Segregation of duties
+// between maker, checker and approver is not policed here: the service layer
+// enforces it on identity for every order and transaction, so a role holding
+// both sides still cannot let one person walk an item through alone.
+func SetRolePermissions(actor *models.User, roleID int64, names []string) (*models.Role, error) {
+	var role models.Role
+	err := DB.Preload("Permissions").First(&role, roleID).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, NotFound("Role not found")
+		}
+		return nil, err
+	}
+	if IsFixedRole(role.Name) {
+		if role.Name == RoleAdmin {
+			return nil, Forbidden("The ADMIN role always holds every permission and cannot be edited")
+		}
+		return nil, Forbidden("The DEFAULT USER role holds no permissions by design; assign new joiners a working role instead")
+	}
+
+	wanted := make(map[string]bool, len(names))
+	for _, name := range names {
+		name = strings.ToLower(strings.TrimSpace(name))
+		if name != "" {
+			wanted[name] = true
+		}
+	}
+
+	var catalogue []models.Permission
+	if err := DB.Order("name").Find(&catalogue).Error; err != nil {
+		return nil, err
+	}
+	known := make(map[string]models.Permission, len(catalogue))
+	for _, permission := range catalogue {
+		known[permission.Name] = permission
+	}
+	for name := range wanted {
+		if _, ok := known[name]; !ok {
+			return nil, BadRequest("Unknown permission: " + name)
+		}
+	}
+
+	// Work out what actually changes, for the audit line and to skip a no-op.
+	current := make(map[string]bool, len(role.Permissions))
+	for _, permission := range role.Permissions {
+		current[permission.Name] = true
+	}
+	var granted, revoked []string
+	for _, permission := range catalogue {
+		switch {
+		case wanted[permission.Name] && !current[permission.Name]:
+			granted = append(granted, permission.Name)
+		case !wanted[permission.Name] && current[permission.Name]:
+			revoked = append(revoked, permission.Name)
+		}
+	}
+	if len(granted) == 0 && len(revoked) == 0 {
+		return loadRole(roleID)
+	}
+
+	next := make([]models.Permission, 0, len(wanted))
+	for _, permission := range catalogue {
+		if wanted[permission.Name] {
+			next = append(next, permission)
+		}
+	}
+	if err := DB.Model(&models.Role{ID: role.ID}).Association("Permissions").Replace(next); err != nil {
+		return nil, err
+	}
+
+	var detail []string
+	if len(granted) > 0 {
+		detail = append(detail, "Granted "+strings.Join(granted, ", "))
+	}
+	if len(revoked) > 0 {
+		detail = append(detail, "Revoked "+strings.Join(revoked, ", "))
+	}
+	RecordAudit(actor, AuditModuleAdmin, "Updated permissions for "+role.Name, role.Name,
+		strings.Join(detail, "; "))
+
+	return loadRole(roleID)
+}
+
+// loadRole returns a role with its grants in catalogue order.
+func loadRole(roleID int64) (*models.Role, error) {
+	var role models.Role
+	err := DB.Preload("Permissions", func(db *gorm.DB) *gorm.DB { return db.Order("name") }).
+		First(&role, roleID).Error
+	if err != nil {
+		return nil, err
+	}
+	role.PermissionsFixed = IsFixedRole(role.Name)
+	return &role, nil
 }
 
 func ListPermissions() ([]models.Permission, error) {

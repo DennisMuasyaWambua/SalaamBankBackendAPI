@@ -152,3 +152,33 @@ func DeleteUserHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusNoContent, nil)
 }
+
+// SetRolePermissionsHandler PUT /api/admin/roles/{roleID}/permissions
+func SetRolePermissionsHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	roleID, err := strconv.ParseInt(chi.URLParam(r, "roleID"), 10, 64)
+	if err != nil {
+		writeMessage(w, http.StatusBadRequest, "Role id must be a number")
+		return
+	}
+
+	var input struct {
+		Permissions []string `json:"permissions"`
+	}
+	if err := decode(r, &input); err != nil {
+		writeError(w, err)
+		return
+	}
+
+	role, err := services.SetRolePermissions(actor, roleID, input.Permissions)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, role)
+}

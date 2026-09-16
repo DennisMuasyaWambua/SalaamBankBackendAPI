@@ -63,6 +63,10 @@
     {
       "key": "transactionId",
       "value": ""
+    },
+    {
+      "key": "roleId",
+      "value": ""
     }
   ],
   "item": [
@@ -1921,6 +1925,42 @@
               ]
             },
             "description": "Requires `admin:roles`."
+          },
+          "response": []
+        },
+        {
+          "name": "Set role permissions",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"permissions\": [\n    \"dashboard:read\",\n    \"clients:read\",\n    \"portfolios:read\",\n    \"orders:read\",\n    \"orders:check\",\n    \"approvals:read\",\n    \"risk:read\",\n    \"compliance:read\",\n    \"accounting:read\"\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/admin/roles/{{roleId}}/permissions",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "admin",
+                "roles",
+                "{{roleId}}",
+                "permissions"
+              ]
+            },
+            "description": "Replaces the role's grants with exactly this set, so one call assigns and revokes. Takes effect for every holder on their next request. ADMIN and DEFAULT USER are fixed and answer 403. Set `roleId` from List roles. Requires `admin:roles`."
           },
           "response": []
         },

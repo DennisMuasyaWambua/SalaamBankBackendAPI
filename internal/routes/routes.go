@@ -245,6 +245,10 @@ func registerAdminRoutes(r chi.Router) {
 			Delete("/users/{userID}", handlers.DeleteUserHandler)
 		r.With(auth.RequirePermission(services.PermAdminRoles)).
 			Get("/roles", handlers.ListRolesHandler)
+		// Replaces the role's whole grant set, so one call assigns and revokes.
+		// ADMIN and DEFAULT USER are fixed and refused.
+		r.With(auth.RequirePermission(services.PermAdminRoles)).
+			Put("/roles/{roleID}/permissions", handlers.SetRolePermissionsHandler)
 		r.With(auth.RequirePermission(services.PermAdminRoles)).
 			Get("/permissions", handlers.ListPermissionsHandler)
 	})

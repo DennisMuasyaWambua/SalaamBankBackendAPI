@@ -23,7 +23,7 @@ its test script stores the bearer token in the `token` variable and every other 
 it. **Create client**, **Create portfolio** and **Create order** likewise store the ids they
 create, so the follow-up requests work without editing anything by hand.
 
-57 requests across 9 folders, each noting the permission its caller's role must grant.
+58 requests across 9 folders, each noting the permission its caller's role must grant.
 
 The Accounting folder's capture requests store the transaction id they create, so **Post
 transaction** and **Reverse transaction** work without editing anything. Posting needs a
@@ -77,6 +77,25 @@ account, and never their own.
   person; suspend instead. Deletion is for a mistaken sign-up or a leaver who never did anything.
 - **Every action is written to the audit trail** under the `Administration` module, with the
   target's email as the reference. Role assignments are recorded there too.
+
+## Role permissions
+
+`PUT /api/admin/roles/{id}/permissions` (needs `admin:roles`) replaces a role's grants with the
+set in the body, so one call both assigns and revokes. It takes effect for every holder on their
+next request — permissions are read per call, never carried in the token — and the audit trail
+records what was granted and what was revoked.
+
+- **`ADMIN` and `DEFAULT USER` are fixed.** The first always holds every permission, because
+  revoking `admin:roles` from it would lock everyone out of administration; the second always
+  holds none, because every new sign-up lands there. Both are rewritten on every boot.
+- **Every other role is seeded once.** `internal/services/rbac.go` still carries the default
+  grants, but a role receives them only the first time it is seen (`permissions_seeded_at`).
+  From then on the grants belong to administrators and a restart leaves them alone. The
+  consequence: a permission added to the catalogue in a later release reaches `ADMIN`
+  automatically but has to be granted to other roles by hand.
+- **Maker–checker is not policed at the role level.** Granting one role both `orders:create`
+  and `orders:approve` is allowed; the service still refuses to let the same *person* hold two
+  of maker, checker and approver on one order or transaction, so the control holds.
 
 ## Two things that look like bugs and are not
 

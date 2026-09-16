@@ -1466,6 +1466,58 @@ paths:
                 items: { $ref: "#/components/schemas/Role" }
         "403": { $ref: "#/components/responses/Forbidden" }
 
+  /api/admin/roles/{roleID}/permissions:
+    parameters:
+      - { name: roleID, in: path, required: true, schema: { type: integer, format: int64 } }
+    put:
+      tags: [Administration]
+      summary: Set a role's permissions
+      description: |
+        Requires `admin:roles`. Replaces the role's grants with exactly the
+        listed set, so one call both assigns and revokes; send the full list
+        you want the role to hold. Every user on the role sees the change on
+        their next request, because permissions are read per call rather than
+        carried in the token.
+
+        `ADMIN` and `DEFAULT USER` are fixed and answer `403`: the first always
+        holds every permission (revoking `admin:roles` from it would lock
+        everyone out of administration), the second always holds none (every
+        new sign-up lands there). Both are reasserted on every boot; the other
+        roles receive their defaults once and are then left to administrators.
+
+        Maker–checker separation is not policed here. The service enforces it
+        on identity for every order and transaction, so a role holding both
+        sides still cannot let one person walk an item through alone.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [permissions]
+              properties:
+                permissions:
+                  type: array
+                  description: The complete set the role should hold, by name.
+                  items: { type: string, example: "clients:read" }
+      responses:
+        "200":
+          description: The role with its new grants
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Role" }
+        "400":
+          description: A named permission is not in the catalogue
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+        "403":
+          description: Caller lacks the permission, or the role is fixed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
   /api/admin/permissions:
     get:
       tags: [Administration]
@@ -1538,6 +1590,11 @@ components:
         id: { type: integer, format: int64 }
         name: { type: string, example: RISK }
         description: { type: string }
+        permissions_fixed:
+          type: boolean
+          description: |
+            Present and true for ADMIN and DEFAULT USER, whose grants cannot be
+            edited. Absent for every other role.
         permissions:
           type: array
           items: { $ref: "#/components/schemas/Permission" }

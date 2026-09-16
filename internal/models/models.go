@@ -6,11 +6,17 @@ import (
 
 // Role model representing system roles (e.g., Admin, Portfolio Manager, Shariah Auditor)
 type Role struct {
-	ID          int64      `gorm:"primaryKey;autoIncrement" json:"id"`
-	Name        string     `gorm:"size:100;unique;not null" json:"name"`
-	Description string     `gorm:"type:text" json:"description"`
-	CreatedAt   *time.Time `json:"created_at"`
-	UpdatedAt   *time.Time `json:"updated_at"`
+	ID          int64  `gorm:"primaryKey;autoIncrement" json:"id"`
+	Name        string `gorm:"size:100;unique;not null" json:"name"`
+	Description string `gorm:"type:text" json:"description"`
+	// Set once the role has received its default grants. From then on the
+	// grants belong to the administrators and a boot leaves them alone.
+	PermissionsSeededAt *time.Time `json:"-"`
+	// True for the roles whose grants cannot be edited: ADMIN always holds
+	// everything and DEFAULT USER nothing. Computed, never stored.
+	PermissionsFixed bool       `gorm:"-" json:"permissions_fixed,omitempty"`
+	CreatedAt        *time.Time `json:"created_at"`
+	UpdatedAt        *time.Time `json:"updated_at"`
 
 	// Relations
 	Users       []User       `gorm:"foreignKey:RoleID" json:"users,omitempty"`
