@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"fundmanagementbackend/internal/auth"
+	"fundmanagementbackend/internal/mail"
 	"fundmanagementbackend/internal/routes"
 	"fundmanagementbackend/internal/services"
 	"fundmanagementbackend/internal/storage"
@@ -42,6 +43,11 @@ func main() {
 	// Refuse to serve without a signing key rather than failing on first login.
 	if err := auth.CheckConfiguration(); err != nil {
 		slog.Error("Authentication is not configured", "error", err)
+		return
+	}
+	// Likewise a malformed sender address, rather than on the first reset request.
+	if err := mail.CheckConfiguration(); err != nil {
+		slog.Error("Outbound mail is not configured correctly", "error", err)
 		return
 	}
 
