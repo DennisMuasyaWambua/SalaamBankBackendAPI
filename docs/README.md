@@ -23,7 +23,7 @@ its test script stores the bearer token in the `token` variable and every other 
 it. **Create client**, **Create portfolio** and **Create order** likewise store the ids they
 create, so the follow-up requests work without editing anything by hand.
 
-54 requests across 9 folders, each noting the permission its caller's role must grant.
+57 requests across 9 folders, each noting the permission its caller's role must grant.
 
 The Accounting folder's capture requests store the transaction id they create, so **Post
 transaction** and **Reverse transaction** work without editing anything. Posting needs a
@@ -62,6 +62,21 @@ two `JournalEntry` rows that move the ledger.
   `accrual_basis`. Realised and unrealised gains are absent entirely, because
   both need a price feed that is not modelled — reporting them as zero would
   read as "no gain" rather than "not measured".
+
+## Account control
+
+Only a role holding `admin:users` — in practice ADMIN — can suspend, reinstate or delete an
+account, and never their own.
+
+- **Suspension is the everyday lever.** It bites at once: the middleware re-reads the account
+  on every request, so a token the user already holds gets `401` on its next call, and both
+  password and Microsoft sign-in answer `403`. Reinstating brings the account back as it was.
+- **Deletion is refused for an account with history.** If the user is a client's account
+  officer or portal login, or the maker or checker of an order or accounting transaction, the
+  service answers `409` naming what refers to them. Those rows have to keep pointing at a real
+  person; suspend instead. Deletion is for a mistaken sign-up or a leaver who never did anything.
+- **Every action is written to the audit trail** under the `Administration` module, with the
+  target's email as the reference. Role assignments are recorded there too.
 
 ## Two things that look like bugs and are not
 

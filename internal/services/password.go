@@ -54,6 +54,10 @@ func RequestPasswordReset(email string) (*PasswordResetRequest, error) {
 			"email", email, "provider", user.Provider)
 		return nil, nil
 	}
+	if user.IsSuspended() {
+		slog.Info("Password reset requested for suspended account", "email", email)
+		return nil, nil
+	}
 
 	var recent int64
 	err := DB.Model(&models.PasswordResetToken{}).

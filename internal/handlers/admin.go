@@ -49,6 +49,15 @@ func ListPermissionsHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, permissions)
 }
 
+// userIDParam reads the {userID} path segment.
+func userIDParam(r *http.Request) (int64, error) {
+	userID, err := strconv.ParseInt(chi.URLParam(r, "userID"), 10, 64)
+	if err != nil {
+		return 0, services.BadRequest("User id must be a number")
+	}
+	return userID, nil
+}
+
 // AssignRoleHandler PATCH /api/admin/users/{userID}/role
 func AssignRoleHandler(w http.ResponseWriter, r *http.Request) {
 	actor, err := currentUser(r)
@@ -57,9 +66,9 @@ func AssignRoleHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	userID, err := strconv.ParseInt(chi.URLParam(r, "userID"), 10, 64)
+	userID, err := userIDParam(r)
 	if err != nil {
-		writeMessage(w, http.StatusBadRequest, "User id must be a number")
+		writeError(w, err)
 		return
 	}
 
@@ -77,4 +86,69 @@ func AssignRoleHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, user)
+}
+
+// SuspendUserHandler POST /api/admin/users/{userID}/suspend
+func SuspendUserHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	userID, err := userIDParam(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	user, err := services.SuspendUser(actor, userID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, user)
+}
+
+// ReinstateUserHandler POST /api/admin/users/{userID}/reinstate
+func ReinstateUserHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	userID, err := userIDParam(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	user, err := services.ReinstateUser(actor, userID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, user)
+}
+
+// DeleteUserHandler DELETE /api/admin/users/{userID}
+func DeleteUserHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	userID, err := userIDParam(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	if err := services.DeleteUser(actor, userID); err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusNoContent, nil)
 }

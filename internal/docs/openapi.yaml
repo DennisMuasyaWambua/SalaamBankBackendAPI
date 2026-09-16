@@ -19,7 +19,8 @@ info:
     Each operation lists the permission its caller's role must grant. Permissions
     are read from the database on every request, so a role change takes effect
     immediately rather than when the token expires. A caller holding a valid
-    token but the wrong role gets `403`, not `401`.
+    token but the wrong role gets `403`, not `401`. A suspended account gets
+    `401` on every call, whatever token it presents.
 
     ## Segregation of duties
 
@@ -59,7 +60,9 @@ tags:
   - name: Audit
     description: The append-only record of actions taken.
   - name: Administration
-    description: Users, roles and permissions.
+    description: |
+      Users, roles and permissions, and account control — suspending,
+      reinstating and deleting accounts.
 
 security:
   - bearerAuth: []
@@ -1365,6 +1368,89 @@ paths:
               schema: { $ref: "#/components/schemas/Message" }
         "404": { $ref: "#/components/responses/NotFound" }
 
+  /api/admin/users/{userID}/suspend:
+    parameters:
+      - { name: userID, in: path, required: true, schema: { type: integer, format: int64 } }
+    post:
+      tags: [Administration]
+      summary: Suspend an account
+      description: |
+        Requires `admin:users`. The account is locked at once: password and
+        single sign-on are refused with `403`, and any bearer token it already
+        holds is refused with `401` on its next request — the middleware
+        re-reads the account per call rather than trusting the token. Password
+        reset requests for the address are silently dropped. An administrator
+        cannot suspend their own account. Reversible with `/reinstate`.
+      responses:
+        "200":
+          description: The suspended user, `suspended_at` set
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/User" }
+        "403":
+          description: Caller lacks the permission, or targeted their own account
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: The account is already suspended
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+
+  /api/admin/users/{userID}/reinstate:
+    parameters:
+      - { name: userID, in: path, required: true, schema: { type: integer, format: int64 } }
+    post:
+      tags: [Administration]
+      summary: Lift a suspension
+      description: |
+        Requires `admin:users`. The account comes back exactly as it was, role
+        included; change the role separately to bring it back with less access.
+      responses:
+        "200":
+          description: The reinstated user, `suspended_at` null
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/User" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: The account is not suspended
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+
+  /api/admin/users/{userID}:
+    parameters:
+      - { name: userID, in: path, required: true, schema: { type: integer, format: int64 } }
+    delete:
+      tags: [Administration]
+      summary: Delete an account
+      description: |
+        Requires `admin:users`. Refused with `409` while the business data still
+        refers to the user — as a client's account officer or portal login, or
+        as the maker or checker of an order or accounting transaction — because
+        those rows must keep naming a real person. Suspend such an account
+        instead. Deletion is for accounts that never did anything: a mistaken
+        sign-up, a leaver who never logged in. Any outstanding password reset
+        links go with it. An administrator cannot delete their own account.
+      responses:
+        "204":
+          description: Deleted
+        "403":
+          description: Caller lacks the permission, or targeted their own account
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: The account is referenced by business records; the message names them
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+
   /api/admin/roles:
     get:
       tags: [Administration]
@@ -1466,6 +1552,11 @@ components:
         email: { type: string, format: email }
         provider: { type: string, enum: [LOCAL, MICROSOFT] }
         last_login_at: { type: string, format: date-time, nullable: true }
+        suspended_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: Set while an administrator has the account locked; null otherwise.
         created_at: { type: string, format: date-time, nullable: true }
         updated_at: { type: string, format: date-time, nullable: true }
 

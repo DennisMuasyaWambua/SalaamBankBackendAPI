@@ -233,6 +233,16 @@ func registerAdminRoutes(r chi.Router) {
 			Get("/users", handlers.ListUsersHandler)
 		r.With(auth.RequirePermission(services.PermAdminUsers)).
 			Patch("/users/{userID}/role", handlers.AssignRoleHandler)
+
+		// Account control. Suspension is the everyday lever — it locks the
+		// account out at once and is reversible; deletion is refused for any
+		// account the business data still refers to.
+		r.With(auth.RequirePermission(services.PermAdminUsers)).
+			Post("/users/{userID}/suspend", handlers.SuspendUserHandler)
+		r.With(auth.RequirePermission(services.PermAdminUsers)).
+			Post("/users/{userID}/reinstate", handlers.ReinstateUserHandler)
+		r.With(auth.RequirePermission(services.PermAdminUsers)).
+			Delete("/users/{userID}", handlers.DeleteUserHandler)
 		r.With(auth.RequirePermission(services.PermAdminRoles)).
 			Get("/roles", handlers.ListRolesHandler)
 		r.With(auth.RequirePermission(services.PermAdminRoles)).

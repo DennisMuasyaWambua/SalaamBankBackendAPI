@@ -49,8 +49,11 @@ type User struct {
 	// Bearer tokens issued before this instant are refused, so a reset or
 	// change signs out every other session that knew the old password.
 	PasswordChangedAt *time.Time `json:"-"`
-	CreatedAt         *time.Time `json:"created_at"`
-	UpdatedAt         *time.Time `json:"updated_at"`
+	// Set while an administrator has the account locked. A suspended user
+	// cannot sign in, and any bearer token they already hold is refused.
+	SuspendedAt *time.Time `json:"suspended_at"`
+	CreatedAt   *time.Time `json:"created_at"`
+	UpdatedAt   *time.Time `json:"updated_at"`
 
 	// Relations
 	ManagedClients []ClientProfile `gorm:"foreignKey:AccountOfficerID" json:"managed_clients,omitempty"`
@@ -77,6 +80,11 @@ func (u *User) HasPermission(name string) bool {
 		}
 	}
 	return false
+}
+
+// IsSuspended reports whether an administrator has locked the account.
+func (u *User) IsSuspended() bool {
+	return u.SuspendedAt != nil
 }
 
 // PermissionNames lists the permissions granted by the user's role.
