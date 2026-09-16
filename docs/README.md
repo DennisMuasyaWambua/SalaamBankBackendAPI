@@ -23,7 +23,7 @@ its test script stores the bearer token in the `token` variable and every other 
 it. **Create client**, **Create portfolio** and **Create order** likewise store the ids they
 create, so the follow-up requests work without editing anything by hand.
 
-58 requests across 9 folders, each noting the permission its caller's role must grant.
+65 requests across 9 folders, each noting the permission its caller's role must grant.
 
 The Accounting folder's capture requests store the transaction id they create, so **Post
 transaction** and **Reverse transaction** work without editing anything. Posting needs a
@@ -96,6 +96,34 @@ records what was granted and what was revoked.
 - **Maker–checker is not policed at the role level.** Granting one role both `orders:create`
   and `orders:approve` is allowed; the service still refuses to let the same *person* hold two
   of maker, checker and approver on one order or transaction, so the control holds.
+
+## Custodians
+
+`GET/POST /api/custodians` and `PATCH /api/custodians/{id}` keep the register of institutions
+that hold portfolio assets. A portfolio names its custodian by `custodian_id`; a bare
+`custodian` name is still accepted but has to match a registered, active custodian, so the
+register is the single list reconciliation can match statements against. A custodian is
+deactivated, never deleted — existing portfolios and past reconciliations still name it —
+and renaming one renames it on every portfolio that carries it.
+
+## Documents and the document store
+
+`POST /api/orders/{id}/documents` files a PDF, Word, Excel, PNG or JPEG (20 MB max) against an
+order — the private financing screen uses it for facility agreements, security documents and
+board resolutions, but any order can carry paperwork. `GET …/documents` lists, `GET
+…/documents/{id}/download` serves the file as an attachment, `DELETE …/documents/{id}` removes
+it. Uploads and deletions are audited.
+
+The bytes live in the **document store** (`internal/storage`), the `documents` table is the
+index. The store is a directory named by `DOCUMENT_STORE_DIR` — in Docker the `documents_data`
+volume mounted at `/var/lib/fundmanagement/documents`, on a developer machine `./data/documents`.
+Files are written to a temp name and renamed into place, hashed on the way in (`sha256` on the
+row), and the row is written only once the bytes are safely stored; a failed index write removes
+the bytes again. The store is behind a three-method interface (`Put`, `Open`, `Delete`) so an
+S3 or MinIO store can replace the directory without touching the service layer.
+
+Back it up alongside Postgres: the database without the volume is an index of missing files,
+the volume without the database is a folder of UUIDs.
 
 ## Two things that look like bugs and are not
 

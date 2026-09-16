@@ -232,13 +232,35 @@ type ApprovalRequest struct {
 	ApprovedAt  *time.Time `json:"approved_at"`
 }
 
+// Custodian is an institution that holds a portfolio's assets in safekeeping.
+// The register is the only source of custodian names a portfolio may carry;
+// reconciliation later matches each portfolio's position against the statement
+// its custodian sends, so the name has to be one and the same everywhere.
+type Custodian struct {
+	ID           string `gorm:"type:char(36);primaryKey" json:"id"`
+	Name         string `gorm:"size:150;unique;not null" json:"name"`
+	ContactName  string `gorm:"size:150" json:"contact_name"`
+	ContactEmail string `gorm:"size:255" json:"contact_email"`
+	ContactPhone string `gorm:"size:50" json:"contact_phone"`
+	Notes        string `gorm:"type:text" json:"notes"`
+	// A custodian no longer used for new portfolios is deactivated, never
+	// deleted: existing portfolios and every past reconciliation still name it.
+	Active    bool      `gorm:"not null;default:true" json:"active"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
 type Portfolio struct {
-	ID          string    `gorm:"type:char(36);primaryKey" json:"id"`
-	ClientID    string    `gorm:"type:char(36);not null;index" json:"client_id"`
-	ManagerID   int64     `gorm:"not null" json:"manager_id"` // Internal PM
-	Name        string    `gorm:"size:255;not null" json:"name"`
-	MandateType string    `gorm:"size:100" json:"mandate_type"` // e.g., 'Balanced Shariah'
-	Custodian   string    `gorm:"size:100" json:"custodian"`
+	ID          string `gorm:"type:char(36);primaryKey" json:"id"`
+	ClientID    string `gorm:"type:char(36);not null;index" json:"client_id"`
+	ManagerID   int64  `gorm:"not null" json:"manager_id"` // Internal PM
+	Name        string `gorm:"size:255;not null" json:"name"`
+	MandateType string `gorm:"size:100" json:"mandate_type"` // e.g., 'Balanced Shariah'
+	// CustodianID points at the register; Custodian carries the name so the
+	// reports and reconciliation that read it keep working, and so a
+	// portfolio created before the register existed still shows what it had.
+	CustodianID *string   `gorm:"type:char(36);index" json:"custodian_id"`
+	Custodian   string    `gorm:"size:150" json:"custodian"`
 	AUM         float64   `gorm:"type:decimal(15,2);default:0.00" json:"aum"`
 	CashBalance float64   `gorm:"type:decimal(15,2);default:0.00" json:"cash_balance"`
 	CreatedAt   time.Time `json:"created_at"`
@@ -255,6 +277,35 @@ type IPSMandate struct {
 	SukukMaxPct    float64   `gorm:"type:decimal(5,2)" json:"sukuk_max_pct"`
 	PropertyMaxPct float64   `gorm:"type:decimal(5,2)" json:"property_max_pct"`
 	ReviewDate     time.Time `gorm:"type:date" json:"review_date"`
+}
+
+/* ---- Documents ---------------------------------------------------------
+   Physical files — facility agreements, security documents, board
+   resolutions — live in the document store (internal/storage); this table is
+   the index. A row names the business record the file belongs to through
+   OwnerType and OwnerID, so the same table serves orders today and anything
+   else later. */
+
+const DocumentOwnerOrder = "ORDER"
+
+type Document struct {
+	ID          string `gorm:"type:char(36);primaryKey" json:"id"`
+	OwnerType   string `gorm:"size:30;not null;index:idx_documents_owner" json:"owner_type"`
+	OwnerID     string `gorm:"type:char(36);not null;index:idx_documents_owner" json:"owner_id"`
+	Category    string `gorm:"size:100;not null" json:"category"` // e.g. 'Facility agreement'
+	Description string `gorm:"type:text" json:"description"`
+	FileName    string `gorm:"size:255;not null" json:"file_name"`
+	ContentType string `gorm:"size:100;not null" json:"content_type"`
+	SizeBytes   int64  `gorm:"not null" json:"size_bytes"`
+	// SHA-256 of the stored bytes, so a download can be shown to be the file
+	// that was uploaded.
+	SHA256 string `gorm:"size:64;not null" json:"sha256"`
+	// Where the bytes sit in the store. Never exposed: the download endpoint
+	// is the only way to the file.
+	StorageKey     string    `gorm:"size:500;not null;unique" json:"-"`
+	UploadedByID   int64     `gorm:"not null" json:"uploaded_by_id"`
+	UploadedByName string    `gorm:"size:255" json:"uploaded_by_name"`
+	CreatedAt      time.Time `json:"created_at"`
 }
 
 /* ---- Accounting -------------------------------------------------------

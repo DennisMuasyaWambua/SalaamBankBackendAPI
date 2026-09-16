@@ -142,7 +142,7 @@ func buildPortfoliosReport(stamp string) (*Report, error) {
 }
 
 func buildOrdersReport(stamp string) (*Report, error) {
-	orders, err := ListOrders("")
+	orders, err := ListOrders("", "")
 	if err != nil {
 		return nil, err
 	}

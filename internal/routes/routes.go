@@ -24,6 +24,7 @@ func RegisterRoutes(r *chi.Mux) {
 		registerDashboardRoutes(r)
 		registerClientRoutes(r)
 		registerPortfolioRoutes(r)
+		registerCustodianRoutes(r)
 		registerOrderRoutes(r)
 		registerOperationsRoutes(r)
 		registerAccountingRoutes(r)
@@ -198,6 +199,21 @@ func registerPortfolioRoutes(r chi.Router) {
 	})
 }
 
+// registerCustodianRoutes exposes the custodian register. It sits under the
+// portfolio permissions because a custodian only exists to be named on a
+// portfolio, and whoever may set one up may name where its assets are held.
+func registerCustodianRoutes(r chi.Router) {
+	r.Route("/custodians", func(r chi.Router) {
+		r.Use(auth.Authenticate)
+		r.With(auth.RequirePermission(services.PermPortfoliosRead)).
+			Get("/", handlers.ListCustodiansHandler)
+		r.With(auth.RequirePermission(services.PermPortfoliosWrite)).
+			Post("/", handlers.CreateCustodianHandler)
+		r.With(auth.RequirePermission(services.PermPortfoliosWrite)).
+			Patch("/{custodianID}", handlers.UpdateCustodianHandler)
+	})
+}
+
 func registerOrderRoutes(r chi.Router) {
 	r.Route("/orders", func(r chi.Router) {
 		r.Use(auth.Authenticate)
@@ -216,6 +232,18 @@ func registerOrderRoutes(r chi.Router) {
 			Post("/{orderID}/approve", handlers.ApproveOrderHandler)
 		r.With(auth.RequireAnyPermission(services.PermOrdersCheck, services.PermOrdersApprove)).
 			Post("/{orderID}/reject", handlers.RejectOrderHandler)
+
+		// Supporting documents — facility agreements, security, board
+		// resolutions. Whoever may raise an order may file its paperwork;
+		// whoever may read the blotter may read it.
+		r.With(auth.RequirePermission(services.PermOrdersRead)).
+			Get("/{orderID}/documents", handlers.ListOrderDocumentsHandler)
+		r.With(auth.RequirePermission(services.PermOrdersCreate)).
+			Post("/{orderID}/documents", handlers.UploadOrderDocumentHandler)
+		r.With(auth.RequirePermission(services.PermOrdersRead)).
+			Get("/{orderID}/documents/{documentID}/download", handlers.DownloadOrderDocumentHandler)
+		r.With(auth.RequirePermission(services.PermOrdersCreate)).
+			Delete("/{orderID}/documents/{documentID}", handlers.DeleteOrderDocumentHandler)
 	})
 
 	r.Route("/approvals", func(r chi.Router) {

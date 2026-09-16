@@ -5,6 +5,7 @@ import (
 	"fundmanagementbackend/internal/auth"
 	"fundmanagementbackend/internal/routes"
 	"fundmanagementbackend/internal/services"
+	"fundmanagementbackend/internal/storage"
 	"log/slog"
 	"net/http"
 	"time"
@@ -56,6 +57,15 @@ func main() {
 	services.SynchronizeDatabase()
 	services.SeedRolesAndUser()
 	services.SeedPermissions()
+
+	// The document store is opened now so an unwritable directory stops the
+	// boot rather than the first upload.
+	documents, err := storage.New()
+	if err != nil {
+		slog.Error("Document store is not usable", "error", err)
+		return
+	}
+	services.Documents = documents
 	// The chart of accounts is no longer pre-seeded: each deployment defines
 	// its own ledger accounts through the Chart of Accounts screen. The posting
 	// engine still addresses accounts by code, so nothing posts until the codes

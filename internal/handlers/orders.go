@@ -11,7 +11,7 @@ import (
 
 // ListOrdersHandler GET /api/orders?status=
 func ListOrdersHandler(w http.ResponseWriter, r *http.Request) {
-	orders, err := services.ListOrders(r.URL.Query().Get("status"))
+	orders, err := services.ListOrders(r.URL.Query().Get("status"), r.URL.Query().Get("asset_class"))
 	if err != nil {
 		writeError(w, err)
 		return

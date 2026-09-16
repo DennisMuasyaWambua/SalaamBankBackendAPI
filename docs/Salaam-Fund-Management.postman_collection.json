@@ -67,6 +67,14 @@
     {
       "key": "roleId",
       "value": ""
+    },
+    {
+      "key": "custodianId",
+      "value": ""
+    },
+    {
+      "key": "documentId",
+      "value": ""
     }
   ],
   "item": [
@@ -662,6 +670,105 @@
           "response": []
         },
         {
+          "name": "List custodians",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/custodians",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "custodians"
+              ]
+            },
+            "description": "The register, active first, each with its portfolio count. Requires `portfolios:read`."
+          },
+          "response": []
+        },
+        {
+          "name": "Add custodian",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/custodians",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "custodians"
+              ]
+            },
+            "description": "Names are unique (case-insensitive). Stores the id in `custodianId` for Create portfolio. Requires `portfolios:write`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Stanbic Bank Kenya\",\n  \"contact_name\": \"Custody Operations\",\n  \"contact_email\": \"custody@example.com\",\n  \"contact_phone\": \"+254 700 000000\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const ok = pm.response.code === 201;",
+                  "pm.test('custodian added', () => pm.expect(ok).to.be.true);",
+                  "if (ok) { pm.collectionVariables.set('custodianId', pm.response.json().id); }"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Deactivate custodian",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/custodians/{{custodianId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "custodians",
+                "{{custodianId}}"
+              ]
+            },
+            "description": "Send only the fields to change. `active: false` hides it from new portfolios; existing ones keep it. Renaming renames it on every portfolio. Requires `portfolios:write`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"active\": false\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
           "name": "Create portfolio",
           "event": [
             {
@@ -689,7 +796,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"client_id\": \"{{clientId}}\",\n  \"name\": \"ABC Shariah Pension\",\n  \"mandate_type\": \"Balanced Shariah\",\n  \"custodian\": \"Custodian 1\",\n  \"aum\": 620000000,\n  \"cash_balance\": 62000000\n}",
+              "raw": "{\n  \"client_id\": \"{{clientId}}\",\n  \"name\": \"ABC Shariah Pension\",\n  \"mandate_type\": \"Balanced Shariah\",\n  \"aum\": 620000000,\n  \"cash_balance\": 62000000,\n  \"custodian_id\": \"{{custodianId}}\"\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -706,7 +813,7 @@
                 "portfolios"
               ]
             },
-            "description": "Manager defaults to the caller when `manager_id` is omitted. Requires `portfolios:write`."
+            "description": "Manager defaults to the caller when `manager_id` is omitted. Requires `portfolios:write`. `custodian_id` comes from Add custodian; a `custodian` name is also accepted if it is in the register."
           },
           "response": []
         },
@@ -808,10 +915,15 @@
                   "key": "status",
                   "value": "PENDING_APPROVAL",
                   "disabled": true
+                },
+                {
+                  "key": "asset_class",
+                  "value": "Private Financing",
+                  "disabled": true
                 }
               ]
             },
-            "description": "Requires `orders:read`."
+            "description": "Requires `orders:read`. Filter with `asset_class` (e.g. `Private Financing`) to list one book; each row carries its document count."
           },
           "response": []
         },
@@ -970,6 +1082,126 @@
               ]
             },
             "description": "Available at either control stage. Requires `orders:check` or `orders:approve`."
+          },
+          "response": []
+        },
+        {
+          "name": "List order documents",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/orders/{{orderId}}/documents",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "orders",
+                "{{orderId}}",
+                "documents"
+              ]
+            },
+            "description": "Newest first. Requires `orders:read`."
+          },
+          "response": []
+        },
+        {
+          "name": "Upload order document",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/orders/{{orderId}}/documents",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "orders",
+                "{{orderId}}",
+                "documents"
+              ]
+            },
+            "description": "Multipart: `file` plus `category` and optional `description`. PDF, Word, Excel, PNG, JPEG up to 20 MB. Stores the id in `documentId`. Requires `orders:create`.",
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "file",
+                  "type": "file",
+                  "src": ""
+                },
+                {
+                  "key": "category",
+                  "value": "Facility agreement",
+                  "type": "text"
+                },
+                {
+                  "key": "description",
+                  "value": "Signed facility agreement",
+                  "type": "text"
+                }
+              ]
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const ok = pm.response.code === 201;",
+                  "pm.test('document filed', () => pm.expect(ok).to.be.true);",
+                  "if (ok) { pm.collectionVariables.set('documentId', pm.response.json().id); }"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Download order document",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/orders/{{orderId}}/documents/{{documentId}}/download",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "orders",
+                "{{orderId}}",
+                "documents",
+                "{{documentId}}",
+                "download"
+              ]
+            },
+            "description": "Served as an attachment. Use Send and Download in Postman. Requires `orders:read`."
+          },
+          "response": []
+        },
+        {
+          "name": "Delete order document",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/orders/{{orderId}}/documents/{{documentId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "orders",
+                "{{orderId}}",
+                "documents",
+                "{{documentId}}"
+              ]
+            },
+            "description": "Returns 204. Requires `orders:create`."
           },
           "response": []
         },

@@ -39,9 +39,14 @@ services:
       SMTP_USERNAME: ${SMTP_USERNAME:-}
       SMTP_PASSWORD: ${SMTP_PASSWORD:-}
       SMTP_FROM: ${SMTP_FROM:-}
+      DOCUMENT_STORE_DIR: /var/lib/fundmanagement/documents
+    volumes:
+      # Uploaded documents. Survives image upgrades like postgres_data does.
+      - documents_data:/var/lib/fundmanagement/documents
     ports:
       # Loopback only; nginx on the host exposes it on :8443
       - "127.0.0.1:8081:8080"
 
 volumes:
   postgres_data:
+  documents_data:

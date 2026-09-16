@@ -47,7 +47,9 @@ tags:
   - name: Clients
     description: Client profiles and the KYC records hanging off them.
   - name: Portfolios
-    description: Portfolios and their investment policy statements.
+    description: |
+      Portfolios, their investment policy statements, and the custodian
+      register a portfolio's custodian is chosen from.
   - name: Orders
     description: Investment capture and the approval chain.
   - name: Operations
@@ -527,7 +529,11 @@ paths:
     post:
       tags: [Portfolios]
       summary: Create a portfolio against a client
-      description: "Requires `portfolios:write`. Defaults the manager to the caller."
+      description: |
+        Requires `portfolios:write`. Defaults the manager to the caller. Name the
+        custodian by `custodian_id` from the register; `custodian` (a name) is
+        still accepted but must match a registered, active custodian. Either
+        may be omitted for a portfolio with no custodian.
       requestBody:
         required: true
         content:
@@ -539,7 +545,8 @@ paths:
                 client_id: { type: string, format: uuid }
                 name: { type: string, example: ABC Shariah Pension }
                 mandate_type: { type: string, example: Balanced Shariah }
-                custodian: { type: string, example: Custodian 1 }
+                custodian_id: { type: string, format: uuid, description: From GET /api/custodians }
+                custodian: { type: string, example: Stanbic Bank Kenya, description: Alternative to custodian_id; must be a registered name }
                 aum: { type: number, format: double }
                 cash_balance: { type: number, format: double }
                 manager_id: { type: integer, format: int64 }
@@ -611,17 +618,100 @@ paths:
                 items: { $ref: "#/components/schemas/IPSMandate" }
         "403": { $ref: "#/components/responses/Forbidden" }
 
+  /api/custodians:
+    get:
+      tags: [Portfolios]
+      summary: The custodian register
+      description: |
+        Requires `portfolios:read`. Active custodians first, each with the
+        number of portfolios that name it.
+      responses:
+        "200":
+          description: Custodians
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/CustodianSummary" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [Portfolios]
+      summary: Add a custodian
+      description: |
+        Requires `portfolios:write`. Names are unique, compared without regard
+        to case, because reconciliation matches on them.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CustodianInput" }
+      responses:
+        "201":
+          description: Custodian added
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Custodian" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409":
+          description: A custodian with that name already exists
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+
+  /api/custodians/{custodianID}:
+    parameters:
+      - { name: custodianID, in: path, required: true, schema: { type: string, format: uuid } }
+    patch:
+      tags: [Portfolios]
+      summary: Edit or deactivate a custodian
+      description: |
+        Requires `portfolios:write`. Send only the fields to change. Renaming
+        renames the custodian on every portfolio that carries it. Setting
+        `active` to false hides it from new portfolios; existing portfolios and
+        past reconciliations keep it — a custodian is never deleted.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - { $ref: "#/components/schemas/CustodianInput" }
+                - type: object
+                  properties:
+                    active: { type: boolean }
+      responses:
+        "200":
+          description: Updated custodian
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Custodian" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: Another custodian already has that name
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+
   /api/orders:
     get:
       tags: [Orders]
       summary: Order blotter
-      description: "Requires `orders:read`."
+      description: |
+        Requires `orders:read`. Filter by `asset_class` to list one book — the
+        private financing screen passes `Private Financing`. Each row carries
+        the number of documents filed against it.
       parameters:
         - name: status
           in: query
           schema:
             type: string
             enum: [PENDING_APPROVAL, CHECKED, APPROVED, REJECTED]
+        - name: asset_class
+          in: query
+          schema: { type: string, example: Private Financing }
       responses:
         "200":
           description: Orders
@@ -727,6 +817,96 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Message" }
+
+  /api/orders/{orderID}/documents:
+    parameters:
+      - { name: orderID, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [Orders]
+      summary: Documents filed against an order
+      description: "Requires `orders:read`. Newest first."
+      responses:
+        "200":
+          description: Documents
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Document" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    post:
+      tags: [Orders]
+      summary: Upload a document
+      description: |
+        Requires `orders:create`. Multipart: a `file` part plus `category` and
+        an optional `description`. PDF, Word, Excel, PNG and JPEG up to 20 MB.
+        The bytes go to the document store and the response is the index row;
+        the store and the index are kept consistent — a failed write leaves
+        neither behind. Recorded in the audit trail.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file, category]
+              properties:
+                file: { type: string, format: binary }
+                category: { type: string, example: Facility agreement }
+                description: { type: string }
+      responses:
+        "201":
+          description: Document filed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Document" }
+        "400":
+          description: Missing part, disallowed type, empty file, or contents that do not match the type
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "413":
+          description: Larger than 20 MB
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+
+  /api/orders/{orderID}/documents/{documentID}:
+    parameters:
+      - { name: orderID, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: documentID, in: path, required: true, schema: { type: string, format: uuid } }
+    delete:
+      tags: [Orders]
+      summary: Remove a document
+      description: "Requires `orders:create`. Removes the index row, then the bytes. Recorded in the audit trail."
+      responses:
+        "204": { description: Removed }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/orders/{orderID}/documents/{documentID}/download:
+    parameters:
+      - { name: orderID, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: documentID, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [Orders]
+      summary: Download a document
+      description: |
+        Requires `orders:read`. Served as an attachment with the stored content
+        type and original file name, never inline, with sniffing disabled.
+      responses:
+        "200":
+          description: The file
+          headers:
+            Content-Disposition: { schema: { type: string, example: 'attachment; filename="facility.pdf"' } }
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
 
   /api/approvals:
     get:
@@ -1772,6 +1952,54 @@ components:
         property_max_pct: { type: number, format: double }
         review_date: { type: string, format: date-time }
 
+    CustodianInput:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, example: Stanbic Bank Kenya }
+        contact_name: { type: string }
+        contact_email: { type: string, format: email }
+        contact_phone: { type: string }
+        notes: { type: string }
+
+    Custodian:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        contact_name: { type: string }
+        contact_email: { type: string }
+        contact_phone: { type: string }
+        notes: { type: string }
+        active: { type: boolean }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    CustodianSummary:
+      allOf:
+        - { $ref: "#/components/schemas/Custodian" }
+        - type: object
+          properties:
+            portfolios:
+              type: integer
+              description: Portfolios that name this custodian.
+
+    Document:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        owner_type: { type: string, enum: [ORDER] }
+        owner_id: { type: string, format: uuid }
+        category: { type: string, example: Facility agreement }
+        description: { type: string }
+        file_name: { type: string }
+        content_type: { type: string }
+        size_bytes: { type: integer, format: int64 }
+        sha256: { type: string, description: Of the stored bytes. }
+        uploaded_by_id: { type: integer, format: int64 }
+        uploaded_by_name: { type: string }
+        created_at: { type: string, format: date-time }
+
     Portfolio:
       type: object
       properties:
@@ -1780,7 +2008,8 @@ components:
         manager_id: { type: integer, format: int64 }
         name: { type: string }
         mandate_type: { type: string }
-        custodian: { type: string }
+        custodian_id: { type: string, format: uuid, nullable: true }
+        custodian: { type: string, description: The custodian's name, kept alongside the id for reports. }
         aum: { type: number, format: double }
         cash_balance: { type: number, format: double }
         created_at: { type: string, format: date-time }
