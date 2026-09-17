@@ -1,10 +1,48 @@
 package services
 
-import "fundmanagementbackend/internal/models"
+import (
+	"time"
 
+	"fundmanagementbackend/internal/models"
+)
+
+// AllocationSlice is the value approved orders have placed in one asset class.
+// Percent is the slice's share of total AUM, not of the invested amount, so
+// the reader can see at once how much of the book each class carries and how
+// much sits in cash.
 type AllocationSlice struct {
 	AssetClass string  `gorm:"column:asset_class" json:"asset_class"`
 	Amount     float64 `gorm:"column:amount" json:"amount"`
+	Percent    float64 `gorm:"-" json:"percent"`
+}
+
+// CustodianAUM is the ledger AUM of every portfolio a custodian holds.
+// CustodianID is blank for portfolios that name no custodian at all; they are
+// gathered under "Unassigned" so the card still accounts for the whole book.
+type CustodianAUM struct {
+	CustodianID string  `gorm:"column:custodian_id" json:"custodian_id"`
+	Custodian   string  `gorm:"column:custodian" json:"custodian"`
+	Portfolios  int64   `gorm:"column:portfolios" json:"portfolios"`
+	AUM         float64 `gorm:"column:aum" json:"aum"`
+	Percent     float64 `gorm:"-" json:"percent"`
+}
+
+// ProfitPoint is one calendar month of profit earned on client assets.
+type ProfitPoint struct {
+	Period string  `json:"period"` // YYYY-MM
+	Amount float64 `json:"amount"`
+}
+
+// ProfitTrend is the last twelve months of profit, one point per month with
+// empty months filled in at zero so a chart draws a continuous axis.
+type ProfitTrend struct {
+	// What the series is made of, stated on the payload so the card can
+	// say so rather than leave the reader to guess.
+	Basis  string        `json:"basis"`
+	From   string        `json:"from"` // first month, YYYY-MM
+	To     string        `json:"to"`   // last (current) month, YYYY-MM
+	Total  float64       `json:"total"`
+	Points []ProfitPoint `json:"points"`
 }
 
 type DashboardSummary struct {
@@ -18,12 +56,27 @@ type DashboardSummary struct {
 	OpenOrders       int64             `json:"open_orders"`
 	PendingApprovals int64             `json:"pending_approvals"`
 	Allocation       []AllocationSlice `json:"allocation"`
+	// Active entries in the custodian register. A deactivated custodian is
+	// not counted even though portfolios may still name it; those still show
+	// under AUMByCustodian, since the assets are held there regardless.
+	CustodianCount int64          `json:"custodian_count"`
+	AUMByCustodian []CustodianAUM `json:"aum_by_custodian"`
+	ProfitTrend    ProfitTrend    `json:"profit_trend"`
 }
+
+// profitTrendMonths is the window the dashboard chart covers, current month
+// included.
+const profitTrendMonths = 12
+
+const profitTrendBasis = "Profit earned on client assets: posted PROFIT transactions, reversals excluded, in the base currency"
 
 // BuildDashboardSummary aggregates the figures behind the executive dashboard
 // from live portfolio, client and order data.
 func BuildDashboardSummary() (*DashboardSummary, error) {
-	summary := &DashboardSummary{Allocation: []AllocationSlice{}}
+	summary := &DashboardSummary{
+		Allocation:     []AllocationSlice{},
+		AUMByCustodian: []CustodianAUM{},
+	}
 
 	var totals struct {
 		AUM  float64 `gorm:"column:aum"`
@@ -71,6 +124,111 @@ func BuildDashboardSummary() (*DashboardSummary, error) {
 		Scan(&summary.Allocation).Error; err != nil {
 		return nil, err
 	}
+	for i := range summary.Allocation {
+		summary.Allocation[i].Percent = shareOf(summary.Allocation[i].Amount, summary.TotalAUM)
+	}
+
+	if err := DB.Model(&models.Custodian{}).Where("active = ?", true).
+		Count(&summary.CustodianCount).Error; err != nil {
+		return nil, err
+	}
+
+	// Grouped on the id and the name together: a portfolio created before the
+	// register existed carries a name but no id, and still deserves its own
+	// line rather than being lumped in with the unassigned.
+	if err := DB.Model(&models.Portfolio{}).
+		Select("COALESCE(custodian_id, '') AS custodian_id, " +
+			"COALESCE(NULLIF(custodian, ''), 'Unassigned') AS custodian, " +
+			"COUNT(*) AS portfolios, COALESCE(SUM(aum), 0) AS aum").
+		Group("COALESCE(custodian_id, ''), COALESCE(NULLIF(custodian, ''), 'Unassigned')").
+		Order("aum DESC, custodian").
+		Scan(&summary.AUMByCustodian).Error; err != nil {
+		return nil, err
+	}
+	for i := range summary.AUMByCustodian {
+		summary.AUMByCustodian[i].Percent = shareOf(summary.AUMByCustodian[i].AUM, summary.TotalAUM)
+	}
+
+	trend, err := buildProfitTrend(time.Now())
+	if err != nil {
+		return nil, err
+	}
+	summary.ProfitTrend = *trend
 
 	return summary, nil
+}
+
+// profitRow is one posted profit movement: the date it fell on and its value
+// in the base currency.
+type profitRow struct {
+	TxnDate    string  `gorm:"column:txn_date"`
+	BaseAmount float64 `gorm:"column:base_amount"`
+}
+
+// profitTrendStart is the first day of the trailing window that ends at the
+// month `now` falls in.
+func profitTrendStart(now time.Time) time.Time {
+	firstOfMonth := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+	return firstOfMonth.AddDate(0, -(profitTrendMonths - 1), 0)
+}
+
+// buildProfitTrend sums posted PROFIT transactions by calendar month over the
+// trailing window that ends at the month `now` falls in.
+//
+// A reversal is itself a POSTED transaction of the same type — the original is
+// what gets marked REVERSED — so counting every posted row would add the
+// reversal on top rather than cancel the original. Reversal rows are left out
+// and the REVERSED original is excluded by status, which nets the pair to nil.
+func buildProfitTrend(now time.Time) (*ProfitTrend, error) {
+	var rows []profitRow
+	if err := DB.Model(&models.Transaction{}).
+		Select("txn_date, base_amount").
+		Where("txn_type = ? AND status = ? AND reversal_of_id IS NULL AND txn_date >= ?",
+			models.TxnTypeProfit, models.TxnPosted, profitTrendStart(now).Format(dateLayout)).
+		Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	return bucketProfitTrend(now, rows), nil
+}
+
+// bucketProfitTrend folds the rows into one point per month of the window,
+// oldest first, with months that saw no profit present at zero. A row dated
+// outside the window is ignored rather than trusted to the query that
+// fetched it.
+func bucketProfitTrend(now time.Time, rows []profitRow) *ProfitTrend {
+	start := profitTrendStart(now)
+	end := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+
+	byMonth := make(map[string]float64, profitTrendMonths)
+	for _, row := range rows {
+		date := normaliseDate(row.TxnDate)
+		if len(date) < 7 {
+			continue
+		}
+		byMonth[date[:7]] += row.BaseAmount
+	}
+
+	trend := &ProfitTrend{
+		Basis:  profitTrendBasis,
+		From:   start.Format("2006-01"),
+		To:     end.Format("2006-01"),
+		Points: make([]ProfitPoint, 0, profitTrendMonths),
+	}
+	for month := start; !month.After(end); month = month.AddDate(0, 1, 0) {
+		period := month.Format("2006-01")
+		amount := round2(byMonth[period])
+		trend.Points = append(trend.Points, ProfitPoint{Period: period, Amount: amount})
+		trend.Total += amount
+	}
+	trend.Total = round2(trend.Total)
+	return trend
+}
+
+// shareOf is part as a percentage of whole, to two places; nil when there is
+// no whole to be a share of.
+func shareOf(part, whole float64) float64 {
+	if whole <= 0 {
+		return 0
+	}
+	return round2(part / whole * 100)
 }

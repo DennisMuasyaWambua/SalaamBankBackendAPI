@@ -107,7 +107,7 @@ type ClientProfile struct {
 	ClientID         string    `gorm:"type:char(36);primaryKey" json:"client_id"`
 	UserID           *int64    `gorm:"unique" json:"user_id"` // Nullable: Links client to portal login user
 	PortalUser       *User     `gorm:"foreignKey:UserID" json:"portal_user,omitempty"`
-	ClientType       string    `gorm:"size:20;not null" json:"client_type"` // 'INDIVIDUAL' or 'CORPORATE'
+	ClientType       string    `gorm:"size:20;not null" json:"client_type"` // 'INDIVIDUAL', 'CORPORATE' or 'PENSION'
 	OnboardingStatus string    `gorm:"size:20;default:'PENDING'" json:"onboarding_status"`
 	RiskTolerance    string    `gorm:"size:50" json:"risk_tolerance"` // 'Conservative', 'Moderate', 'Aggressive'
 	AccountOfficerID int64     `json:"account_officer_id"`            // Internal staff managing the client
@@ -143,7 +143,9 @@ type ClientIndividualDetail struct {
 	EmployerName            string  `gorm:"size:150" json:"employer_name"`
 }
 
-// ClientCorporateDetail for corporate client disclosures
+// ClientCorporateDetail for corporate client disclosures. A PENSION client
+// keeps its disclosures here too: CompanyName is the scheme's registered name
+// and RegistrationNumber its RBA registration number.
 type ClientCorporateDetail struct {
 	CorporateID             string  `gorm:"type:char(36);primaryKey" json:"corporate_id"`
 	ClientID                string  `gorm:"type:char(36);unique;not null" json:"client_id"`

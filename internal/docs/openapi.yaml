@@ -324,7 +324,7 @@ paths:
       parameters:
         - name: type
           in: query
-          schema: { type: string, enum: [INDIVIDUAL, CORPORATE] }
+          schema: { type: string, enum: [INDIVIDUAL, CORPORATE, PENSION] }
         - name: status
           in: query
           schema: { type: string, enum: [PENDING, ACTIVE, SUSPENDED, REJECTED] }
@@ -1841,9 +1841,11 @@ components:
       required: [client_type]
       description: |
         `full_legal_name` is required for an individual; `company_name` for a
-        corporate.
+        corporate or a pension scheme. A pension scheme keeps its disclosures
+        on the corporate detail record: `company_name` is the scheme's
+        registered name and `registration_number` its RBA registration number.
       properties:
-        client_type: { type: string, enum: [INDIVIDUAL, CORPORATE] }
+        client_type: { type: string, enum: [INDIVIDUAL, CORPORATE, PENSION] }
         risk_tolerance:
           type: string
           enum: [Conservative, Moderate, Aggressive]
@@ -1856,8 +1858,13 @@ components:
         id_passport_number: { type: string }
         date_of_birth: { type: string, format: date }
         nationality: { type: string }
-        company_name: { type: string, example: ABC Pension Scheme }
-        registration_number: { type: string }
+        company_name:
+          type: string
+          example: Salaam Staff Pension Scheme
+          description: Registered name of the company or pension scheme.
+        registration_number:
+          type: string
+          description: Company registration number, or the RBA registration number of a pension scheme.
         date_of_incorporation: { type: string, format: date }
         kra_pin: { type: string, example: A012345678Z }
         objectives:
@@ -1869,7 +1876,7 @@ components:
       properties:
         client_id: { type: string, format: uuid }
         user_id: { type: integer, format: int64, nullable: true }
-        client_type: { type: string, enum: [INDIVIDUAL, CORPORATE] }
+        client_type: { type: string, enum: [INDIVIDUAL, CORPORATE, PENSION] }
         onboarding_status: { type: string }
         risk_tolerance: { type: string }
         account_officer_id: { type: integer, format: int64 }
@@ -2142,11 +2149,53 @@ components:
         pending_approvals: { type: integer, format: int64 }
         allocation:
           type: array
+          description: Value placed in each asset class by approved orders.
           items:
             type: object
             properties:
               asset_class: { type: string }
               amount: { type: number, format: double }
+              percent:
+                type: number
+                format: double
+                description: Share of `total_aum`, to two places — not of the invested amount.
+        custodian_count:
+          type: integer
+          format: int64
+          description: Active entries in the custodian register.
+        aum_by_custodian:
+          type: array
+          description: |
+            Ledger AUM of every portfolio each custodian holds, largest first.
+            Portfolios naming no custodian appear under "Unassigned" with a blank
+            `custodian_id`.
+          items:
+            type: object
+            properties:
+              custodian_id: { type: string, description: Blank for unassigned portfolios. }
+              custodian: { type: string }
+              portfolios: { type: integer, format: int64 }
+              aum: { type: number, format: double }
+              percent: { type: number, format: double, description: Share of `total_aum`, to two places. }
+        profit_trend:
+          type: object
+          description: |
+            Profit earned on client assets over the trailing twelve months,
+            current month included, from posted PROFIT transactions in the base
+            currency. Reversals are excluded so a reversed pair nets to nil.
+            Months with no profit are present at zero.
+          properties:
+            basis: { type: string, description: What the series is made of, in words. }
+            from: { type: string, example: "2025-10", description: First month, YYYY-MM. }
+            to: { type: string, example: "2026-09", description: Last (current) month, YYYY-MM. }
+            total: { type: number, format: double }
+            points:
+              type: array
+              items:
+                type: object
+                properties:
+                  period: { type: string, example: "2026-09" }
+                  amount: { type: number, format: double }
 
     ReconciliationResult:
       type: object

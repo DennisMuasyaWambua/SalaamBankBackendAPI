@@ -11,10 +11,24 @@ import (
 	"gorm.io/gorm"
 )
 
+// Client types the register accepts. A pension scheme is an institution like
+// a company — it has a registered name, a registration number and a PIN — so
+// it keeps its disclosures on the corporate detail row rather than a third
+// table that would repeat the same columns.
+const (
+	ClientTypeIndividual = "INDIVIDUAL"
+	ClientTypeCorporate  = "CORPORATE"
+	ClientTypePension    = "PENSION"
+)
+
 var (
-	validClientTypes = map[string]bool{"INDIVIDUAL": true, "CORPORATE": true}
-	validRiskLevels  = map[string]bool{"Conservative": true, "Moderate": true, "Aggressive": true}
-	validStatuses    = map[string]bool{"PENDING": true, "ACTIVE": true, "SUSPENDED": true, "REJECTED": true}
+	validClientTypes = map[string]bool{
+		ClientTypeIndividual: true,
+		ClientTypeCorporate:  true,
+		ClientTypePension:    true,
+	}
+	validRiskLevels = map[string]bool{"Conservative": true, "Moderate": true, "Aggressive": true}
+	validStatuses   = map[string]bool{"PENDING": true, "ACTIVE": true, "SUSPENDED": true, "REJECTED": true}
 )
 
 // ClientSummary is a client profile plus the figures the clients register shows
@@ -140,7 +154,9 @@ type CreateClientInput struct {
 	DateOfBirth      string `json:"date_of_birth"`
 	Nationality      string `json:"nationality"`
 
-	// Corporate disclosures
+	// Corporate and pension disclosures. For a pension scheme CompanyName is
+	// the scheme's registered name and RegistrationNumber its RBA
+	// registration number.
 	CompanyName         string `json:"company_name"`
 	RegistrationNumber  string `json:"registration_number"`
 	DateOfIncorporation string `json:"date_of_incorporation"`
@@ -167,7 +183,7 @@ func optionalDate(value string) (*string, error) {
 func CreateClient(actor *models.User, input CreateClientInput) (*models.ClientProfile, error) {
 	clientType := strings.ToUpper(strings.TrimSpace(input.ClientType))
 	if !validClientTypes[clientType] {
-		return nil, BadRequest("Client type must be INDIVIDUAL or CORPORATE")
+		return nil, BadRequest("Client type must be INDIVIDUAL, CORPORATE or PENSION")
 	}
 
 	risk := strings.TrimSpace(input.RiskTolerance)
@@ -186,11 +202,19 @@ func CreateClient(actor *models.User, input CreateClientInput) (*models.ClientPr
 		return nil, BadRequest("Onboarding status is not recognised")
 	}
 
-	if clientType == "INDIVIDUAL" && strings.TrimSpace(input.FullLegalName) == "" {
-		return nil, BadRequest("Full legal name is required for an individual client")
-	}
-	if clientType == "CORPORATE" && strings.TrimSpace(input.CompanyName) == "" {
-		return nil, BadRequest("Company name is required for a corporate client")
+	switch clientType {
+	case ClientTypeIndividual:
+		if strings.TrimSpace(input.FullLegalName) == "" {
+			return nil, BadRequest("Full legal name is required for an individual client")
+		}
+	case ClientTypeCorporate:
+		if strings.TrimSpace(input.CompanyName) == "" {
+			return nil, BadRequest("Company name is required for a corporate client")
+		}
+	case ClientTypePension:
+		if strings.TrimSpace(input.CompanyName) == "" {
+			return nil, BadRequest("Scheme name is required for a pension client")
+		}
 	}
 
 	dateOfBirth, err := optionalDate(input.DateOfBirth)
@@ -215,7 +239,7 @@ func CreateClient(actor *models.User, input CreateClientInput) (*models.ClientPr
 			return err
 		}
 
-		if clientType == "INDIVIDUAL" {
+		if clientType == ClientTypeIndividual {
 			detail := models.ClientIndividualDetail{
 				DetailID:         uuid.NewString(),
 				ClientID:         profile.ClientID,

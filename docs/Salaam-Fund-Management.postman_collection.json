@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "Salaam Fund Management API",
-    "description": "Fund management service for Salaam Investment Bank.\n\n## Getting started\n\n1. Set the `staffEmail` and `password` collection variables.\n2. Run **Authentication > Login**. Its test script stores the bearer token in the `token` variable, and every other request inherits it.\n3. Run **Clients > Create client**, then **Portfolios > Create portfolio**, then **Orders > Create order** \u2014 each stores the id it creates, so follow-up requests work without editing anything.\n\n## Authorisation\n\nEvery request notes the permission its caller's role must grant. A valid token with the wrong role returns 403, not 401. Permissions are re-read on every request, so a role change takes effect without signing in again.\n\n## Segregation of duties\n\nCheck and Approve will refuse if the same account raised the order. That is deliberate, not a bug \u2014 sign in as a second user to walk an order through the chain.",
+    "description": "Fund management service for Salaam Investment Bank.\n\n## Getting started\n\n1. Set the `staffEmail` and `password` collection variables.\n2. Run **Authentication > Login**. Its test script stores the bearer token in the `token` variable, and every other request inherits it.\n3. Run **Clients > Create client**, then **Portfolios > Create portfolio**, then **Orders > Create order** — each stores the id it creates, so follow-up requests work without editing anything.\n\n## Authorisation\n\nEvery request notes the permission its caller's role must grant. A valid token with the wrong role returns 403, not 401. Permissions are re-read on every request, so a role change takes effect without signing in again.\n\n## Segregation of duties\n\nCheck and Approve will refuse if the same account raised the order. That is deliberate, not a bug — sign in as a second user to walk an order through the chain.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -232,7 +232,7 @@
                 "microsoft"
               ]
             },
-            "description": "Browser navigation, not an API call \u2014 open this URL in a browser. Sets a CSRF state cookie and redirects to Entra ID with a domain hint for the staff domain."
+            "description": "Browser navigation, not an API call — open this URL in a browser. Sets a CSRF state cookie and redirects to Entra ID with a domain hint for the staff domain."
           },
           "response": []
         },
@@ -283,7 +283,7 @@
                 "exchange"
               ]
             },
-            "description": "Single-use code, valid two minutes, issued by the OAuth callback. Normally redeemed by the frontend server over a back channel rather than by hand \u2014 it exists so the bearer token never travels in a URL."
+            "description": "Single-use code, valid two minutes, issued by the OAuth callback. Normally redeemed by the frontend server over a back channel rather than by hand — it exists so the bearer token never travels in a URL."
           },
           "response": []
         }
@@ -447,7 +447,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"client_type\": \"CORPORATE\",\n  \"risk_tolerance\": \"Conservative\",\n  \"onboarding_status\": \"PENDING\",\n  \"company_name\": \"ABC Pension Scheme\",\n  \"registration_number\": \"CPR-2019-0041\",\n  \"kra_pin\": \"P051234567X\"\n}",
+              "raw": "{\n  \"client_type\": \"CORPORATE\",\n  \"risk_tolerance\": \"Conservative\",\n  \"onboarding_status\": \"PENDING\",\n  \"company_name\": \"ABC Holdings Ltd\",\n  \"registration_number\": \"CPR-2019-0041\",\n  \"kra_pin\": \"P051234567X\"\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -465,6 +465,52 @@
               ]
             },
             "description": "Requires `clients:write`."
+          },
+          "response": []
+        },
+        {
+          "name": "Create client (pension)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const ok = pm.response.code >= 200 && pm.response.code < 300;",
+                  "pm.test('request succeeded', () => pm.expect(ok).to.be.true);",
+                  "if (ok) { pm.collectionVariables.set('clientId', pm.response.json().client_id); }"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"client_type\": \"PENSION\",\n  \"risk_tolerance\": \"Conservative\",\n  \"onboarding_status\": \"PENDING\",\n  \"company_name\": \"Salaam Staff Pension Scheme\",\n  \"registration_number\": \"RBA/SCH/01234\",\n  \"kra_pin\": \"P051234568Y\",\n  \"objectives\": [\n    \"Capital Preservation\",\n    \"Income\"\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/clients",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "clients"
+              ]
+            },
+            "description": "A pension scheme keeps its disclosures on the corporate detail record: `company_name` is the scheme's registered name and `registration_number` its RBA registration number. Requires `clients:write`."
           },
           "response": []
         },
@@ -953,7 +999,7 @@
           "response": []
         },
         {
-          "name": "Create order \u2014 Sukuk",
+          "name": "Create order — Sukuk",
           "event": [
             {
               "listen": "test",
@@ -964,7 +1010,7 @@
                   "pm.test('request succeeded', () => pm.expect(ok).to.be.true);",
                   "if (ok) {",
                   "  pm.collectionVariables.set('orderId', pm.response.json().id);",
-                  "  console.log('saved orderId \u2014 now awaiting a checker');",
+                  "  console.log('saved orderId — now awaiting a checker');",
                   "}"
                 ]
               }
@@ -1002,7 +1048,7 @@
           "response": []
         },
         {
-          "name": "Create order \u2014 Fixed Deposit placement",
+          "name": "Create order — Fixed Deposit placement",
           "event": [
             {
               "listen": "test",
@@ -1043,7 +1089,7 @@
                 "orders"
               ]
             },
-            "description": "Same endpoint as any other investment \u2014 sukuk trades, placements, property acquisitions, special fund subscriptions and private financing differ only by `asset_class` and `side`. Requires `orders:create`."
+            "description": "Same endpoint as any other investment — sukuk trades, placements, property acquisitions, special fund subscriptions and private financing differ only by `asset_class` and `side`. Requires `orders:create`."
           },
           "response": []
         },
@@ -1064,7 +1110,7 @@
                 "check"
               ]
             },
-            "description": "Second pair of eyes; moves the approval to the approver stage. Requires `orders:check`, and returns 403 if you raised the order \u2014 sign in as another user first."
+            "description": "Second pair of eyes; moves the approval to the approver stage. Requires `orders:check`, and returns 403 if you raised the order — sign in as another user first."
           },
           "response": []
         },
@@ -1085,7 +1131,7 @@
                 "approve"
               ]
             },
-            "description": "Requires `orders:approve`, and returns 403 if you raised or checked the order \u2014 so three distinct people touch every approved transaction."
+            "description": "Requires `orders:approve`, and returns 403 if you raised or checked the order — so three distinct people touch every approved transaction."
           },
           "response": []
         },
@@ -2096,7 +2142,7 @@
                 "role"
               ]
             },
-            "description": "One of ADMIN, CEO, DIRECTOR, FINANCE MANAGER, RISK, LEGAL, ACCOUNT, DEFAULT USER. Requires `admin:users`. You cannot change your own role \u2014 that stops the last administrator locking everyone out."
+            "description": "One of ADMIN, CEO, DIRECTOR, FINANCE MANAGER, RISK, LEGAL, ACCOUNT, DEFAULT USER. Requires `admin:users`. You cannot change your own role — that stops the last administrator locking everyone out."
           },
           "response": []
         },
@@ -2161,7 +2207,7 @@
                 "{{userId}}"
               ]
             },
-            "description": "Returns 204. Refused with 409 while the user is on record as a client's account officer or portal login, or as the maker or checker of an order or accounting transaction \u2014 suspend such an account instead. Requires `admin:users`. You cannot delete your own account."
+            "description": "Returns 204. Refused with 409 while the user is on record as a client's account officer or portal login, or as the maker or checker of an order or accounting transaction — suspend such an account instead. Requires `admin:users`. You cannot delete your own account."
           },
           "response": []
         },
