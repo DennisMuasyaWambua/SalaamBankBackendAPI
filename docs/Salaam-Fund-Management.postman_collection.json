@@ -311,6 +311,31 @@
             "description": "Executive figures aggregated from live portfolio, client and order data. Requires `dashboard:read`."
           },
           "response": []
+        },
+        {
+          "name": "Global search",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/search?q=acme",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "search"
+              ],
+              "query": [
+                {
+                  "key": "q",
+                  "value": "acme"
+                }
+              ]
+            },
+            "description": "Returns only the groups the caller's role may read: clients, portfolios, custodians, orders, transactions, users. Five hits per group, two-character minimum."
+          },
+          "response": []
         }
       ]
     },

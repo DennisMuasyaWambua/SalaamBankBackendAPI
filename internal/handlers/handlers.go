@@ -56,3 +56,18 @@ func currentUser(r *http.Request) (*models.User, error) {
 	}
 	return user, nil
 }
+
+// SearchHandler GET /api/search?q=
+func SearchHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	response, err := services.Search(actor, r.URL.Query().Get("q"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, response)
+}

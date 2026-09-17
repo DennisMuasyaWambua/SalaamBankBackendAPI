@@ -29,6 +29,7 @@ func RegisterRoutes(r *chi.Mux) {
 		registerOperationsRoutes(r)
 		registerAccountingRoutes(r)
 		registerFXRoutes(r)
+		registerSearchRoutes(r)
 		registerAuditRoutes(r)
 		registerAdminRoutes(r)
 	})
@@ -111,6 +112,17 @@ func registerFXRoutes(r chi.Router) {
 	r.Route("/fx", func(r chi.Router) {
 		r.Use(auth.Authenticate)
 		r.Get("/rates", handlers.ExchangeRatesHandler)
+	})
+}
+
+// registerSearchRoutes mounts the global search box's endpoint. Like the FX
+// rates it names no permission at the route: the service checks the caller's
+// grants per register and returns only the groups they may read, so the box
+// works for every role without ever showing a role a record it cannot open.
+func registerSearchRoutes(r chi.Router) {
+	r.Route("/search", func(r chi.Router) {
+		r.Use(auth.Authenticate)
+		r.Get("/", handlers.SearchHandler)
 	})
 }
 

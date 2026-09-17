@@ -61,6 +61,8 @@ tags:
       double-entry pair that reaches the ledger.
   - name: Audit
     description: The append-only record of actions taken.
+  - name: Search
+    description: The global search box.
   - name: Administration
     description: |
       Users, roles and permissions, and account control — suspending,
@@ -1499,6 +1501,43 @@ paths:
                 type: array
                 items: { $ref: "#/components/schemas/AuditLogEntry" }
         "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/search:
+    get:
+      tags: [Search]
+      summary: Search every register the caller may read
+      description: |
+        Authenticated, no single permission: the service checks the caller's
+        grants per register and returns only the groups they may open —
+        clients (`clients:read`), portfolios and custodians
+        (`portfolios:read`), orders (`orders:read`), accounting transactions
+        (`accounting:read`) and users (`admin:users`). Case-insensitive
+        contains-match on names, references, ISINs and emails; at most five
+        hits per group; fewer than two characters returns nothing.
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema: { type: string, example: acme }
+      responses:
+        "200":
+          description: Matches, grouped by the frontend on `type`
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  query: { type: string }
+                  results:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        type: { type: string, enum: [client, portfolio, custodian, order, transaction, user] }
+                        id: { type: string }
+                        title: { type: string }
+                        subtitle: { type: string }
+                        asset_class: { type: string, description: Orders only; lets a financing facility open on its own screen. }
 
   /api/admin/users:
     get:
