@@ -46,17 +46,103 @@ type DocumentUpload struct {
 	FileName    string
 	Category    string
 	Description string
-	Size        int64
-	Content     io.Reader
+	// Optional: a re-issue label ("v2") and the date the paper stops being
+	// current. Property paperwork carries these; an order's rarely does.
+	Version   string
+	ExpiresAt string
+	Size      int64
+	Content   io.Reader
 }
+
+// documentOwner is one kind of record files can be attached to: how to
+// check the record exists, where its bytes are kept and which audit module
+// records the filing. The order and property modules each define one and
+// share everything else.
+type documentOwner struct {
+	Type        string
+	StoragePath string
+	AuditModule string
+	NotFound    string
+	Exists      func(ownerID string) error
+}
+
+var orderDocuments = documentOwner{
+	Type:        models.DocumentOwnerOrder,
+	StoragePath: "orders",
+	AuditModule: AuditModuleOrders,
+	NotFound:    "Document not found on this order",
+	Exists: func(orderID string) error {
+		_, err := getOrder(orderID)
+		return err
+	},
+}
+
+var propertyDocuments = documentOwner{
+	Type:        models.DocumentOwnerProperty,
+	StoragePath: "properties",
+	AuditModule: AuditModuleProperty,
+	NotFound:    "Document not found on this property",
+	Exists: func(propertyID string) error {
+		_, err := getProperty(propertyID)
+		return err
+	},
+}
+
+/* ---- Orders ---- */
 
 // ListOrderDocuments returns an order's files, newest first.
 func ListOrderDocuments(orderID string) ([]models.Document, error) {
-	if _, err := getOrder(orderID); err != nil {
+	return listDocuments(orderDocuments, orderID)
+}
+
+// AttachOrderDocument files an upload against an order.
+func AttachOrderDocument(ctx context.Context, actor *models.User, orderID string, upload DocumentUpload) (*models.Document, error) {
+	return attachDocument(ctx, actor, orderDocuments, orderID, upload)
+}
+
+// OpenOrderDocument returns a document's index row and a reader over its
+// bytes. The caller closes the reader.
+func OpenOrderDocument(ctx context.Context, orderID, documentID string) (*models.Document, io.ReadCloser, error) {
+	return openDocument(ctx, orderDocuments, orderID, documentID)
+}
+
+// DeleteOrderDocument removes an order's document.
+func DeleteOrderDocument(ctx context.Context, actor *models.User, orderID, documentID string) error {
+	return deleteDocument(ctx, actor, orderDocuments, orderID, documentID)
+}
+
+/* ---- Properties ---- */
+
+// ListPropertyDocuments returns a property's files, newest first.
+func ListPropertyDocuments(propertyID string) ([]models.Document, error) {
+	return listDocuments(propertyDocuments, propertyID)
+}
+
+// AttachPropertyDocument files an upload — a title deed, a lease, a valuation
+// report — against a property.
+func AttachPropertyDocument(ctx context.Context, actor *models.User, propertyID string, upload DocumentUpload) (*models.Document, error) {
+	return attachDocument(ctx, actor, propertyDocuments, propertyID, upload)
+}
+
+// OpenPropertyDocument returns a property document and a reader over its
+// bytes. The caller closes the reader.
+func OpenPropertyDocument(ctx context.Context, propertyID, documentID string) (*models.Document, io.ReadCloser, error) {
+	return openDocument(ctx, propertyDocuments, propertyID, documentID)
+}
+
+// DeletePropertyDocument removes a property's document.
+func DeletePropertyDocument(ctx context.Context, actor *models.User, propertyID, documentID string) error {
+	return deleteDocument(ctx, actor, propertyDocuments, propertyID, documentID)
+}
+
+/* ---- Shared implementation ---- */
+
+func listDocuments(owner documentOwner, ownerID string) ([]models.Document, error) {
+	if err := owner.Exists(ownerID); err != nil {
 		return nil, err
 	}
 	var documents []models.Document
-	err := DB.Where("owner_type = ? AND owner_id = ?", models.DocumentOwnerOrder, orderID).
+	err := DB.Where("owner_type = ? AND owner_id = ?", owner.Type, ownerID).
 		Order("created_at DESC").Find(&documents).Error
 	if err != nil {
 		return nil, err
@@ -64,18 +150,21 @@ func ListOrderDocuments(orderID string) ([]models.Document, error) {
 	if documents == nil {
 		documents = []models.Document{}
 	}
+	for i := range documents {
+		normaliseDocumentDates(&documents[i])
+	}
 	return documents, nil
 }
 
-// AttachOrderDocument files an upload against an order. The bytes go to the
+// attachDocument files an upload against a record. The bytes go to the
 // store first and the index row is written only once they are safely there;
 // if the row cannot be written the bytes are removed again, so the store and
 // the table never disagree about what exists.
-func AttachOrderDocument(ctx context.Context, actor *models.User, orderID string, upload DocumentUpload) (*models.Document, error) {
+func attachDocument(ctx context.Context, actor *models.User, owner documentOwner, ownerID string, upload DocumentUpload) (*models.Document, error) {
 	if Documents == nil {
 		return nil, NewError(http.StatusServiceUnavailable, "The document store is not configured")
 	}
-	if _, err := getOrder(orderID); err != nil {
+	if err := owner.Exists(ownerID); err != nil {
 		return nil, err
 	}
 
@@ -85,6 +174,14 @@ func AttachOrderDocument(ctx context.Context, actor *models.User, orderID string
 	}
 	if len(category) > 100 {
 		return nil, BadRequest("Document category must be 100 characters or fewer")
+	}
+	version := strings.TrimSpace(upload.Version)
+	if len(version) > 30 {
+		return nil, BadRequest("Version must be 30 characters or fewer")
+	}
+	expiresAt, err := optionalDate(upload.ExpiresAt)
+	if err != nil {
+		return nil, err
 	}
 
 	fileName := path.Base(strings.ReplaceAll(strings.TrimSpace(upload.FileName), "\\", "/"))
@@ -119,17 +216,19 @@ func AttachOrderDocument(ctx context.Context, actor *models.User, orderID string
 
 	document := models.Document{
 		ID:             uuid.NewString(),
-		OwnerType:      models.DocumentOwnerOrder,
-		OwnerID:        orderID,
+		OwnerType:      owner.Type,
+		OwnerID:        ownerID,
 		Category:       category,
 		Description:    strings.TrimSpace(upload.Description),
+		Version:        version,
+		ExpiresAt:      expiresAt,
 		FileName:       fileName,
 		ContentType:    contentType,
 		UploadedByID:   actor.ID,
 		UploadedByName: actor.Name,
 		CreatedAt:      time.Now(),
 	}
-	document.StorageKey = path.Join("orders", orderID, document.ID)
+	document.StorageKey = path.Join(owner.StoragePath, ownerID, document.ID)
 
 	size, sum, err := Documents.Put(ctx, document.StorageKey, io.LimitReader(content, MaxDocumentBytes+1))
 	if err != nil {
@@ -150,17 +249,15 @@ func AttachOrderDocument(ctx context.Context, actor *models.User, orderID string
 		return nil, err
 	}
 
-	RecordAudit(actor, AuditModuleOrders, "Uploaded document", orderID, category+": "+fileName)
+	RecordAudit(actor, owner.AuditModule, "Uploaded document", ownerID, category+": "+fileName)
 	return &document, nil
 }
 
-// OpenOrderDocument returns a document's index row and a reader over its
-// bytes. The caller closes the reader.
-func OpenOrderDocument(ctx context.Context, orderID, documentID string) (*models.Document, io.ReadCloser, error) {
+func openDocument(ctx context.Context, owner documentOwner, ownerID, documentID string) (*models.Document, io.ReadCloser, error) {
 	if Documents == nil {
 		return nil, nil, NewError(http.StatusServiceUnavailable, "The document store is not configured")
 	}
-	document, err := getOrderDocument(orderID, documentID)
+	document, err := getDocument(owner, ownerID, documentID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -176,14 +273,14 @@ func OpenOrderDocument(ctx context.Context, orderID, documentID string) (*models
 	return document, reader, nil
 }
 
-// DeleteOrderDocument removes the index row, then the bytes. Done in that
-// order so a failure leaves at worst an orphaned file, never a row pointing
-// at nothing.
-func DeleteOrderDocument(ctx context.Context, actor *models.User, orderID, documentID string) error {
+// deleteDocument removes the index row, then the bytes. Done in that order
+// so a failure leaves at worst an orphaned file, never a row pointing at
+// nothing.
+func deleteDocument(ctx context.Context, actor *models.User, owner documentOwner, ownerID, documentID string) error {
 	if Documents == nil {
 		return NewError(http.StatusServiceUnavailable, "The document store is not configured")
 	}
-	document, err := getOrderDocument(orderID, documentID)
+	document, err := getDocument(owner, ownerID, documentID)
 	if err != nil {
 		return err
 	}
@@ -194,22 +291,32 @@ func DeleteOrderDocument(ctx context.Context, actor *models.User, orderID, docum
 		slog.Error("Document row deleted but bytes remain in store",
 			"document", document.ID, "key", document.StorageKey, "error", err)
 	}
-	RecordAudit(actor, AuditModuleOrders, "Deleted document", orderID,
+	RecordAudit(actor, owner.AuditModule, "Deleted document", ownerID,
 		document.Category+": "+document.FileName)
 	return nil
 }
 
-func getOrderDocument(orderID, documentID string) (*models.Document, error) {
+func getDocument(owner documentOwner, ownerID, documentID string) (*models.Document, error) {
 	var document models.Document
 	err := DB.Where("id = ? AND owner_type = ? AND owner_id = ?",
-		documentID, models.DocumentOwnerOrder, orderID).First(&document).Error
+		documentID, owner.Type, ownerID).First(&document).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, NotFound("Document not found on this order")
+			return nil, NotFound(owner.NotFound)
 		}
 		return nil, err
 	}
+	normaliseDocumentDates(&document)
 	return &document, nil
+}
+
+// normaliseDocumentDates trims the timestamp the driver hands back for a
+// date column to the plain date the API documents.
+func normaliseDocumentDates(document *models.Document) {
+	if document.ExpiresAt != nil {
+		trimmed := normaliseDate(*document.ExpiresAt)
+		document.ExpiresAt = &trimmed
+	}
 }
 
 func getOrder(orderID string) (*models.Order, error) {

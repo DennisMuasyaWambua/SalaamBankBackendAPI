@@ -26,6 +26,7 @@ func RegisterRoutes(r *chi.Mux) {
 		registerPortfolioRoutes(r)
 		registerCustodianRoutes(r)
 		registerOrderRoutes(r)
+		registerPropertyRoutes(r)
 		registerOperationsRoutes(r)
 		registerAccountingRoutes(r)
 		registerFXRoutes(r)
@@ -262,6 +263,45 @@ func registerOrderRoutes(r chi.Router) {
 		r.Use(auth.Authenticate)
 		r.With(auth.RequirePermission(services.PermApprovalsRead)).
 			Get("/", handlers.ListApprovalsHandler)
+	})
+}
+
+// registerPropertyRoutes wires the investment property module. The register —
+// properties, tenants, leases, valuations, paperwork — is portfolio data and
+// takes the portfolio permissions. Rent invoices, rent receipts and property
+// costs post to the ledger the moment they are entered, so they take the
+// accounting write permission the invoice and bill screens demand.
+func registerPropertyRoutes(r chi.Router) {
+	r.Route("/property", func(r chi.Router) {
+		r.Use(auth.Authenticate)
+		read := auth.RequirePermission(services.PermPortfoliosRead)
+		write := auth.RequirePermission(services.PermPortfoliosWrite)
+		post := auth.RequirePermission(services.PermAccountingWrite)
+
+		r.With(read).Get("/summary", handlers.PropertySummaryHandler)
+
+		r.With(read).Get("/properties", handlers.ListPropertiesHandler)
+		r.With(write).Post("/properties", handlers.CreatePropertyHandler)
+		r.With(read).Get("/properties/{propertyID}/documents", handlers.ListPropertyDocumentsHandler)
+		r.With(write).Post("/properties/{propertyID}/documents", handlers.UploadPropertyDocumentHandler)
+		r.With(read).Get("/properties/{propertyID}/documents/{documentID}/download", handlers.DownloadPropertyDocumentHandler)
+		r.With(write).Delete("/properties/{propertyID}/documents/{documentID}", handlers.DeletePropertyDocumentHandler)
+		r.With(read).Get("/documents", handlers.ListAllPropertyDocumentsHandler)
+
+		r.With(read).Get("/tenants", handlers.ListTenantsHandler)
+		r.With(write).Post("/tenants", handlers.CreateTenantHandler)
+		r.With(read).Get("/leases", handlers.ListLeasesHandler)
+		r.With(write).Post("/leases", handlers.CreateLeaseHandler)
+
+		r.With(read).Get("/rent-invoices", handlers.ListRentInvoicesHandler)
+		r.With(post).Post("/rent-invoices", handlers.CreateRentInvoiceHandler)
+		r.With(post).Post("/rent-invoices/{invoiceID}/payments", handlers.ReceiveRentPaymentHandler)
+
+		r.With(read).Get("/expenses", handlers.ListPropertyExpensesHandler)
+		r.With(post).Post("/expenses", handlers.CreatePropertyExpenseHandler)
+
+		r.With(read).Get("/valuations", handlers.ListValuationsHandler)
+		r.With(write).Post("/valuations", handlers.RecordValuationHandler)
 	})
 }
 

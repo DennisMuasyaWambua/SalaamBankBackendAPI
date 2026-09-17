@@ -52,6 +52,13 @@ tags:
       register a portfolio's custodian is chosen from.
   - name: Orders
     description: Investment capture and the approval chain.
+  - name: Property
+    description: |
+      Investment property: the asset register, tenants and leases, rent
+      collection, property costs, valuations and paperwork. Rent is billed
+      through the receivables ledger and costs through payables, so the
+      module links the invoices and bills accounting keeps rather than
+      holding balances of its own.
   - name: Operations
     description: Reporting, reconciliation and valuation.
   - name: Accounting
@@ -842,7 +849,8 @@ paths:
       summary: Upload a document
       description: |
         Requires `orders:create`. Multipart: a `file` part plus `category` and
-        an optional `description`. PDF, Word, Excel, PNG and JPEG up to 20 MB.
+        optional `description`, `version` and `expires_at` (YYYY-MM-DD). PDF,
+        Word, Excel, PNG and JPEG up to 20 MB.
         The bytes go to the document store and the response is the index row;
         the store and the index are kept consistent — a failed write leaves
         neither behind. Recorded in the audit trail.
@@ -1481,6 +1489,435 @@ paths:
               schema: { $ref: "#/components/schemas/AccountingReconciliation" }
         "403": { $ref: "#/components/responses/Forbidden" }
 
+  /api/property/summary:
+    get:
+      tags: [Property]
+      summary: Figures behind the property module's KPI cards
+      description: "Requires `portfolios:read`."
+      responses:
+        "200":
+          description: Summary
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PropertySummary" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/property/properties:
+    get:
+      tags: [Property]
+      summary: Property register
+      description: |
+        Every property with the tenants under an active lease and the rent
+        received against this year's invoices. Requires `portfolios:read`.
+      responses:
+        "200":
+          description: Properties
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/PropertyRow" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [Property]
+      summary: Add a property
+      description: |
+        Requires `portfolios:write`. Names are unique, compared without case.
+        `current_value` defaults to `acquisition_value`: a property is worth
+        what was paid for it until a valuation says otherwise. Recorded in
+        the audit trail.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, example: Salaam 45 Building }
+                location: { type: string, example: Nairobi }
+                acquisition_value: { type: number, format: double }
+                current_value: { type: number, format: double }
+                next_valuation: { type: string, format: date }
+      responses:
+        "201":
+          description: Property added
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Property" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409":
+          description: A property of that name exists
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+
+  /api/property/properties/{propertyID}/documents:
+    parameters:
+      - { name: propertyID, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [Property]
+      summary: Documents filed against a property
+      description: "Requires `portfolios:read`. Newest first."
+      responses:
+        "200":
+          description: Documents
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Document" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    post:
+      tags: [Property]
+      summary: Upload a property document
+      description: |
+        Requires `portfolios:write`. Multipart: a `file` part plus `category`
+        (the document type — title deed, lease agreement, valuation report…)
+        and optional `description`, `version` and `expires_at` (YYYY-MM-DD).
+        Same file rules as an order document: PDF, Word, Excel, PNG and JPEG
+        up to 20 MB.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file, category]
+              properties:
+                file: { type: string, format: binary }
+                category: { type: string, example: Title deed }
+                description: { type: string }
+                version: { type: string, example: v1 }
+                expires_at: { type: string, format: date }
+      responses:
+        "201":
+          description: Document filed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Document" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "413":
+          description: Larger than 20 MB
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+
+  /api/property/properties/{propertyID}/documents/{documentID}:
+    parameters:
+      - { name: propertyID, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: documentID, in: path, required: true, schema: { type: string, format: uuid } }
+    delete:
+      tags: [Property]
+      summary: Remove a property document
+      description: "Requires `portfolios:write`. Recorded in the audit trail."
+      responses:
+        "204": { description: Removed }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/property/properties/{propertyID}/documents/{documentID}/download:
+    parameters:
+      - { name: propertyID, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: documentID, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [Property]
+      summary: Download a property document
+      description: "Requires `portfolios:read`. Served as an attachment, never inline."
+      responses:
+        "200":
+          description: The file
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/property/documents:
+    get:
+      tags: [Property]
+      summary: Every property's documents
+      description: |
+        The paperwork register across the whole portfolio, newest first, each
+        row with its property's name and whether it is still current.
+        Requires `portfolios:read`.
+      responses:
+        "200":
+          description: Documents
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/PropertyDocumentRow" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/property/tenants:
+    get:
+      tags: [Property]
+      summary: Tenant register
+      description: "Requires `portfolios:read`. Each tenant with the leases it holds."
+      responses:
+        "200":
+          description: Tenants
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/TenantRow" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [Property]
+      summary: Add a tenant
+      description: "Requires `portfolios:write`. Names are unique, compared without case."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, example: Ulesson Education Limited }
+                contact_name: { type: string }
+                contact_email: { type: string, format: email }
+                contact_phone: { type: string }
+                notes: { type: string }
+      responses:
+        "201":
+          description: Tenant added
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Tenant" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409":
+          description: A tenant of that name exists
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+
+  /api/property/leases:
+    get:
+      tags: [Property]
+      summary: Leases
+      description: |
+        Every lease, newest start first, with the property and tenant it
+        names, the rent one bill carries and where it stands today.
+        Requires `portfolios:read`.
+      responses:
+        "200":
+          description: Leases
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/LeaseRow" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [Property]
+      summary: Add a lease
+      description: |
+        Requires `portfolios:write`. The property and tenant must already be
+        on their registers; the end date may not precede the start; annual
+        rent must be positive. `frequency` defaults to QUARTERLY.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [property_id, tenant_id, start_date, end_date, annual_rent]
+              properties:
+                property_id: { type: string, format: uuid }
+                tenant_id: { type: string, format: uuid }
+                start_date: { type: string, format: date }
+                end_date: { type: string, format: date }
+                annual_rent: { type: number, format: double, example: 52894.40 }
+                frequency: { type: string, enum: [MONTHLY, QUARTERLY, SEMI_ANNUAL, ANNUAL] }
+      responses:
+        "201":
+          description: Lease added
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LeaseRow" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/property/rent-invoices:
+    get:
+      tags: [Property]
+      summary: Rent invoices
+      description: |
+        Every invoice raised under a lease, newest first, with the balance
+        owing and whether it is past due. Requires `portfolios:read`.
+      responses:
+        "200":
+          description: Rent invoices
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/RentInvoiceRow" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [Property]
+      summary: Raise a rent invoice (Dr Receivables 1150, Cr Rental income 4000)
+      description: |
+        Requires `accounting:write` — this posts to the ledger the moment it
+        is raised, like any invoice. `amount` defaults to the lease's rent per
+        period; `issue_date` to today. Both ledger accounts must exist in the
+        chart of accounts.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [lease_id, period]
+              properties:
+                lease_id: { type: string, format: uuid }
+                period: { type: string, example: "2026-09", description: The period billed. }
+                amount: { type: number, format: double }
+                issue_date: { type: string, format: date }
+                due_date: { type: string, format: date }
+                description: { type: string }
+      responses:
+        "201":
+          description: Invoice raised
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RentInvoiceRow" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/property/rent-invoices/{invoiceID}/payments:
+    parameters:
+      - { name: invoiceID, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [Property]
+      summary: Record a rent receipt (Dr Cash, Cr Receivables)
+      description: |
+        Requires `accounting:write`. Applies money to a rent invoice; refused
+        on an invoice that is not rent, which is received under Accounting.
+        The amount may not exceed the balance owing.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [amount]
+              properties:
+                amount: { type: number, format: double }
+                payment_date: { type: string, format: date }
+                bank_account: { type: string, description: Cash account code; defaults to 1000. }
+                reference: { type: string }
+      responses:
+        "200":
+          description: Payment applied
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RentInvoiceRow" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/property/expenses:
+    get:
+      tags: [Property]
+      summary: Property costs
+      description: "Every bill entered against a property, newest first. Requires `portfolios:read`."
+      responses:
+        "200":
+          description: Expenses
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/PropertyExpenseRow" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [Property]
+      summary: Enter a property cost (Dr Property expenses 5100, Cr Payables 2200)
+      description: |
+        Requires `accounting:write`. Enters the cost as a bill against the
+        property; it is paid where every bill is paid, under Accounting.
+        `date` defaults to today.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [property_id, category, supplier, amount]
+              properties:
+                property_id: { type: string, format: uuid }
+                date: { type: string, format: date }
+                category: { type: string, example: Repairs }
+                supplier: { type: string }
+                description: { type: string }
+                amount: { type: number, format: double }
+                due_date: { type: string, format: date }
+      responses:
+        "201":
+          description: Cost entered
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PropertyExpenseRow" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/property/valuations:
+    get:
+      tags: [Property]
+      summary: Valuation history
+      description: "Newest first, each with the change it recorded. Requires `portfolios:read`."
+      responses:
+        "200":
+          description: Valuations
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/ValuationRow" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [Property]
+      summary: Record a valuation
+      description: |
+        Requires `portfolios:write`. Writes the valuation and moves the
+        property's current value and next valuation date in one transaction;
+        the previous value is kept on the row.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [property_id, current_value]
+              properties:
+                property_id: { type: string, format: uuid }
+                valuation_date: { type: string, format: date }
+                valuer: { type: string, example: Knight Frank }
+                current_value: { type: number, format: double }
+                next_valuation: { type: string, format: date }
+      responses:
+        "201":
+          description: Valuation recorded
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ValuationRow" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
   /api/audit:
     get:
       tags: [Audit]
@@ -2034,10 +2471,16 @@ components:
       type: object
       properties:
         id: { type: string, format: uuid }
-        owner_type: { type: string, enum: [ORDER] }
+        owner_type: { type: string, enum: [ORDER, PROPERTY] }
         owner_id: { type: string, format: uuid }
         category: { type: string, example: Facility agreement }
         description: { type: string }
+        version: { type: string, example: v2, description: Re-issue label; blank when not used. }
+        expires_at:
+          type: string
+          format: date
+          nullable: true
+          description: When the paper stops being current — a title, insurance or rates certificate. Null when it does not expire.
         file_name: { type: string }
         content_type: { type: string }
         size_bytes: { type: integer, format: int64 }
@@ -2045,6 +2488,171 @@ components:
         uploaded_by_id: { type: integer, format: int64 }
         uploaded_by_name: { type: string }
         created_at: { type: string, format: date-time }
+
+    Property:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        location: { type: string }
+        acquisition_value: { type: number, format: double }
+        current_value: { type: number, format: double, description: Moved by each valuation. }
+        next_valuation: { type: string, format: date, nullable: true }
+        created_by: { type: integer, format: int64 }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    PropertyRow:
+      allOf:
+        - $ref: "#/components/schemas/Property"
+        - type: object
+          properties:
+            active_leases: { type: integer, format: int64 }
+            tenants:
+              type: array
+              items: { type: string }
+              description: Tenants under an active lease today.
+            rent_ytd:
+              type: number
+              format: double
+              description: Rent received against this year's invoices on the property.
+
+    PropertySummary:
+      type: object
+      properties:
+        properties: { type: integer, format: int64 }
+        investment_balance: { type: number, format: double, description: Current value of every property. }
+        acquisition_value: { type: number, format: double }
+        tenants: { type: integer, format: int64 }
+        active_leases: { type: integer, format: int64 }
+        annual_rent_roll: { type: number, format: double, description: Annual rent under every active lease. }
+        rent_billed_ytd: { type: number, format: double }
+        rent_collected_ytd: { type: number, format: double, description: Received against this year's rent invoices. }
+        rent_outstanding: { type: number, format: double, description: Owing on every open rent invoice. }
+        expenses_ytd: { type: number, format: double }
+        net_rental_income_ytd: { type: number, format: double, description: Rent billed less costs, this year. }
+
+    Tenant:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        contact_name: { type: string }
+        contact_email: { type: string }
+        contact_phone: { type: string }
+        notes: { type: string }
+        created_by: { type: integer, format: int64 }
+        created_at: { type: string, format: date-time }
+
+    TenantRow:
+      allOf:
+        - $ref: "#/components/schemas/Tenant"
+        - type: object
+          properties:
+            leases: { type: integer, format: int64 }
+            active_leases: { type: integer, format: int64 }
+
+    LeaseRow:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        property_id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        start_date: { type: string, format: date }
+        end_date: { type: string, format: date }
+        annual_rent: { type: number, format: double }
+        frequency: { type: string, enum: [MONTHLY, QUARTERLY, SEMI_ANNUAL, ANNUAL] }
+        created_by: { type: integer, format: int64 }
+        created_at: { type: string, format: date-time }
+        property_name: { type: string }
+        tenant_name: { type: string }
+        rent_per_period: { type: number, format: double, description: Annual rent divided by the bills a year. }
+        status:
+          type: string
+          enum: [UPCOMING, ACTIVE, EXPIRED]
+          description: Read off the dates against today; both ends inclusive.
+
+    RentInvoiceRow:
+      allOf:
+        - $ref: "#/components/schemas/Invoice"
+        - type: object
+          properties:
+            property_name: { type: string }
+            tenant_name: { type: string }
+            outstanding: { type: number, format: double }
+            overdue: { type: boolean, description: Past due with a balance owing. }
+
+    Invoice:
+      type: object
+      description: An accounts-receivable item. Balance is amount − paid.
+      properties:
+        id: { type: string, format: uuid }
+        number: { type: string }
+        customer: { type: string }
+        client_id: { type: string, format: uuid, nullable: true }
+        lease_id: { type: string, format: uuid, nullable: true, description: Set on a rent invoice. }
+        property_id: { type: string, format: uuid, nullable: true, description: Set on a rent invoice. }
+        period: { type: string, description: The period a recurring invoice covers. }
+        kind: { type: string, example: Rent }
+        issue_date: { type: string, format: date }
+        due_date: { type: string, format: date }
+        income_account: { type: string }
+        currency: { type: string }
+        amount: { type: number, format: double }
+        paid: { type: number, format: double }
+        status: { type: string, enum: [OPEN, PART_PAID, PAID] }
+        description: { type: string }
+        created_by: { type: integer, format: int64 }
+        created_at: { type: string, format: date-time }
+
+    PropertyExpenseRow:
+      type: object
+      description: An accounts-payable bill entered against a property.
+      properties:
+        id: { type: string, format: uuid }
+        number: { type: string }
+        supplier: { type: string }
+        category: { type: string }
+        property_id: { type: string, format: uuid, nullable: true }
+        issue_date: { type: string, format: date }
+        due_date: { type: string, format: date }
+        expense_account: { type: string }
+        currency: { type: string }
+        amount: { type: number, format: double }
+        paid: { type: number, format: double }
+        status: { type: string, enum: [OPEN, PART_PAID, PAID] }
+        description: { type: string }
+        created_by: { type: integer, format: int64 }
+        created_at: { type: string, format: date-time }
+        property_name: { type: string }
+        outstanding: { type: number, format: double }
+
+    ValuationRow:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        property_id: { type: string, format: uuid }
+        valuation_date: { type: string, format: date }
+        valuer: { type: string }
+        previous_value: { type: number, format: double, description: The property's value before this valuation. }
+        current_value: { type: number, format: double }
+        next_valuation: { type: string, format: date, nullable: true }
+        created_by: { type: integer, format: int64 }
+        created_at: { type: string, format: date-time }
+        property_name: { type: string }
+        variance_percent:
+          type: number
+          format: double
+          nullable: true
+          description: Change from the previous value; null on a first valuation.
+
+    PropertyDocumentRow:
+      allOf:
+        - $ref: "#/components/schemas/Document"
+        - type: object
+          properties:
+            property_name: { type: string }
+            status: { type: string, enum: [CURRENT, EXPIRED] }
 
     Portfolio:
       type: object

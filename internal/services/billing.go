@@ -20,9 +20,14 @@ import (
 /* ---- Inputs ---- */
 
 type CreateInvoiceInput struct {
-	Number        string  `json:"number"`
-	Customer      string  `json:"customer"`
-	ClientID      string  `json:"client_id"`
+	Number   string `json:"number"`
+	Customer string `json:"customer"`
+	ClientID string `json:"client_id"`
+	// Set by the property module on a rent invoice; the accounting screen
+	// leaves them blank.
+	LeaseID       string  `json:"lease_id"`
+	PropertyID    string  `json:"property_id"`
+	Period        string  `json:"period"`
 	Kind          string  `json:"kind"`
 	IssueDate     string  `json:"issue_date"`
 	DueDate       string  `json:"due_date"`
@@ -34,9 +39,11 @@ type CreateInvoiceInput struct {
 }
 
 type CreateBillInput struct {
-	Number         string  `json:"number"`
-	Supplier       string  `json:"supplier"`
-	Category       string  `json:"category"`
+	Number   string `json:"number"`
+	Supplier string `json:"supplier"`
+	Category string `json:"category"`
+	// Set by the property module on a property cost.
+	PropertyID     string  `json:"property_id"`
 	IssueDate      string  `json:"issue_date"`
 	DueDate        string  `json:"due_date"`
 	ExpenseAccount string  `json:"expense_account"`
@@ -101,6 +108,7 @@ func CreateInvoice(actor *models.User, input CreateInvoiceInput) (*models.Invoic
 		Number:        billingNumber(input.Number, "INV"),
 		Customer:      customer,
 		Kind:          strings.TrimSpace(input.Kind),
+		Period:        strings.TrimSpace(input.Period),
 		IssueDate:     issue,
 		DueDate:       due,
 		IncomeAccount: income,
@@ -114,6 +122,12 @@ func CreateInvoice(actor *models.User, input CreateInvoiceInput) (*models.Invoic
 	}
 	if clientID := strings.TrimSpace(input.ClientID); clientID != "" {
 		invoice.ClientID = &clientID
+	}
+	if leaseID := strings.TrimSpace(input.LeaseID); leaseID != "" {
+		invoice.LeaseID = &leaseID
+	}
+	if propertyID := strings.TrimSpace(input.PropertyID); propertyID != "" {
+		invoice.PropertyID = &propertyID
 	}
 
 	err = DB.Transaction(func(tx *gorm.DB) error {
@@ -223,6 +237,9 @@ func CreateBill(actor *models.User, input CreateBillInput) (*models.Bill, error)
 		Description:    strings.TrimSpace(input.Description),
 		CreatedBy:      actor.ID,
 		CreatedAt:      time.Now(),
+	}
+	if propertyID := strings.TrimSpace(input.PropertyID); propertyID != "" {
+		bill.PropertyID = &propertyID
 	}
 
 	err = DB.Transaction(func(tx *gorm.DB) error {

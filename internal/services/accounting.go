@@ -32,9 +32,11 @@ const (
 	AccPayables          = "2200"
 	AccShareCapital      = "3000"
 	AccRetainedEarnings  = "3100"
+	AccRentalIncome      = "4000"
 	AccProfitIncome      = "4100"
 	AccFeeIncome         = "4400"
 	AccOperatingExpenses = "5000"
+	AccPropertyExpenses  = "5100"
 )
 
 // baseCurrency is the reporting currency. Every journal entry is written in it;

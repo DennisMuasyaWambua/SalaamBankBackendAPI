@@ -288,7 +288,10 @@ type IPSMandate struct {
    OwnerType and OwnerID, so the same table serves orders today and anything
    else later. */
 
-const DocumentOwnerOrder = "ORDER"
+const (
+	DocumentOwnerOrder    = "ORDER"
+	DocumentOwnerProperty = "PROPERTY"
+)
 
 type Document struct {
 	ID          string `gorm:"type:char(36);primaryKey" json:"id"`
@@ -296,9 +299,14 @@ type Document struct {
 	OwnerID     string `gorm:"type:char(36);not null;index:idx_documents_owner" json:"owner_id"`
 	Category    string `gorm:"size:100;not null" json:"category"` // e.g. 'Facility agreement'
 	Description string `gorm:"type:text" json:"description"`
-	FileName    string `gorm:"size:255;not null" json:"file_name"`
-	ContentType string `gorm:"size:100;not null" json:"content_type"`
-	SizeBytes   int64  `gorm:"not null" json:"size_bytes"`
+	// A label such as "v2" for paperwork that is re-issued, and the date a
+	// title, insurance or rates certificate stops being current. Both are
+	// optional; an order's paperwork rarely carries either.
+	Version     string  `gorm:"size:30" json:"version"`
+	ExpiresAt   *string `gorm:"type:date" json:"expires_at"`
+	FileName    string  `gorm:"size:255;not null" json:"file_name"`
+	ContentType string  `gorm:"size:100;not null" json:"content_type"`
+	SizeBytes   int64   `gorm:"not null" json:"size_bytes"`
 	// SHA-256 of the stored bytes, so a download can be shown to be the file
 	// that was uploaded.
 	SHA256 string `gorm:"size:64;not null" json:"sha256"`
@@ -437,10 +445,17 @@ const (
 // each payment clears the receivable into cash. Paid never exceeds Amount, so
 // the outstanding balance is Amount − Paid.
 type Invoice struct {
-	ID            string    `gorm:"type:char(36);primaryKey" json:"id"`
-	Number        string    `gorm:"size:40;not null;uniqueIndex" json:"number"`
-	Customer      string    `gorm:"size:200;not null" json:"customer"`
-	ClientID      *string   `gorm:"type:char(36);index" json:"client_id"`
+	ID       string  `gorm:"type:char(36);primaryKey" json:"id"`
+	Number   string  `gorm:"size:40;not null;uniqueIndex" json:"number"`
+	Customer string  `gorm:"size:200;not null" json:"customer"`
+	ClientID *string `gorm:"type:char(36);index" json:"client_id"`
+	// Set on a rent invoice: the lease it bills and the property the lease is
+	// on. Rent is collected through the same receivable as any other invoice;
+	// these links are what let the property module show it per lease.
+	LeaseID    *string `gorm:"type:char(36);index" json:"lease_id"`
+	PropertyID *string `gorm:"type:char(36);index" json:"property_id"`
+	// The period a recurring invoice covers, e.g. "2026-09" or "Q3 2026".
+	Period        string    `gorm:"size:40" json:"period"`
 	Kind          string    `gorm:"size:60" json:"kind"`
 	IssueDate     string    `gorm:"type:date;not null;index" json:"issue_date"`
 	DueDate       string    `gorm:"type:date;index" json:"due_date"`
@@ -458,10 +473,13 @@ type Invoice struct {
 // owes. Entering it accrues the expense against payables; each payment clears
 // the payable out of cash.
 type Bill struct {
-	ID             string    `gorm:"type:char(36);primaryKey" json:"id"`
-	Number         string    `gorm:"size:40;not null;uniqueIndex" json:"number"`
-	Supplier       string    `gorm:"size:200;not null" json:"supplier"`
-	Category       string    `gorm:"size:80" json:"category"`
+	ID       string `gorm:"type:char(36);primaryKey" json:"id"`
+	Number   string `gorm:"size:40;not null;uniqueIndex" json:"number"`
+	Supplier string `gorm:"size:200;not null" json:"supplier"`
+	Category string `gorm:"size:80" json:"category"`
+	// Set when the cost belongs to an investment property, so the property
+	// module can show it against the asset.
+	PropertyID     *string   `gorm:"type:char(36);index" json:"property_id"`
 	IssueDate      string    `gorm:"type:date;not null;index" json:"issue_date"`
 	DueDate        string    `gorm:"type:date;index" json:"due_date"`
 	ExpenseAccount string    `gorm:"size:20;not null" json:"expense_account"`
@@ -472,6 +490,80 @@ type Bill struct {
 	Description    string    `gorm:"type:text" json:"description"`
 	CreatedBy      int64     `json:"created_by"`
 	CreatedAt      time.Time `json:"created_at"`
+}
+
+/* ---- Investment property --------------------------------------------
+   A property is an asset the fund holds directly. Tenants lease it, rent is
+   billed through the receivables ledger and costs through payables, so the
+   module keeps no ledger of its own: these tables hold the asset, the parties
+   and the contracts, and link to the invoices, bills and documents the rest
+   of the system already keeps. Amounts are in the base currency, like every
+   other balance. */
+
+type Property struct {
+	ID               string  `gorm:"type:char(36);primaryKey" json:"id"`
+	Name             string  `gorm:"size:200;not null;uniqueIndex" json:"name"`
+	Location         string  `gorm:"size:200" json:"location"`
+	AcquisitionValue float64 `gorm:"type:decimal(18,2);not null;default:0" json:"acquisition_value"`
+	// Kept in step with the latest valuation; the valuation history is the
+	// record of how it got here.
+	CurrentValue float64 `gorm:"type:decimal(18,2);not null;default:0" json:"current_value"`
+	// Nullable: a date column rejects "".
+	NextValuation *string   `gorm:"type:date" json:"next_valuation"`
+	CreatedBy     int64     `json:"created_by"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
+}
+
+// Tenant is a party that leases property from the fund. It is kept apart
+// from the client register: a tenant owes the fund rent, a client entrusts
+// it with money, and the two are rarely the same party.
+type Tenant struct {
+	ID           string    `gorm:"type:char(36);primaryKey" json:"id"`
+	Name         string    `gorm:"size:200;not null;uniqueIndex" json:"name"`
+	ContactName  string    `gorm:"size:150" json:"contact_name"`
+	ContactEmail string    `gorm:"size:255" json:"contact_email"`
+	ContactPhone string    `gorm:"size:50" json:"contact_phone"`
+	Notes        string    `gorm:"type:text" json:"notes"`
+	CreatedBy    int64     `json:"created_by"`
+	CreatedAt    time.Time `json:"created_at"`
+}
+
+// How often a lease bills its rent.
+const (
+	RentMonthly    = "MONTHLY"
+	RentQuarterly  = "QUARTERLY"
+	RentSemiAnnual = "SEMI_ANNUAL"
+	RentAnnual     = "ANNUAL"
+)
+
+// Lease is one tenant's contract on one property. Whether it is active,
+// upcoming or expired is read off the dates rather than stored.
+type Lease struct {
+	ID         string    `gorm:"type:char(36);primaryKey" json:"id"`
+	PropertyID string    `gorm:"type:char(36);not null;index" json:"property_id"`
+	TenantID   string    `gorm:"type:char(36);not null;index" json:"tenant_id"`
+	StartDate  string    `gorm:"type:date;not null" json:"start_date"`
+	EndDate    string    `gorm:"type:date;not null" json:"end_date"`
+	AnnualRent float64   `gorm:"type:decimal(18,2);not null" json:"annual_rent"`
+	Frequency  string    `gorm:"size:20;not null" json:"frequency"`
+	CreatedBy  int64     `json:"created_by"`
+	CreatedAt  time.Time `json:"created_at"`
+}
+
+// PropertyValuation is one revaluation. Recording it moves the property's
+// current value; the previous value is copied here so the history stands
+// even after the next valuation moves it again.
+type PropertyValuation struct {
+	ID            string    `gorm:"type:char(36);primaryKey" json:"id"`
+	PropertyID    string    `gorm:"type:char(36);not null;index" json:"property_id"`
+	ValuationDate string    `gorm:"type:date;not null" json:"valuation_date"`
+	Valuer        string    `gorm:"size:200" json:"valuer"`
+	PreviousValue float64   `gorm:"type:decimal(18,2);not null" json:"previous_value"`
+	CurrentValue  float64   `gorm:"type:decimal(18,2);not null" json:"current_value"`
+	NextValuation *string   `gorm:"type:date" json:"next_valuation"`
+	CreatedBy     int64     `json:"created_by"`
+	CreatedAt     time.Time `json:"created_at"`
 }
 
 // AuditLog is the append-only record behind the audit trail screen. Nothing
