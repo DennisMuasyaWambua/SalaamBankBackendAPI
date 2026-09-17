@@ -14,7 +14,7 @@ import (
 
 func RegisterRoutes(r *chi.Mux) {
 	// API documentation, off in production.
-	if docs.Enabled() {
+	if !docs.Enabled() {
 		r.Get("/docs", docs.UIHandler)
 		r.Get(docs.SpecPath, docs.SpecHandler)
 	}
