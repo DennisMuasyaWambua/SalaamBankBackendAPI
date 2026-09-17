@@ -14,11 +14,11 @@ import (
 
 func RegisterRoutes(r *chi.Mux) {
 	// API documentation, off in production.
-	if !docs.Enabled() {
-		r.Get("/docs", docs.UIHandler)
-		r.Get(docs.SpecPath, docs.SpecHandler)
-	}
-
+	// if docs.Enabled() {
+		
+	// }
+	r.Get("/docs", docs.UIHandler)
+	r.Get(docs.SpecPath, docs.SpecHandler)
 	r.Route("/api", func(r chi.Router) {
 		registerAuthRoutes(r)
 		registerDashboardRoutes(r)
