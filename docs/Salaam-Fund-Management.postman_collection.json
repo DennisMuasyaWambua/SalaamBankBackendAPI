@@ -401,7 +401,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"client_type\": \"INDIVIDUAL\",\n  \"risk_tolerance\": \"Moderate\",\n  \"onboarding_status\": \"ACTIVE\",\n  \"full_legal_name\": \"Amina Yusuf\",\n  \"id_passport_number\": \"31234567\",\n  \"date_of_birth\": \"1988-04-12\",\n  \"nationality\": \"Kenyan\",\n  \"kra_pin\": \"A012345678Z\",\n  \"objectives\": [\"Capital Preservation\", \"Income\"]\n}",
+              "raw": "{\n  \"client_type\": \"INDIVIDUAL\",\n  \"full_legal_name\": \"Amina Yusuf\",\n  \"date_of_birth\": \"1988-04-12\",\n  \"nationality\": \"Kenyan\",\n  \"kra_pin\": \"A012345678Z\",\n  \"id_passport_number\": \"31234567\",\n  \"issuing_authority_and_date\": \"Registrar of Persons, 2010-03-01\",\n  \"residential_address\": \"12 Riverside Drive\",\n  \"city\": \"Nairobi\",\n  \"county\": \"Nairobi\",\n  \"mailing_address\": \"P.O. Box 100\",\n  \"mailing_city\": \"Nairobi\",\n  \"mailing_postal_code\": \"00100\",\n  \"mobile_number\": \"+254700000000\",\n  \"email_address\": \"amina.yusuf@example.com\",\n  \"occupation\": \"Engineer\",\n  \"employer_name\": \"Acme Ltd\",\n  \"source_of_funds\": \"Salary\",\n  \"bank_account\": {\n    \"bank_name\": \"NCBA\",\n    \"account_name\": \"Amina Yusuf\",\n    \"account_number\": \"1234567890\",\n    \"swift_bic_code\": \"CBAFKENX\"\n  },\n  \"objectives\": [\n    \"Capital Growth\",\n    \"Income Generation\",\n    \"Other\"\n  ],\n  \"other_objective\": \"Hajj savings\",\n  \"investment_horizon\": \"LONG_TERM\",\n  \"risk_tolerance\": \"Moderate\",\n  \"has_prior_investment_experience\": true,\n  \"prior_investment_experience\": \"Unit trusts since 2019\",\n  \"declaration_accepted\": true,\n  \"declaration_signatory_name\": \"Amina Yusuf\",\n  \"declaration_signed_on\": \"2026-09-21\",\n  \"terms_accepted\": true,\n  \"terms_signatory_name\": \"Amina Yusuf\",\n  \"terms_signed_on\": \"2026-09-21\",\n  \"date_received\": \"2026-09-21\",\n  \"remarks\": \"All documents on the checklist received\",\n  \"onboarding_status\": \"ACTIVE\"\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -418,7 +418,7 @@
                 "clients"
               ]
             },
-            "description": "Writes the master profile and its individual disclosures in one transaction, so a client never exists without them. The caller becomes the account officer. Requires `clients:write`."
+            "description": "Captures the whole CLIENT ONBOARDING FORM for an individual in one call: Section 2, the bank account, Section 4, the Part B declaration, the Part C terms and the Part D decision. Only full_legal_name is mandatory. Requires clients:write."
           },
           "response": []
         },
@@ -447,7 +447,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"client_type\": \"CORPORATE\",\n  \"risk_tolerance\": \"Conservative\",\n  \"onboarding_status\": \"PENDING\",\n  \"company_name\": \"ABC Holdings Ltd\",\n  \"registration_number\": \"CPR-2019-0041\",\n  \"kra_pin\": \"P051234567X\"\n}",
+              "raw": "{\n  \"client_type\": \"CORPORATE\",\n  \"company_name\": \"ABC Holdings Ltd\",\n  \"registration_number\": \"CPR-2019-0041\",\n  \"date_of_incorporation\": \"2019-05-01\",\n  \"place_of_incorporation\": \"Nairobi\",\n  \"kra_pin\": \"P051234567X\",\n  \"registered_office_address\": \"ABC House, Waiyaki Way\",\n  \"registered_office_city\": \"Nairobi\",\n  \"registered_office_county\": \"Nairobi\",\n  \"business_address\": \"Plot 5, Nyali\",\n  \"business_city\": \"Mombasa\",\n  \"business_postal_code\": \"80100\",\n  \"primary_contact_name\": \"Ali Hassan\",\n  \"primary_contact_designation\": \"Finance Director\",\n  \"primary_contact_mobile\": \"+254711111111\",\n  \"primary_contact_email\": \"ali.hassan@abcholdings.example\",\n  \"nature_of_business\": \"Logistics\",\n  \"source_of_funds\": \"Business income\",\n  \"bank_account\": {\n    \"bank_name\": \"Gulf African Bank\",\n    \"account_name\": \"ABC Holdings Ltd\",\n    \"account_number\": \"0011223344\",\n    \"swift_bic_code\": \"GAFRKENA\"\n  },\n  \"beneficial_owners\": [\n    {\n      \"full_legal_name\": \"Ali Hassan\",\n      \"nationality\": \"Kenyan\",\n      \"kra_pin\": \"A011111111A\",\n      \"id_passport_number\": \"22334455\",\n      \"residential_address\": \"Nyali, Mombasa\",\n      \"ownership_percentage\": 60\n    },\n    {\n      \"full_legal_name\": \"Fatma Omar\",\n      \"nationality\": \"Kenyan\",\n      \"kra_pin\": \"A022222222B\",\n      \"id_passport_number\": \"33445566\",\n      \"residential_address\": \"Kilimani, Nairobi\",\n      \"ownership_percentage\": 40\n    }\n  ],\n  \"objectives\": [\n    \"Capital Preservation\",\n    \"Income Generation\"\n  ],\n  \"investment_horizon\": \"MEDIUM_TERM\",\n  \"risk_tolerance\": \"Conservative\",\n  \"has_prior_investment_experience\": false,\n  \"declaration_accepted\": true,\n  \"declaration_signatory_name\": \"Ali Hassan\",\n  \"declaration_signed_on\": \"2026-09-21\",\n  \"authorised_signatory_confirmed\": true,\n  \"company_seal_affixed\": true,\n  \"terms_accepted\": true,\n  \"terms_signatory_name\": \"Ali Hassan\",\n  \"terms_signed_on\": \"2026-09-21\",\n  \"date_received\": \"2026-09-21\",\n  \"onboarding_status\": \"PENDING\"\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -464,7 +464,7 @@
                 "clients"
               ]
             },
-            "description": "Requires `clients:write`."
+            "description": "Section 3 with directors / beneficial owners, plus Section 4 and Parts B–D. Only company_name is mandatory. Left PENDING here; the Update request approves it. Requires clients:write."
           },
           "response": []
         },
@@ -493,7 +493,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"client_type\": \"PENSION\",\n  \"risk_tolerance\": \"Conservative\",\n  \"onboarding_status\": \"PENDING\",\n  \"company_name\": \"Salaam Staff Pension Scheme\",\n  \"registration_number\": \"RBA/SCH/01234\",\n  \"kra_pin\": \"P051234568Y\",\n  \"objectives\": [\n    \"Capital Preservation\",\n    \"Income\"\n  ]\n}",
+              "raw": "{\n  \"client_type\": \"PENSION\",\n  \"company_name\": \"Salaam Staff Pension Scheme\",\n  \"registration_number\": \"RBA/SCH/01234\",\n  \"kra_pin\": \"P051234568Y\",\n  \"registered_office_address\": \"Salaam House, Nairobi\",\n  \"registered_office_city\": \"Nairobi\",\n  \"registered_office_county\": \"Nairobi\",\n  \"primary_contact_name\": \"Trustee Chair\",\n  \"primary_contact_designation\": \"Chairperson, Board of Trustees\",\n  \"primary_contact_email\": \"trustees@example.com\",\n  \"nature_of_business\": \"Retirement benefits scheme\",\n  \"source_of_funds\": \"Member and sponsor contributions\",\n  \"objectives\": [\n    \"Capital Preservation\",\n    \"Income Generation\"\n  ],\n  \"investment_horizon\": \"LONG_TERM\",\n  \"risk_tolerance\": \"Conservative\",\n  \"onboarding_status\": \"PENDING\"\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -510,7 +510,7 @@
                 "clients"
               ]
             },
-            "description": "A pension scheme keeps its disclosures on the corporate detail record: `company_name` is the scheme's registered name and `registration_number` its RBA registration number. Requires `clients:write`."
+            "description": "A pension scheme keeps its disclosures on the corporate detail record: company_name is the scheme's registered name and registration_number its RBA number. Requires clients:write."
           },
           "response": []
         },
@@ -546,7 +546,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"risk_tolerance\": \"Aggressive\",\n  \"onboarding_status\": \"ACTIVE\"\n}",
+              "raw": "{\n  \"nature_of_business\": \"Logistics and warehousing\",\n  \"risk_tolerance\": \"Aggressive\",\n  \"declaration_accepted\": true,\n  \"declaration_signatory_name\": \"Ali Hassan\",\n  \"declaration_signed_on\": \"2026-09-21\",\n  \"authorised_signatory_confirmed\": true,\n  \"terms_accepted\": true,\n  \"terms_signatory_name\": \"Ali Hassan\",\n  \"terms_signed_on\": \"2026-09-21\",\n  \"remarks\": \"Approved after board resolution received\",\n  \"onboarding_status\": \"ACTIVE\"\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -564,7 +564,7 @@
                 "{{clientId}}"
               ]
             },
-            "description": "Requires `clients:write`."
+            "description": "Same body as onboarding; fields left out keep their value. Approving (ACTIVE) is refused until the declaration and terms are accepted — and, for a corporate, the signatory's authorisation is confirmed. Requires clients:write."
           },
           "response": []
         },
@@ -686,7 +686,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"objectives\": [\"Capital Preservation\", \"Income\", \"Growth\"]\n}",
+              "raw": "{\n  \"objectives\": [\n    \"Capital Preservation\",\n    \"Diversification\",\n    \"Other\"\n  ],\n  \"other_objective\": \"Hajj savings\"\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -705,7 +705,7 @@
                 "objectives"
               ]
             },
-            "description": "Replaces the whole set. Requires `clients:write`."
+            "description": "Replaces Section 4's ticked objectives. other_objective is the text behind \"Other (please specify)\". Requires clients:write."
           },
           "response": []
         }

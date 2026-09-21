@@ -125,6 +125,51 @@ S3 or MinIO store can replace the directory without touching the service layer.
 Back it up alongside Postgres: the database without the volume is an index of missing files,
 the volume without the database is a folder of UUIDs.
 
+## Client onboarding
+
+`POST /api/clients` is the **CLIENT ONBOARDING FORM** as JSON: one field per blank, in the
+form's own order, captured in one transaction so a client never exists without its disclosures.
+The `ClientForm` schema in Swagger is the field-by-field reference; the Postman requests carry a
+complete individual and a complete corporate form.
+
+| Form | Where it lands |
+| --- | --- |
+| Section 1 — client type | `client_type`: `INDIVIDUAL`, `CORPORATE` or `PENSION` |
+| Section 2 — individual details | `full_legal_name` … `employer_name`, returned as `individual_details` |
+| Section 3 — corporate details | `company_name` … `nature_of_business` and `beneficial_owners`, returned as `corporate_details`. A pension scheme lives here too: `company_name` is its registered name, `registration_number` its RBA number |
+| Both — KRA PIN, source of funds, bank account | `kra_pin`, `source_of_funds`, `bank_account` (stored as the primary account in `bank_accounts`) |
+| Section 4 — objectives and risk profile | `objectives` + `other_objective`, `investment_horizon`, `risk_tolerance`, `has_prior_investment_experience` + `prior_investment_experience` |
+| Part B — declaration | `declaration_accepted`, `declaration_signatory_name`, `declaration_signed_on`; for a corporate also `authorised_signatory_confirmed` and `company_seal_affixed` |
+| Part C — terms and conditions | `terms_accepted`, `terms_signatory_name`, `terms_signed_on` |
+| Part D — bank use only | account officer = the signed-in caller; `date_received`, `remarks`, `onboarding_status` (`ACTIVE` approves, `REJECTED` declines) |
+
+`PATCH /api/clients/{id}` takes the same body. A field left out keeps its value, so a form can be
+captured with only a name and completed as documents arrive; `beneficial_owners` and
+`objectives` replace their lists when sent. The client type is fixed.
+
+The rules that fall out of the form:
+
+- **Tick-boxes are matched loosely, stored canonically.** `short term`, `Short-term` and
+  `SHORT_TERM` all store `SHORT_TERM`; objectives store the form's own spelling. A value that is
+  not a box on the form is a 400. `Other` needs `other_objective`; giving `other_objective`
+  counts as ticking `Other`.
+- **A signature is a name plus a tick.** `declaration_accepted` without
+  `declaration_signatory_name` is refused, likewise for the terms.
+- **Approval follows the signatures.** `onboarding_status: ACTIVE` is refused until the
+  declaration and the terms are accepted — and, for a corporate, until
+  `authorised_signatory_confirmed`. The check is on the status being set, so amending some other
+  field of a client approved before signatures were recorded is not blocked.
+- **Identifiers are unique, blanks are not.** The KRA PIN, ID/passport number and registration
+  number sit under a unique index; a repeat is a 409 naming the identifier. A blank is stored as
+  NULL, which the index ignores, so any number of clients can be onboarded before their PIN is
+  known. (Blanks used to be stored as `""` and the second such client was refused as a
+  duplicate; the migration nulls them and drops a stray `kr_api_n` column left from before the
+  PIN column was named.)
+- **Ownership is a share of the company.** Each director's `ownership_percentage` is 0–100 and
+  the rows together may not exceed 100; a director with no shares is 0.
+- **Dates are `YYYY-MM-DD` both ways.** They read back the way they were sent, so a `GET` can be
+  edited and sent as a `PATCH` unchanged.
+
 ## Two things that look like bugs and are not
 
 **403 rather than 401** means the token is valid but the role does not grant the permission the

@@ -347,16 +347,28 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
     post:
       tags: [Clients]
-      summary: Onboard a client
+      summary: Onboard a client from the CLIENT ONBOARDING FORM
       description: |
-        Writes the master profile and its type-specific disclosures in one
-        transaction, so a client never exists without them. The caller becomes
-        the account officer. Requires `clients:write`.
+        Captures the whole form in one transaction — the master profile, the
+        Section 2 or 3 disclosures, the directors / beneficial owners, the bank
+        account, the Section 4 objectives and the Part B–D signatures and
+        decision — so a client never exists without its disclosures. The
+        caller becomes the account officer (Part D). Requires `clients:write`.
+
+        `client_type` picks which of Sections 2 and 3 is read; fields of the
+        other section are ignored. Only the name (`full_legal_name` or
+        `company_name`) is mandatory — a form can be captured before every
+        blank is known and completed later with PATCH. See `ClientForm` for
+        the rules on each field.
       requestBody:
         required: true
         content:
           application/json:
-            schema: { $ref: "#/components/schemas/CreateClient" }
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/ClientForm"
+                - type: object
+                  required: [client_type]
       responses:
         "201":
           description: Client created
@@ -365,6 +377,11 @@ paths:
               schema: { $ref: "#/components/schemas/ClientProfile" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "409":
+          description: The KRA PIN, ID/passport number or registration number is already on another client
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
 
   /api/clients/{clientID}:
     parameters:
@@ -382,21 +399,19 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
     patch:
       tags: [Clients]
-      summary: Amend risk tolerance or onboarding status
-      description: "Requires `clients:write`."
+      summary: Amend any part of the onboarding form
+      description: |
+        Takes the same body as onboarding. A field left out keeps its value on
+        file, so send only what changed. `beneficial_owners` and `objectives`
+        replace their lists when sent. `client_type` cannot change, and
+        `bank_account` is ignored here — use the bank-accounts route. Approving
+        (`onboarding_status: ACTIVE`) is refused until the declaration and the
+        terms have been accepted. Requires `clients:write`.
       requestBody:
         required: true
         content:
           application/json:
-            schema:
-              type: object
-              properties:
-                risk_tolerance:
-                  type: string
-                  enum: [Conservative, Moderate, Aggressive]
-                onboarding_status:
-                  type: string
-                  enum: [PENDING, ACTIVE, SUSPENDED, REJECTED]
+            schema: { $ref: "#/components/schemas/ClientForm" }
       responses:
         "200":
           description: Updated client
@@ -406,6 +421,11 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: The KRA PIN, ID/passport number or registration number is already on another client
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
 
   /api/clients/{clientID}/bank-accounts:
     parameters:
@@ -494,7 +514,11 @@ paths:
     put:
       tags: [Clients]
       summary: Replace the client's investment objectives
-      description: "Requires `clients:write`."
+      description: |
+        Section 4, "primary investment objectives — tick all that apply".
+        `other_objective` is the text behind "Other (please specify)": it is
+        required when `Other` is ticked, and giving it counts as ticking it.
+        Requires `clients:write`.
       requestBody:
         required: true
         content:
@@ -504,8 +528,9 @@ paths:
               properties:
                 objectives:
                   type: array
-                  items: { type: string }
-                  example: [Capital Preservation, Income]
+                  items: { $ref: "#/components/schemas/InvestmentObjectiveName" }
+                  example: [Capital Preservation, Income Generation, Other]
+                other_objective: { type: string, example: Hajj savings }
       responses:
         "200":
           description: Objectives
@@ -2273,51 +2298,174 @@ components:
         created_at: { type: string, format: date-time, nullable: true }
         updated_at: { type: string, format: date-time, nullable: true }
 
-    CreateClient:
+    InvestmentObjectiveName:
+      type: string
+      description: A box under Section 4's "primary investment objectives", matched ignoring case and punctuation.
+      enum: [Capital Growth, Income Generation, Capital Preservation, Diversification, Short-term Speculation, Other]
+
+    InvestmentHorizon:
+      type: string
+      description: "Section 4: SHORT_TERM is under 1 year, MEDIUM_TERM 1–5 years, LONG_TERM over 5 years. Matched ignoring case and punctuation, so `short-term` is accepted."
+      enum: [SHORT_TERM, MEDIUM_TERM, LONG_TERM]
+
+    RiskTolerance:
+      type: string
+      description: "Section 4. Conservative: low risk, stable returns. Moderate: balanced. Aggressive: significant risk for substantial returns."
+      enum: [Conservative, Moderate, Aggressive]
+
+    OnboardingStatus:
+      type: string
+      description: "Part D decision: ACTIVE is approved, REJECTED is declined. PENDING until decided; SUSPENDED afterwards."
+      enum: [PENDING, ACTIVE, SUSPENDED, REJECTED]
+
+    BeneficialOwnerForm:
       type: object
-      required: [client_type]
+      description: One row of the Section 3 directors / beneficial owners table. A director who holds no shares has 0%.
+      required: [full_legal_name]
+      properties:
+        full_legal_name: { type: string, example: Ali Hassan }
+        nationality: { type: string, example: Kenyan }
+        kra_pin: { type: string }
+        id_passport_number: { type: string }
+        residential_address: { type: string }
+        ownership_percentage:
+          type: number
+          format: double
+          minimum: 0
+          maximum: 100
+          description: Across all rows the percentages may not exceed 100.
+
+    ClientForm:
+      type: object
       description: |
-        `full_legal_name` is required for an individual; `company_name` for a
-        corporate or a pension scheme. A pension scheme keeps its disclosures
-        on the corporate detail record: `company_name` is the scheme's
-        registered name and `registration_number` its RBA registration number.
+        The CLIENT ONBOARDING FORM as a request body, one field per blank, in
+        the form's order. Every date is `YYYY-MM-DD`. Every string is optional
+        except the client's name; blanks are stored as empty (identifiers as
+        null, so they never clash on the unique index).
+
+        **Section 1** `client_type`.
+        **Section 2** (INDIVIDUAL) `full_legal_name` … `employer_name`.
+        **Section 3** (CORPORATE, PENSION) `company_name` … `beneficial_owners`.
+        For a pension scheme `company_name` is the scheme's registered name and
+        `registration_number` its RBA registration number.
+        **Both** `kra_pin`, `source_of_funds`, `bank_account`.
+        **Section 4** `objectives` … `prior_investment_experience`.
+        **Part B** `declaration_*`, and for a corporate `authorised_signatory_confirmed`, `company_seal_affixed`.
+        **Part C** `terms_*`.
+        **Part D** `date_received`, `remarks`, `onboarding_status`. The
+        account officer is the signed-in caller.
+
+        A signature needs a name: `declaration_accepted` requires
+        `declaration_signatory_name`, `terms_accepted` requires
+        `terms_signatory_name`. Approval (`onboarding_status: ACTIVE`) requires
+        both accepted, and for a corporate `authorised_signatory_confirmed` too.
       properties:
         client_type: { type: string, enum: [INDIVIDUAL, CORPORATE, PENSION] }
-        risk_tolerance:
-          type: string
-          enum: [Conservative, Moderate, Aggressive]
-          default: Moderate
-        onboarding_status:
-          type: string
-          enum: [PENDING, ACTIVE, SUSPENDED, REJECTED]
-          default: PENDING
-        full_legal_name: { type: string, example: Amina Yusuf }
-        id_passport_number: { type: string }
+
+        full_legal_name: { type: string, example: Amina Yusuf, description: "Section 2. Required for an individual." }
         date_of_birth: { type: string, format: date }
-        nationality: { type: string }
-        company_name:
-          type: string
-          example: Salaam Staff Pension Scheme
-          description: Registered name of the company or pension scheme.
-        registration_number:
-          type: string
-          description: Company registration number, or the RBA registration number of a pension scheme.
+        nationality: { type: string, example: Kenyan }
+        id_passport_number: { type: string, example: "31234567" }
+        issuing_authority_and_date: { type: string, example: "Registrar of Persons, 2010-03-01" }
+        residential_address: { type: string, description: Residential physical address. }
+        city: { type: string, example: Nairobi }
+        county: { type: string, example: Nairobi }
+        mailing_address: { type: string, description: Only if different from the residential address. }
+        mailing_city: { type: string }
+        mailing_postal_code: { type: string, example: "00100" }
+        mobile_number: { type: string, example: "+254700000000" }
+        email_address: { type: string, format: email }
+        occupation: { type: string, description: Occupation / profession. }
+        employer_name: { type: string, description: If applicable. }
+
+        company_name: { type: string, example: ABC Holdings Ltd, description: "Section 3. Required for a corporate or pension client." }
+        registration_number: { type: string, example: CPR-2019-0041, description: Company registration number, or the RBA registration number of a pension scheme. }
         date_of_incorporation: { type: string, format: date }
-        kra_pin: { type: string, example: A012345678Z }
+        place_of_incorporation: { type: string, example: Nairobi }
+        registered_office_address: { type: string }
+        registered_office_city: { type: string }
+        registered_office_county: { type: string }
+        business_address: { type: string, description: Business physical address, only if different from the registered office. }
+        business_city: { type: string }
+        business_postal_code: { type: string }
+        primary_contact_name: { type: string }
+        primary_contact_designation: { type: string, example: Finance Director }
+        primary_contact_mobile: { type: string }
+        primary_contact_email: { type: string, format: email }
+        nature_of_business: { type: string, description: Nature of business / industry. }
+        beneficial_owners:
+          type: array
+          description: Directors and beneficial owners. On PATCH, replaces the list.
+          items: { $ref: "#/components/schemas/BeneficialOwnerForm" }
+
+        kra_pin: { type: string, example: A012345678Z, description: Sections 2 and 3. Unique across clients. }
+        source_of_funds: { type: string, example: Salary, description: "Sections 2 and 3, e.g. Salary, Business Income, Inheritance." }
+        bank_account:
+          description: "Sections 2 and 3: bank account for disbursements and withdrawals. Recorded as the primary account. POST only."
+          type: object
+          properties:
+            bank_name: { type: string, example: NCBA }
+            account_name: { type: string, example: Amina Yusuf }
+            account_number: { type: string, example: "1234567890" }
+            swift_bic_code: { type: string, example: CBAFKENX, description: For international transfers. }
+
         objectives:
           type: array
-          items: { type: string }
+          description: "Section 4: tick all that apply. On PATCH, replaces the list."
+          items: { $ref: "#/components/schemas/InvestmentObjectiveName" }
+        other_objective: { type: string, description: The text behind "Other (please specify)". }
+        investment_horizon: { $ref: "#/components/schemas/InvestmentHorizon" }
+        risk_tolerance:
+          allOf: [{ $ref: "#/components/schemas/RiskTolerance" }]
+          default: Moderate
+        has_prior_investment_experience: { type: boolean }
+        prior_investment_experience: { type: string, description: If yes, a brief description. }
+
+        declaration_accepted: { type: boolean, description: "Part B: the declaration was signed." }
+        declaration_signatory_name: { type: string, description: Name (print) of the client or authorised signatory. }
+        declaration_signed_on: { type: string, format: date }
+        authorised_signatory_confirmed: { type: boolean, description: Corporate only — the signatory confirms they are duly authorised by the company. }
+        company_seal_affixed: { type: boolean, description: Corporate only. }
+
+        terms_accepted: { type: boolean, description: "Part C: the terms and conditions of service were signed." }
+        terms_signatory_name: { type: string }
+        terms_signed_on: { type: string, format: date }
+
+        date_received: { type: string, format: date, description: "Part D." }
+        remarks: { type: string, description: "Part D." }
+        onboarding_status:
+          allOf: [{ $ref: "#/components/schemas/OnboardingStatus" }]
+          default: PENDING
 
     ClientProfile:
       type: object
+      description: |
+        The onboarding record. Section 4 and Parts B–D live here; Sections 2
+        and 3 are `individual_details` or `corporate_details`. Dates are
+        `YYYY-MM-DD` and round-trip unchanged into PATCH.
       properties:
         client_id: { type: string, format: uuid }
         user_id: { type: integer, format: int64, nullable: true }
         client_type: { type: string, enum: [INDIVIDUAL, CORPORATE, PENSION] }
-        onboarding_status: { type: string }
-        risk_tolerance: { type: string }
+        risk_tolerance: { $ref: "#/components/schemas/RiskTolerance" }
+        investment_horizon:
+          nullable: true
+          allOf: [{ $ref: "#/components/schemas/InvestmentHorizon" }]
+        has_prior_investment_experience: { type: boolean }
+        prior_investment_experience: { type: string }
+        declaration_accepted: { type: boolean }
+        declaration_signatory_name: { type: string }
+        declaration_signed_on: { type: string, format: date, nullable: true }
+        authorised_signatory_confirmed: { type: boolean }
+        company_seal_affixed: { type: boolean }
+        terms_accepted: { type: boolean }
+        terms_signatory_name: { type: string }
+        terms_signed_on: { type: string, format: date, nullable: true }
         account_officer_id: { type: integer, format: int64 }
         account_officer: { $ref: "#/components/schemas/User" }
+        date_received: { type: string, format: date, nullable: true }
+        remarks: { type: string }
+        onboarding_status: { $ref: "#/components/schemas/OnboardingStatus" }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
         individual_details:
@@ -2350,37 +2498,51 @@ components:
 
     IndividualDetail:
       type: object
+      description: "Section 2 of the onboarding form."
       properties:
         detail_id: { type: string, format: uuid }
         client_id: { type: string, format: uuid }
         full_legal_name: { type: string }
         date_of_birth: { type: string, format: date, nullable: true }
         nationality: { type: string }
-        kra_pin: { type: string }
-        id_passport_number: { type: string }
+        kra_pin: { type: string, nullable: true }
+        id_passport_number: { type: string, nullable: true }
+        issuing_authority_and_date: { type: string }
         residential_address: { type: string }
         city: { type: string }
         county: { type: string }
+        mailing_address: { type: string }
+        mailing_city: { type: string }
+        mailing_postal_code: { type: string }
         mobile_number: { type: string }
         email_address: { type: string }
         occupation: { type: string }
         employer_name: { type: string }
+        source_of_funds: { type: string }
 
     CorporateDetail:
       type: object
+      description: "Section 3 of the onboarding form; a pension scheme's disclosures live here too."
       properties:
         corporate_id: { type: string, format: uuid }
         client_id: { type: string, format: uuid }
         company_name: { type: string }
-        registration_number: { type: string }
+        registration_number: { type: string, nullable: true }
         date_of_incorporation: { type: string, format: date, nullable: true }
         place_of_incorporation: { type: string }
-        kra_pin: { type: string }
+        kra_pin: { type: string, nullable: true }
         registered_office_address: { type: string }
+        registered_office_city: { type: string }
+        registered_office_county: { type: string }
+        business_address: { type: string }
+        business_city: { type: string }
+        business_postal_code: { type: string }
         primary_contact_name: { type: string }
+        primary_contact_designation: { type: string }
         primary_contact_mobile: { type: string }
         primary_contact_email: { type: string }
         nature_of_business: { type: string }
+        source_of_funds: { type: string }
         beneficial_owners:
           type: array
           items: { $ref: "#/components/schemas/BeneficialOwner" }
@@ -2423,7 +2585,8 @@ components:
       type: object
       properties:
         client_id: { type: string, format: uuid }
-        objective_name: { type: string }
+        objective_name: { $ref: "#/components/schemas/InvestmentObjectiveName" }
+        details: { type: string, description: The text behind "Other (please specify)"; absent otherwise. }
 
     IPSMandate:
       type: object

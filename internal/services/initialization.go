@@ -70,7 +70,34 @@ func SynchronizeDatabase() {
 	if err != nil {
 		slog.Error("Failed to synchronize database", "error", err)
 	}
+	tidyClientIdentifiers()
 	slog.Info("Migrations applied successfully!")
+}
+
+// tidyClientIdentifiers finishes what AutoMigrate leaves alone on the client
+// detail tables. The KRA PIN, ID number and registration number sit under a
+// unique index, and a client onboarded before one was known used to be stored
+// as "" — so the second such client was refused as a duplicate. Those blanks
+// become NULL, which the index ignores. The tables also carry a kr_api_n
+// column from before the PIN column was named explicitly; nothing reads or
+// writes it, and its own unique index would trip the same way, so it goes.
+func tidyClientIdentifiers() {
+	tables := map[string][]string{
+		"client_individual_details": {"kra_pin", "id_passport_number"},
+		"client_corporate_details":  {"kra_pin", "registration_number"},
+	}
+	for table, columns := range tables {
+		for _, column := range columns {
+			if err := DB.Exec("UPDATE " + table + " SET " + column + " = NULL WHERE " + column + " = ''").Error; err != nil {
+				slog.Error("Failed to null blank client identifiers", "table", table, "column", column, "error", err)
+			}
+		}
+		if DB.Migrator().HasColumn(table, "kr_api_n") {
+			if err := DB.Exec("ALTER TABLE " + table + " DROP COLUMN kr_api_n").Error; err != nil {
+				slog.Error("Failed to drop stale kr_api_n column", "table", table, "error", err)
+			}
+		}
+	}
 }
 
 func SeedRolesAndUser() {

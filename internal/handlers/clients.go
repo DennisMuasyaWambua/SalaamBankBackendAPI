@@ -33,7 +33,7 @@ func GetClientHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, client)
 }
 
-// CreateClientHandler onboards a client. POST /api/clients
+// CreateClientHandler onboards a client from the onboarding form. POST /api/clients
 func CreateClientHandler(w http.ResponseWriter, r *http.Request) {
 	actor, err := currentUser(r)
 	if err != nil {
@@ -41,7 +41,7 @@ func CreateClientHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var input services.CreateClientInput
+	var input services.ClientInput
 	if err := decode(r, &input); err != nil {
 		writeError(w, err)
 		return
@@ -55,10 +55,10 @@ func CreateClientHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, client)
 }
 
-// UpdateClientHandler amends risk tolerance or onboarding status.
-// PATCH /api/clients/{clientID}
+// UpdateClientHandler amends any part of the onboarding form; fields left
+// out keep their value. PATCH /api/clients/{clientID}
 func UpdateClientHandler(w http.ResponseWriter, r *http.Request) {
-	var input services.UpdateClientInput
+	var input services.ClientInput
 	if err := decode(r, &input); err != nil {
 		writeError(w, err)
 		return
@@ -125,14 +125,15 @@ func VerifyDocumentHandler(w http.ResponseWriter, r *http.Request) {
 // SetObjectivesHandler PUT /api/clients/{clientID}/objectives
 func SetObjectivesHandler(w http.ResponseWriter, r *http.Request) {
 	var input struct {
-		Objectives []string `json:"objectives"`
+		Objectives     []string `json:"objectives"`
+		OtherObjective string   `json:"other_objective"`
 	}
 	if err := decode(r, &input); err != nil {
 		writeError(w, err)
 		return
 	}
 
-	objectives, err := services.SetObjectives(chi.URLParam(r, "clientID"), input.Objectives)
+	objectives, err := services.SetObjectives(chi.URLParam(r, "clientID"), input.Objectives, input.OtherObjective)
 	if err != nil {
 		writeError(w, err)
 		return

@@ -102,18 +102,47 @@ func (u *User) PermissionNames() []string {
 	return names
 }
 
-// ClientProfile master table for Individual and Corporate onboarding/KYC
+// ClientProfile is the master onboarding record, one per client. It carries
+// the parts of the CLIENT ONBOARDING FORM that every client completes
+// (Section 4, and Parts B to D); the identity disclosures of Sections 2 and 3
+// hang off it on the individual or corporate detail row.
 type ClientProfile struct {
-	ClientID         string    `gorm:"type:char(36);primaryKey" json:"client_id"`
-	UserID           *int64    `gorm:"unique" json:"user_id"` // Nullable: Links client to portal login user
-	PortalUser       *User     `gorm:"foreignKey:UserID" json:"portal_user,omitempty"`
-	ClientType       string    `gorm:"size:20;not null" json:"client_type"` // 'INDIVIDUAL', 'CORPORATE' or 'PENSION'
-	OnboardingStatus string    `gorm:"size:20;default:'PENDING'" json:"onboarding_status"`
-	RiskTolerance    string    `gorm:"size:50" json:"risk_tolerance"` // 'Conservative', 'Moderate', 'Aggressive'
-	AccountOfficerID int64     `json:"account_officer_id"`            // Internal staff managing the client
-	AccountOfficer   User      `gorm:"foreignKey:AccountOfficerID" json:"account_officer,omitempty"`
-	CreatedAt        time.Time `json:"created_at"`
-	UpdatedAt        time.Time `json:"updated_at"`
+	ClientID   string `gorm:"type:char(36);primaryKey" json:"client_id"`
+	UserID     *int64 `gorm:"unique" json:"user_id"` // Nullable: Links client to portal login user
+	PortalUser *User  `gorm:"foreignKey:UserID" json:"portal_user,omitempty"`
+	ClientType string `gorm:"size:20;not null" json:"client_type"` // Section 1: 'INDIVIDUAL', 'CORPORATE' or 'PENSION'
+
+	// Section 4: investment objectives and risk profile. The objectives
+	// themselves are the InvestmentGoals rows.
+	RiskTolerance                string `gorm:"size:50" json:"risk_tolerance"`     // 'Conservative', 'Moderate', 'Aggressive'
+	InvestmentHorizon            string `gorm:"size:20" json:"investment_horizon"` // 'SHORT_TERM', 'MEDIUM_TERM', 'LONG_TERM'
+	HasPriorInvestmentExperience bool   `json:"has_prior_investment_experience"`
+	PriorInvestmentExperience    string `gorm:"type:text" json:"prior_investment_experience"`
+
+	// Part B: declaration by the individual client or, for a corporate, its
+	// authorised signatory. The two corporate flags stay false on an individual.
+	DeclarationAccepted          bool    `json:"declaration_accepted"`
+	DeclarationSignatoryName     string  `gorm:"size:255" json:"declaration_signatory_name"`
+	DeclarationSignedOn          *string `gorm:"type:date" json:"declaration_signed_on"`
+	AuthorisedSignatoryConfirmed bool    `json:"authorised_signatory_confirmed"`
+	CompanySealAffixed           bool    `json:"company_seal_affixed"`
+
+	// Part C: terms and conditions of service.
+	TermsAccepted      bool    `json:"terms_accepted"`
+	TermsSignatoryName string  `gorm:"size:255" json:"terms_signatory_name"`
+	TermsSignedOn      *string `gorm:"type:date" json:"terms_signed_on"`
+
+	// Part D: bank use only. The account officer is the staff member who
+	// captured the form; OnboardingStatus carries the approved (ACTIVE) or
+	// declined (REJECTED) decision.
+	AccountOfficerID int64   `json:"account_officer_id"`
+	AccountOfficer   User    `gorm:"foreignKey:AccountOfficerID" json:"account_officer,omitempty"`
+	DateReceived     *string `gorm:"type:date" json:"date_received"`
+	Remarks          string  `gorm:"type:text" json:"remarks"`
+	OnboardingStatus string  `gorm:"size:20;default:'PENDING'" json:"onboarding_status"` // 'PENDING', 'ACTIVE', 'SUSPENDED', 'REJECTED'
+
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 
 	// Sub-relations
 	IndividualDetails *ClientIndividualDetail     `gorm:"foreignKey:ClientID" json:"individual_details,omitempty"`
@@ -123,7 +152,10 @@ type ClientProfile struct {
 	InvestmentGoals   []ClientInvestmentObjective `gorm:"foreignKey:ClientID" json:"investment_goals,omitempty"`
 }
 
-// ClientIndividualDetail for individual client disclosures
+// ClientIndividualDetail is Section 2 of the onboarding form. The KRA PIN and
+// ID number are pointers so a client onboarded before either is known stores
+// NULL rather than "", which would collide with every other blank on the
+// unique index.
 type ClientIndividualDetail struct {
 	DetailID      string `gorm:"type:char(36);primaryKey" json:"detail_id"`
 	ClientID      string `gorm:"type:char(36);unique;not null" json:"client_id"`
@@ -131,40 +163,53 @@ type ClientIndividualDetail struct {
 	// Pointer so an unknown date is stored as NULL; a date column rejects "".
 	DateOfBirth             *string `gorm:"type:date" json:"date_of_birth"`
 	Nationality             string  `gorm:"size:100" json:"nationality"`
-	KRAPIN                  string  `gorm:"column:kra_pin;size:50;unique" json:"kra_pin"`
-	IDPassportNumber        string  `gorm:"size:50;unique" json:"id_passport_number"`
+	KRAPIN                  *string `gorm:"column:kra_pin;size:50;unique" json:"kra_pin"`
+	IDPassportNumber        *string `gorm:"size:50;unique" json:"id_passport_number"`
 	IssuingAuthorityAndDate string  `gorm:"size:255" json:"issuing_authority_and_date"`
 	ResidentialAddress      string  `gorm:"type:text" json:"residential_address"`
 	City                    string  `gorm:"size:100" json:"city"`
 	County                  string  `gorm:"size:100" json:"county"`
+	MailingAddress          string  `gorm:"type:text" json:"mailing_address"` // only when it differs from the residential address
+	MailingCity             string  `gorm:"size:100" json:"mailing_city"`
+	MailingPostalCode       string  `gorm:"size:20" json:"mailing_postal_code"`
 	MobileNumber            string  `gorm:"size:50" json:"mobile_number"`
 	EmailAddress            string  `gorm:"size:255" json:"email_address"`
 	Occupation              string  `gorm:"size:150" json:"occupation"`
 	EmployerName            string  `gorm:"size:150" json:"employer_name"`
+	SourceOfFunds           string  `gorm:"size:255" json:"source_of_funds"` // e.g. Salary, Business Income, Inheritance
 }
 
-// ClientCorporateDetail for corporate client disclosures. A PENSION client
+// ClientCorporateDetail is Section 3 of the onboarding form. A PENSION client
 // keeps its disclosures here too: CompanyName is the scheme's registered name
-// and RegistrationNumber its RBA registration number.
+// and RegistrationNumber its RBA registration number. The registration number
+// and KRA PIN are nullable for the same reason as on the individual row.
 type ClientCorporateDetail struct {
-	CorporateID             string  `gorm:"type:char(36);primaryKey" json:"corporate_id"`
-	ClientID                string  `gorm:"type:char(36);unique;not null" json:"client_id"`
-	CompanyName             string  `gorm:"size:255;not null" json:"company_name"`
-	RegistrationNumber      string  `gorm:"size:100;unique" json:"registration_number"`
-	DateOfIncorporation     *string `gorm:"type:date" json:"date_of_incorporation"`
-	PlaceOfIncorporation    string  `gorm:"size:100" json:"place_of_incorporation"`
-	KRAPIN                  string  `gorm:"column:kra_pin;size:50;unique" json:"kra_pin"`
-	RegisteredOfficeAddress string  `gorm:"type:text" json:"registered_office_address"`
-	PrimaryContactName      string  `gorm:"size:255" json:"primary_contact_name"`
-	PrimaryContactMobile    string  `gorm:"size:50" json:"primary_contact_mobile"`
-	PrimaryContactEmail     string  `gorm:"size:255" json:"primary_contact_email"`
-	NatureOfBusiness        string  `gorm:"size:255" json:"nature_of_business"`
+	CorporateID               string  `gorm:"type:char(36);primaryKey" json:"corporate_id"`
+	ClientID                  string  `gorm:"type:char(36);unique;not null" json:"client_id"`
+	CompanyName               string  `gorm:"size:255;not null" json:"company_name"`
+	RegistrationNumber        *string `gorm:"size:100;unique" json:"registration_number"`
+	DateOfIncorporation       *string `gorm:"type:date" json:"date_of_incorporation"`
+	PlaceOfIncorporation      string  `gorm:"size:100" json:"place_of_incorporation"`
+	KRAPIN                    *string `gorm:"column:kra_pin;size:50;unique" json:"kra_pin"`
+	RegisteredOfficeAddress   string  `gorm:"type:text" json:"registered_office_address"`
+	RegisteredOfficeCity      string  `gorm:"size:100" json:"registered_office_city"`
+	RegisteredOfficeCounty    string  `gorm:"size:100" json:"registered_office_county"`
+	BusinessAddress           string  `gorm:"type:text" json:"business_address"` // only when it differs from the registered office
+	BusinessCity              string  `gorm:"size:100" json:"business_city"`
+	BusinessPostalCode        string  `gorm:"size:20" json:"business_postal_code"`
+	PrimaryContactName        string  `gorm:"size:255" json:"primary_contact_name"`
+	PrimaryContactDesignation string  `gorm:"size:150" json:"primary_contact_designation"`
+	PrimaryContactMobile      string  `gorm:"size:50" json:"primary_contact_mobile"`
+	PrimaryContactEmail       string  `gorm:"size:255" json:"primary_contact_email"`
+	NatureOfBusiness          string  `gorm:"size:255" json:"nature_of_business"`
+	SourceOfFunds             string  `gorm:"size:255" json:"source_of_funds"`
 
 	// Relations
 	BeneficialOwners []CorporateBeneficialOwner `gorm:"foreignKey:CorporateID" json:"beneficial_owners,omitempty"`
 }
 
-// CorporateBeneficialOwner for directors and owners
+// CorporateBeneficialOwner is one director or beneficial owner listed under
+// Section 3. A director who holds no shares has an ownership percentage of 0.
 type CorporateBeneficialOwner struct {
 	OwnerID             string  `gorm:"type:char(36);primaryKey" json:"owner_id"`
 	CorporateID         string  `gorm:"type:char(36);not null" json:"corporate_id"`
@@ -176,14 +221,15 @@ type CorporateBeneficialOwner struct {
 	OwnershipPercentage float64 `gorm:"type:decimal(5,2)" json:"ownership_percentage"`
 }
 
-// ClientBankAccount for fund transfers/disbursements
+// ClientBankAccount is the "Bank Account Details for Fund Transfers" block of
+// Sections 2 and 3: where disbursements and withdrawals are paid to.
 type ClientBankAccount struct {
 	BankAccountID string `gorm:"type:char(36);primaryKey" json:"bank_account_id"`
 	ClientID      string `gorm:"type:char(36);not null" json:"client_id"`
 	BankName      string `gorm:"size:150;not null" json:"bank_name"`
 	AccountName   string `gorm:"size:255;not null" json:"account_name"`
 	AccountNumber string `gorm:"size:100;not null" json:"account_number"`
-	SwiftBICCode  string `gorm:"column:swift_bic_code;size:50" json:"swift_bic_code"`
+	SwiftBICCode  string `gorm:"column:swift_bic_code;size:50" json:"swift_bic_code"` // for international transfers
 	IsPrimary     bool   `gorm:"default:true" json:"is_primary"`
 }
 
@@ -198,11 +244,15 @@ type KycDocumentChecklist struct {
 	VerifiedAt   *time.Time `json:"verified_at"`
 }
 
-// ClientInvestmentObjective handles multi-select risk goals
+// ClientInvestmentObjective is one ticked box under Section 4's "primary
+// investment objectives". Details carries the free text behind "Other (please
+// specify)" and is blank for the named objectives.
 type ClientInvestmentObjective struct {
 	ClientID      string `gorm:"type:char(36);primaryKey" json:"client_id"`
 	ObjectiveName string `gorm:"size:100;primaryKey" json:"objective_name"`
+	Details       string `gorm:"size:255" json:"details,omitempty"`
 }
+
 type Order struct {
 	ID           string  `gorm:"type:char(36);primaryKey" json:"id"`
 	PortfolioID  string  `gorm:"type:char(36);not null;index" json:"portfolio_id"`
