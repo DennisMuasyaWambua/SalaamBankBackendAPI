@@ -515,6 +515,52 @@
           "response": []
         },
         {
+          "name": "Capture pre-existing client (hard-copy file)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const ok = pm.response.code >= 200 && pm.response.code < 300;",
+                  "pm.test('request succeeded', () => pm.expect(ok).to.be.true);",
+                  "if (ok) { pm.collectionVariables.set('clientId', pm.response.json().client_id); }"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"client_type\": \"CORPORATE\",\n  \"onboarding_source\": \"HARD_COPY\",\n  \"legacy_file_reference\": \"HC-0042\",\n  \"original_onboarding_date\": \"2015-03-09\",\n  \"company_name\": \"Legacy Files Ltd\",\n  \"registration_number\": \"CPR-2015-0042\",\n  \"kra_pin\": \"P051234569Z\",\n  \"primary_contact_name\": \"Ali Hassan\",\n  \"primary_contact_mobile\": \"+254711111112\",\n  \"beneficial_owners\": [\n    {\n      \"full_legal_name\": \"Ali Hassan\",\n      \"ownership_percentage\": 100\n    }\n  ],\n  \"risk_tolerance\": \"Conservative\",\n  \"declaration_accepted\": true,\n  \"declaration_signatory_name\": \"Ali Hassan\",\n  \"authorised_signatory_confirmed\": true,\n  \"terms_accepted\": true,\n  \"terms_signatory_name\": \"Ali Hassan\",\n  \"onboarding_status\": \"ACTIVE\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/clients",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "clients"
+              ]
+            },
+            "description": "A client who was onboarded on paper before the system existed. onboarding_source HARD_COPY with the file number and original onboarding date; may be captured ACTIVE without scans (the 98% KYC gate applies to NEW clients only) — KYC monitoring then flags whatever the file is missing. Requires clients:write."
+          },
+          "response": []
+        },
+        {
           "name": "Get client",
           "request": {
             "method": "GET",
@@ -661,6 +707,12 @@
                   "value": "",
                   "type": "text",
                   "description": "Which director, or what an Other document is"
+                },
+                {
+                  "key": "expires_at",
+                  "value": "",
+                  "type": "text",
+                  "description": "YYYY-MM-DD when the copy stops being current (ID expiry, CR12 stale date); blank if it does not expire"
                 }
               ]
             },
@@ -735,6 +787,86 @@
               ]
             },
             "description": "Streams the uploaded copy as an attachment. 404 for an item recorded by link. Requires clients:read."
+          },
+          "response": []
+        },
+        {
+          "name": "Preview KYC document (inline)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/clients/{{clientId}}/documents/{{checklistId}}/preview",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "clients",
+                "{{clientId}}",
+                "documents",
+                "{{checklistId}}",
+                "preview"
+              ]
+            },
+            "description": "A PDF, PNG or JPEG served inline for the client screen's viewer; other types download. Requires clients:read."
+          },
+          "response": []
+        },
+        {
+          "name": "Correct KYC document (expiry / description)",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"expires_at\": \"2031-01-01\",\n  \"description\": \"\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/clients/{{clientId}}/documents/{{checklistId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "clients",
+                "{{clientId}}",
+                "documents",
+                "{{checklistId}}"
+              ]
+            },
+            "description": "Amends a copy's expiry or description; expires_at \"none\" clears it. Requires clients:write."
+          },
+          "response": []
+        },
+        {
+          "name": "Client KYC assessment",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/clients/{{clientId}}/kyc",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "clients",
+                "{{clientId}}",
+                "kyc"
+              ]
+            },
+            "description": "The file scored against the KYC checklist — every requirement, the score against the 98% threshold, and open alerts. Requires clients:read."
           },
           "response": []
         },
@@ -815,6 +947,96 @@
               ]
             },
             "description": "Replaces Section 4's ticked objectives. other_objective is the text behind \"Other (please specify)\". Requires clients:write."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "KYC Monitoring",
+      "description": "Completeness of every client's file, the alerts the daily sweep raises for missing, expiring and expired documents, and a way to run the sweep now.",
+      "item": [
+        {
+          "name": "KYC monitor",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/kyc/monitor?source=&status=",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "kyc",
+                "monitor"
+              ],
+              "query": [
+                {
+                  "key": "source",
+                  "value": "",
+                  "description": "NEW or HARD_COPY"
+                },
+                {
+                  "key": "status",
+                  "value": "",
+                  "description": "COMPLETE, INCOMPLETE or EXPIRED"
+                }
+              ]
+            },
+            "description": "Every client not declined, scored. Requires clients:read."
+          },
+          "response": []
+        },
+        {
+          "name": "KYC alerts",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/kyc/alerts?include_resolved=false",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "kyc",
+                "alerts"
+              ],
+              "query": [
+                {
+                  "key": "include_resolved",
+                  "value": "false"
+                },
+                {
+                  "key": "client_id",
+                  "value": "",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Open alerts, newest first. Requires clients:read."
+          },
+          "response": []
+        },
+        {
+          "name": "Run KYC sweep now",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/kyc/alerts/run",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "kyc",
+                "alerts",
+                "run"
+              ]
+            },
+            "description": "Runs the daily monitoring sweep immediately and reports what it raised, resolved and emailed. Requires clients:verify_kyc."
           },
           "response": []
         }

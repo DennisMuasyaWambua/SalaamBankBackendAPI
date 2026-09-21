@@ -89,11 +89,21 @@ func ListKycDocuments(clientID string) ([]models.KycDocumentChecklist, error) {
 		return nil, err
 	}
 	for i := range items {
-		if items[i].Document != nil {
-			normaliseDocumentDates(items[i].Document)
-		}
+		normaliseKycDocumentDates(&items[i])
 	}
 	return items, nil
+}
+
+// normaliseKycDocumentDates trims the driver's timestamp on the item's expiry
+// and on the stored file's to the plain dates the API documents.
+func normaliseKycDocumentDates(item *models.KycDocumentChecklist) {
+	if item.ExpiresAt != nil {
+		trimmed := normaliseDate(*item.ExpiresAt)
+		item.ExpiresAt = &trimmed
+	}
+	if item.Document != nil {
+		normaliseDocumentDates(item.Document)
+	}
 }
 
 // UploadKycDocument files a copy of a checklist document — dragged onto the
@@ -114,6 +124,10 @@ func UploadKycDocument(ctx context.Context, actor *models.User, clientID string,
 	if documentType == KycDocOther && description == "" {
 		return nil, BadRequest("Say what the document is when the type is Other")
 	}
+	expiresAt, err := optionalDate(upload.ExpiresAt)
+	if err != nil {
+		return nil, err
+	}
 
 	upload.Category = documentType
 	upload.Description = description
@@ -128,6 +142,7 @@ func UploadKycDocument(ctx context.Context, actor *models.User, clientID string,
 		DocumentType: documentType,
 		Description:  description,
 		DocumentID:   &document.ID,
+		ExpiresAt:    expiresAt,
 	}
 	if err := DB.Create(&item).Error; err != nil {
 		if removeErr := DB.Delete(&models.Document{}, "id = ?", document.ID).Error; removeErr != nil {
@@ -141,7 +156,51 @@ func UploadKycDocument(ctx context.Context, actor *models.User, clientID string,
 		return nil, err
 	}
 	item.Document = document
+	normaliseKycDocumentDates(&item)
 	return &item, nil
+}
+
+// KycDocumentUpdate corrects what was recorded about a copy: whose it is,
+// and when it expires. Neither changes the file itself.
+type KycDocumentUpdate struct {
+	Description string `json:"description"`
+	ExpiresAt   string `json:"expires_at"` // YYYY-MM-DD; "none" clears it
+}
+
+// UpdateKycDocument amends a checklist item's description or expiry — the
+// usual case being an ID whose expiry was not captured at upload, which
+// monitoring cannot watch until it is.
+func UpdateKycDocument(clientID, checklistID string, input KycDocumentUpdate) (*models.KycDocumentChecklist, error) {
+	item, err := getKycDocument(clientID, checklistID)
+	if err != nil {
+		return nil, err
+	}
+	updates := map[string]any{}
+	if description := strings.TrimSpace(input.Description); description != "" {
+		updates["description"] = description
+	}
+	switch expires := strings.TrimSpace(input.ExpiresAt); {
+	case strings.EqualFold(expires, "none"):
+		updates["expires_at"] = nil
+	case expires != "":
+		date, err := optionalDate(expires)
+		if err != nil {
+			return nil, err
+		}
+		updates["expires_at"] = *date
+	}
+	if len(updates) > 0 {
+		if err := DB.Model(&models.KycDocumentChecklist{}).
+			Where("checklist_id = ?", item.ChecklistID).Updates(updates).Error; err != nil {
+			return nil, err
+		}
+	}
+	var saved models.KycDocumentChecklist
+	if err := DB.Preload("Document").Where("checklist_id = ?", item.ChecklistID).First(&saved).Error; err != nil {
+		return nil, err
+	}
+	normaliseKycDocumentDates(&saved)
+	return &saved, nil
 }
 
 // OpenKycDocument returns a checklist item's file and a reader over its

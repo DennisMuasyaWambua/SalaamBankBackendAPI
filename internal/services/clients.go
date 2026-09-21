@@ -76,11 +76,19 @@ type ClientSummary struct {
 	AUM               float64 `json:"aum"`
 	DocumentsTotal    int64   `json:"documents_total"`
 	DocumentsVerified int64   `json:"documents_verified"`
+	// KYC completeness, scored the same way the approval gate scores it.
+	KycScore       float64  `json:"kyc_score"`
+	KycStatus      string   `json:"kyc_status"`
+	KycMissing     int      `json:"kyc_missing"`
+	KycExpiring    int      `json:"kyc_expiring"`
+	KycExpired     int      `json:"kyc_expired"`
+	KycOutstanding []string `json:"kyc_outstanding"`
 }
 
 type ClientFilters struct {
 	ClientType string
 	Status     string
+	Source     string // NEW or HARD_COPY
 }
 
 type portfolioRollup struct {
@@ -98,15 +106,18 @@ type documentRollup struct {
 // ListClients returns every client profile with its derived portfolio and KYC
 // figures, aggregated in two grouped queries rather than per row.
 func ListClients(filters ClientFilters) ([]ClientSummary, error) {
-	query := DB.Preload("IndividualDetails").
-		Preload("CorporateDetails").
-		Preload("AccountOfficer")
+	// Everything the KYC assessment reads is loaded, so the register can show
+	// each client's completeness without a query per row.
+	query := clientQuery(DB)
 
 	if filters.ClientType != "" {
 		query = query.Where("client_type = ?", strings.ToUpper(filters.ClientType))
 	}
 	if filters.Status != "" {
 		query = query.Where("onboarding_status = ?", strings.ToUpper(filters.Status))
+	}
+	if filters.Source != "" {
+		query = query.Where("onboarding_source = ?", strings.ToUpper(filters.Source))
 	}
 
 	var profiles []models.ClientProfile
@@ -139,11 +150,13 @@ func ListClients(filters ClientFilters) ([]ClientSummary, error) {
 		documentsByClient[row.ClientID] = row
 	}
 
+	today := time.Now()
 	summaries := make([]ClientSummary, 0, len(profiles))
 	for _, profile := range profiles {
 		normaliseClientDates(&profile)
 		portfolios := portfoliosByClient[profile.ClientID]
 		documents := documentsByClient[profile.ClientID]
+		kyc := AssessKyc(&profile, today)
 
 		summaries = append(summaries, ClientSummary{
 			ClientProfile:     profile,
@@ -152,25 +165,35 @@ func ListClients(filters ClientFilters) ([]ClientSummary, error) {
 			AUM:               portfolios.AUM,
 			DocumentsTotal:    documents.Total,
 			DocumentsVerified: documents.Verified,
+			KycScore:          kyc.Score,
+			KycStatus:         kyc.Status,
+			KycMissing:        kyc.Missing,
+			KycExpiring:       kyc.Expiring,
+			KycExpired:        kyc.Expired,
+			KycOutstanding:    kyc.Outstanding,
 		})
 	}
 
 	return summaries, nil
 }
 
-// GetClient returns one profile with every related record the ERD hangs off it.
-func GetClient(clientID string) (*models.ClientProfile, error) {
-	var profile models.ClientProfile
-	err := DB.Preload("IndividualDetails").
+// clientQuery preloads every record that hangs off a profile — what GetClient
+// returns and what the KYC assessment reads.
+func clientQuery(db *gorm.DB) *gorm.DB {
+	return db.Preload("IndividualDetails").
 		Preload("CorporateDetails.BeneficialOwners").
 		Preload("BankAccounts").
 		Preload("Documents.Document").
 		Preload("InvestmentGoals").
 		Preload("AccountOfficer").
-		Preload("PortalUser").
-		Where("client_id = ?", clientID).
-		First(&profile).Error
+		Preload("PortalUser")
+}
 
+// loadClient reads one fully loaded profile through db, which may be a
+// transaction so the approval gate can score what is about to be committed.
+func loadClient(db *gorm.DB, clientID string) (*models.ClientProfile, error) {
+	var profile models.ClientProfile
+	err := clientQuery(db).Where("client_id = ?", clientID).First(&profile).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, NotFound("Client not found")
@@ -181,11 +204,16 @@ func GetClient(clientID string) (*models.ClientProfile, error) {
 	return &profile, nil
 }
 
+// GetClient returns one profile with every related record the ERD hangs off it.
+func GetClient(clientID string) (*models.ClientProfile, error) {
+	return loadClient(DB, clientID)
+}
+
 // normaliseClientDates trims the timestamp the driver hands back for each
 // date column on the form to the plain date the API documents, so a value
 // read back can be sent again unchanged.
 func normaliseClientDates(profile *models.ClientProfile) {
-	dates := []**string{&profile.DeclarationSignedOn, &profile.TermsSignedOn, &profile.DateReceived}
+	dates := []**string{&profile.DeclarationSignedOn, &profile.TermsSignedOn, &profile.DateReceived, &profile.OriginalOnboardingDate}
 	if profile.IndividualDetails != nil {
 		dates = append(dates, &profile.IndividualDetails.DateOfBirth)
 	}
@@ -199,9 +227,7 @@ func normaliseClientDates(profile *models.ClientProfile) {
 		}
 	}
 	for i := range profile.Documents {
-		if profile.Documents[i].Document != nil {
-			normaliseDocumentDates(profile.Documents[i].Document)
-		}
+		normaliseKycDocumentDates(&profile.Documents[i])
 	}
 }
 
@@ -213,6 +239,14 @@ func normaliseClientDates(profile *models.ClientProfile) {
 type ClientInput struct {
 	// Section 1: client type — INDIVIDUAL, CORPORATE or PENSION.
 	ClientType string `json:"client_type"`
+
+	// How the client is coming onto the system: NEW (the default) for a
+	// client onboarded through this form, HARD_COPY for an existing client
+	// whose paper file is being captured. A hard-copy client can carry the
+	// file number and the date they were first onboarded.
+	OnboardingSource       string `json:"onboarding_source"`
+	LegacyFileReference    string `json:"legacy_file_reference"`
+	OriginalOnboardingDate string `json:"original_onboarding_date"`
 
 	// Section 2: individual client details.
 	FullLegalName           string `json:"full_legal_name"`
@@ -556,6 +590,14 @@ func buildBankAccount(clientID string, input BankAccountInput) (*models.ClientBa
 func applyOnboardingProfile(profile *models.ClientProfile, input ClientInput) error {
 	corporate := profile.ClientType != ClientTypeIndividual
 
+	if err := setChoice(&profile.OnboardingSource, input.OnboardingSource, onboardingSources, "Onboarding source"); err != nil {
+		return err
+	}
+	setText(&profile.LegacyFileReference, input.LegacyFileReference)
+	if err := setDate(&profile.OriginalOnboardingDate, input.OriginalOnboardingDate, "Original onboarding date"); err != nil {
+		return err
+	}
+
 	if err := setChoice(&profile.RiskTolerance, input.RiskTolerance, riskLevels, "Risk tolerance"); err != nil {
 		return err
 	}
@@ -610,6 +652,31 @@ func applyOnboardingProfile(profile *models.ClientProfile, input ClientInput) er
 	return nil
 }
 
+// approving reports whether the input sets the decision to approved.
+func approving(input ClientInput) bool {
+	requested, _ := matchChoice(input.OnboardingStatus, onboardingStatuses)
+	return requested == StatusActive
+}
+
+// enforceKycGate refuses to approve a new client whose file scores below the
+// KYC threshold. It runs inside the transaction that writes the approval, on
+// what that transaction is about to commit, so the decision and the file it
+// was made on are one and the same. A hard-copy client — approved on paper
+// before the system existed — is not gated; monitoring flags their gaps.
+func enforceKycGate(tx *gorm.DB, clientID string) error {
+	profile, err := loadClient(tx, clientID)
+	if err != nil {
+		return err
+	}
+	if profile.OnboardingSource == OnboardingSourceHardCopy {
+		return nil
+	}
+	if assessment := AssessKyc(profile, time.Now()); !assessment.MeetsThreshold {
+		return kycGateError(assessment)
+	}
+	return nil
+}
+
 // onboardingConflict turns a unique-index violation into a 409 naming the
 // identifier that clashed, and passes every other error through.
 func onboardingConflict(err error) error {
@@ -640,6 +707,7 @@ func CreateClient(actor *models.User, input ClientInput) (*models.ClientProfile,
 	profile := models.ClientProfile{
 		ClientID:         uuid.NewString(),
 		ClientType:       clientType,
+		OnboardingSource: OnboardingSourceNew,
 		RiskTolerance:    RiskModerate,
 		OnboardingStatus: StatusPending,
 		AccountOfficerID: actor.ID,
@@ -711,6 +779,9 @@ func CreateClient(actor *models.User, input ClientInput) (*models.ClientProfile,
 				return err
 			}
 		}
+		if approving(input) {
+			return enforceKycGate(tx, profile.ClientID)
+		}
 		return nil
 	})
 	if err != nil {
@@ -776,7 +847,13 @@ func UpdateClient(clientID string, input ClientInput) (*models.ClientProfile, er
 			if err := applyIndividualDetails(&detail, input); err != nil {
 				return err
 			}
-			return tx.Save(&detail).Error
+			if err := tx.Save(&detail).Error; err != nil {
+				return err
+			}
+			if approving(input) {
+				return enforceKycGate(tx, clientID)
+			}
+			return nil
 		}
 
 		var detail models.ClientCorporateDetail
@@ -806,6 +883,9 @@ func UpdateClient(clientID string, input ClientInput) (*models.ClientProfile, er
 					return err
 				}
 			}
+		}
+		if approving(input) {
+			return enforceKycGate(tx, clientID)
 		}
 		return nil
 	})
@@ -837,6 +917,7 @@ type DocumentInput struct {
 	DocumentType string `json:"document_type"`
 	Description  string `json:"description"`
 	DocumentURL  string `json:"document_url"`
+	ExpiresAt    string `json:"expires_at"` // YYYY-MM-DD; blank for a document that does not expire
 }
 
 func AddDocument(clientID string, input DocumentInput) (*models.KycDocumentChecklist, error) {
@@ -852,6 +933,10 @@ func AddDocument(clientID string, input DocumentInput) (*models.KycDocumentCheck
 	if documentType == KycDocOther && description == "" {
 		return nil, BadRequest("Say what the document is when the type is Other")
 	}
+	expiresAt, err := optionalDate(input.ExpiresAt)
+	if err != nil {
+		return nil, err
+	}
 
 	document := models.KycDocumentChecklist{
 		ChecklistID:  uuid.NewString(),
@@ -859,6 +944,7 @@ func AddDocument(clientID string, input DocumentInput) (*models.KycDocumentCheck
 		DocumentType: documentType,
 		Description:  description,
 		DocumentURL:  strings.TrimSpace(input.DocumentURL),
+		ExpiresAt:    expiresAt,
 	}
 	if err := DB.Create(&document).Error; err != nil {
 		return nil, err

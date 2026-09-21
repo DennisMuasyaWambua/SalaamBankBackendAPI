@@ -23,7 +23,7 @@ its test script stores the bearer token in the `token` variable and every other 
 it. **Create client**, **Create portfolio** and **Create order** likewise store the ids they
 create, so the follow-up requests work without editing anything by hand.
 
-71 requests across 9 folders, each noting the permission its caller's role must grant.
+78 requests across 10 folders, each noting the permission its caller's role must grant.
 
 The Accounting folder's capture requests store the transaction id they create, so **Post
 transaction** and **Reverse transaction** work without editing anything. Posting needs a
@@ -190,7 +190,41 @@ The checklist depends on the client type, and a type that is not on it is refuse
 
 The same type may be filed more than once (the front and back of an ID). `Other` needs a
 `description`. A verified item cannot be removed: the sign-off is what the KYC figures on the
-register count.
+register count. A copy carries an `expires_at` — an ID's expiry, the date a CR12 goes stale —
+which is what monitoring watches; `PATCH …/documents/{checklistID}` corrects it after the fact.
+`GET …/documents/{checklistID}/preview` serves a PDF or image inline for the client screen's
+viewer.
+
+### KYC completeness, the approval gate and monitoring
+
+`internal/services/kyc.go` scores a client's file against the requirements the form and the
+checklist set out — the identity fields of Section 2 or 3, the bank account, Section 4, the
+Part B and C signatures, and the documents: a KRA PIN certificate and ID copy for an
+individual; a KRA PIN certificate, CR12 and one ID per listed director for a company or
+scheme. `GET /api/clients/{id}/kyc` returns the line-by-line assessment; the register carries
+`kyc_score` and `kyc_status` per row.
+
+- **A new client is approved only at 98%.** `onboarding_status: ACTIVE` is refused below
+  `KycApprovalThreshold` and the 400 names what is outstanding. With 18 requirements on an
+  individual's file, one missing document (94.4%) is enough to hold approval. The check runs
+  inside the transaction that writes the approval, on what it is about to commit. Since copies
+  are uploaded after the profile exists, the flow is: create PENDING → file the copies →
+  PATCH to ACTIVE.
+- **A pre-existing client is captured from the hard-copy file, not gated.** `onboarding_source:
+  HARD_COPY` with `legacy_file_reference` and `original_onboarding_date`; they were approved on
+  paper before the system existed, so they may be captured ACTIVE with nothing scanned, and
+  monitoring flags what the file lacks. `GET /api/clients?source=HARD_COPY` lists them.
+- **A document has a life.** Missing, current, `EXPIRING` (within 30 days — still counts as
+  met, but flagged) or `EXPIRED` (does not count). The best copy filed under a type decides
+  the requirement, so a renewed ID beside an expired one carries it. Directors' ID copies are
+  matched to directors by the name in `description`, unnamed ones in order.
+- **Monitoring sweeps daily** (`StartKycMonitor` in `main.go`, and `POST /api/kyc/alerts/run`
+  on demand). Every approved client and every hard-copy client is scored — a new client still
+  PENDING is left alone until the form is done — and one open `KycAlert` is kept per required
+  document that is missing, expiring or expired. When a document's state moves on the old alert
+  is resolved and a new one raised; when the requirement is met the alert resolves. The account
+  officer is emailed once per sweep per client about anything new (logged when SMTP is unset).
+  `GET /api/kyc/monitor` is the screen; `GET /api/kyc/alerts` the findings.
 
 ## Two things that look like bugs and are not
 

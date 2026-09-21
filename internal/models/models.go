@@ -112,6 +112,15 @@ type ClientProfile struct {
 	PortalUser *User  `gorm:"foreignKey:UserID" json:"portal_user,omitempty"`
 	ClientType string `gorm:"size:20;not null" json:"client_type"` // Section 1: 'INDIVIDUAL', 'CORPORATE' or 'PENSION'
 
+	// How the client came onto the system: onboarded through this form (NEW),
+	// or an existing client whose hard-copy file was captured after the fact
+	// (HARD_COPY). A hard-copy client was approved on paper long before the
+	// system existed, so the KYC threshold that gates a new approval does not
+	// bar them; KYC monitoring flags whatever their file is missing instead.
+	OnboardingSource       string  `gorm:"size:20;not null;default:'NEW'" json:"onboarding_source"`
+	LegacyFileReference    string  `gorm:"size:100" json:"legacy_file_reference"` // the hard-copy file number
+	OriginalOnboardingDate *string `gorm:"type:date" json:"original_onboarding_date"`
+
 	// Section 4: investment objectives and risk profile. The objectives
 	// themselves are the InvestmentGoals rows.
 	RiskTolerance                string `gorm:"size:50" json:"risk_tolerance"`     // 'Conservative', 'Moderate', 'Aggressive'
@@ -242,13 +251,43 @@ type KycDocumentChecklist struct {
 	ClientID     string `gorm:"type:char(36);not null;index" json:"client_id"`
 	DocumentType string `gorm:"size:100;not null" json:"document_type"` // e.g. 'KRA PIN Certificate', 'CR12'
 	// What distinguishes this copy, such as which director's ID it is.
-	Description string     `gorm:"size:255" json:"description"`
-	DocumentURL string     `gorm:"size:500" json:"document_url"`
-	DocumentID  *string    `gorm:"type:char(36);index" json:"document_id"`
-	Document    *Document  `gorm:"foreignKey:DocumentID" json:"document,omitempty"`
-	IsVerified  bool       `gorm:"default:false" json:"is_verified"`
-	VerifiedBy  *int64     `json:"verified_by"`
-	VerifiedAt  *time.Time `json:"verified_at"`
+	Description string    `gorm:"size:255" json:"description"`
+	DocumentURL string    `gorm:"size:500" json:"document_url"`
+	DocumentID  *string   `gorm:"type:char(36);index" json:"document_id"`
+	Document    *Document `gorm:"foreignKey:DocumentID" json:"document,omitempty"`
+	// When the document stops being current — an ID or passport's expiry, the
+	// date a CR12 is considered stale. NULL for one that does not expire, such
+	// as a KRA PIN certificate. KYC monitoring reads this.
+	ExpiresAt  *string    `gorm:"type:date" json:"expires_at"`
+	IsVerified bool       `gorm:"default:false" json:"is_verified"`
+	VerifiedBy *int64     `json:"verified_by"`
+	VerifiedAt *time.Time `json:"verified_at"`
+}
+
+// KYC alert kinds, in the order a document passes through them.
+const (
+	KycAlertMissing  = "MISSING"
+	KycAlertExpiring = "EXPIRING"
+	KycAlertExpired  = "EXPIRED"
+)
+
+// KycAlert is one open finding of KYC monitoring: a required document a
+// client's file is missing, or one that is about to expire or has. One open
+// alert exists per client, requirement and kind; the sweep resolves it once
+// the requirement is met again, and records when the account officer was
+// told.
+type KycAlert struct {
+	ID               string     `gorm:"type:char(36);primaryKey" json:"id"`
+	ClientID         string     `gorm:"type:char(36);not null;index" json:"client_id"`
+	RequirementKey   string     `gorm:"size:150;not null" json:"requirement_key"`
+	RequirementLabel string     `gorm:"size:255" json:"requirement_label"`
+	Kind             string     `gorm:"size:20;not null" json:"kind"` // MISSING, EXPIRING, EXPIRED
+	Message          string     `gorm:"type:text" json:"message"`
+	AccountOfficerID int64      `json:"account_officer_id"`
+	NotifiedAt       *time.Time `json:"notified_at"` // when the account officer was emailed
+	ResolvedAt       *time.Time `json:"resolved_at"`
+	CreatedAt        time.Time  `json:"created_at"`
+	UpdatedAt        time.Time  `json:"updated_at"`
 }
 
 // ClientInvestmentObjective is one ticked box under Section 4's "primary

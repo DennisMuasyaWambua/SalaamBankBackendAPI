@@ -23,6 +23,7 @@ func RegisterRoutes(r *chi.Mux) {
 		registerAuthRoutes(r)
 		registerDashboardRoutes(r)
 		registerClientRoutes(r)
+		registerKycRoutes(r)
 		registerPortfolioRoutes(r)
 		registerCustodianRoutes(r)
 		registerOrderRoutes(r)
@@ -191,13 +192,35 @@ func registerClientRoutes(r chi.Router) {
 				Post("/documents", handlers.AddDocumentHandler)
 			r.With(auth.RequirePermission(services.PermClientsRead)).
 				Get("/documents/{checklistID}/download", handlers.DownloadClientDocumentHandler)
+			r.With(auth.RequirePermission(services.PermClientsRead)).
+				Get("/documents/{checklistID}/preview", handlers.PreviewClientDocumentHandler)
+			r.With(auth.RequirePermission(services.PermClientsWrite)).
+				Patch("/documents/{checklistID}", handlers.UpdateClientDocumentHandler)
 			r.With(auth.RequirePermission(services.PermClientsWrite)).
 				Delete("/documents/{checklistID}", handlers.DeleteClientDocumentHandler)
 			r.With(auth.RequirePermission(services.PermClientsVerifyKYC)).
 				Post("/documents/{checklistID}/verify", handlers.VerifyDocumentHandler)
+			// The file scored against the KYC checklist, with open alerts.
+			r.With(auth.RequirePermission(services.PermClientsRead)).
+				Get("/kyc", handlers.ClientKycHandler)
 			r.With(auth.RequirePermission(services.PermClientsWrite)).
 				Put("/objectives", handlers.SetObjectivesHandler)
 		})
+	})
+}
+
+// KYC monitoring: every client's completeness in one table, the alerts the
+// sweep has raised, and a way to run the sweep now. Running it is a
+// compliance act, so it sits with the verification permission.
+func registerKycRoutes(r chi.Router) {
+	r.Route("/kyc", func(r chi.Router) {
+		r.Use(auth.Authenticate)
+		r.With(auth.RequirePermission(services.PermClientsRead)).
+			Get("/monitor", handlers.KycMonitorHandler)
+		r.With(auth.RequirePermission(services.PermClientsRead)).
+			Get("/alerts", handlers.KycAlertsHandler)
+		r.With(auth.RequirePermission(services.PermClientsVerifyKYC)).
+			Post("/alerts/run", handlers.RunKycSweepHandler)
 	})
 }
 

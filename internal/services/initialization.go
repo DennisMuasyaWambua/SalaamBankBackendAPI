@@ -48,6 +48,7 @@ func SynchronizeDatabase() {
 		&models.CorporateBeneficialOwner{},
 		&models.ClientBankAccount{},
 		&models.KycDocumentChecklist{},
+		&models.KycAlert{},
 		&models.ClientInvestmentObjective{},
 		&models.Custodian{},
 		&models.Portfolio{},

@@ -45,6 +45,8 @@ tags:
     description: Sign-up, sign-in and the Microsoft (Entra ID) round-trip.
   - name: Dashboard
   - name: Clients
+  - name: KYC
+    description: KYC completeness, the approval threshold and document monitoring.
     description: Client profiles and the KYC records hanging off them.
   - name: Portfolios
     description: |
@@ -335,6 +337,10 @@ paths:
         - name: status
           in: query
           schema: { type: string, enum: [PENDING, ACTIVE, SUSPENDED, REJECTED] }
+        - name: source
+          in: query
+          description: NEW for clients onboarded through the form, HARD_COPY for pre-existing clients captured from paper files.
+          schema: { $ref: "#/components/schemas/OnboardingSource" }
       responses:
         "200":
           description: Clients
@@ -360,6 +366,15 @@ paths:
         `company_name`) is mandatory — a form can be captured before every
         blank is known and completed later with PATCH. See `ClientForm` for
         the rules on each field.
+
+        **Approval is gated on KYC.** `onboarding_status: ACTIVE` is refused
+        until the file scores at least 98% against the KYC checklist (see
+        `GET /api/clients/{id}/kyc`), and since the documents are uploaded
+        after the profile exists, a new client is created PENDING, has its
+        copies filed, and is then approved with PATCH. The 400 names what is
+        outstanding. A **pre-existing client** captured from a hard-copy file
+        (`onboarding_source: HARD_COPY`) was approved on paper before the
+        system existed and is not gated; KYC monitoring flags their gaps.
       requestBody:
         required: true
         content:
@@ -406,7 +421,9 @@ paths:
         replace their lists when sent. `client_type` cannot change, and
         `bank_account` is ignored here — use the bank-accounts route. Approving
         (`onboarding_status: ACTIVE`) is refused until the declaration and the
-        terms have been accepted. Requires `clients:write`.
+        terms have been accepted and, for a client onboarded through the
+        system, the file scores at least 98% on the KYC checklist. Requires
+        `clients:write`.
       requestBody:
         required: true
         content:
@@ -507,6 +524,10 @@ paths:
                 file: { type: string, format: binary }
                 document_type: { $ref: "#/components/schemas/KycDocumentType" }
                 description: { type: string, example: Ali Hassan — director }
+                expires_at:
+                  type: string
+                  format: date
+                  description: When the document stops being current — an ID's expiry, the date a CR12 goes stale. Leave blank for one that does not expire. KYC monitoring watches it.
           application/json:
             schema:
               type: object
@@ -515,6 +536,7 @@ paths:
                 document_type: { $ref: "#/components/schemas/KycDocumentType" }
                 description: { type: string }
                 document_url: { type: string, example: https://files.internal/kyc/cr12.pdf }
+                expires_at: { type: string, format: date }
       responses:
         "201":
           description: Checklist item recorded
@@ -534,6 +556,32 @@ paths:
     parameters:
       - { name: clientID, in: path, required: true, schema: { type: string, format: uuid } }
       - { name: checklistID, in: path, required: true, schema: { type: string, format: uuid } }
+    patch:
+      tags: [Clients]
+      summary: Correct a KYC checklist item
+      description: |
+        Amends the description or the expiry of a copy already on file —
+        typically an ID whose expiry was not captured at upload, which
+        monitoring cannot watch until it is. `expires_at: "none"` clears the
+        expiry. Requires `clients:write`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                description: { type: string }
+                expires_at: { type: string, example: "2031-01-01", description: "YYYY-MM-DD, or \"none\" to clear." }
+      responses:
+        "200":
+          description: Updated item
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/KycDocument" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
     delete:
       tags: [Clients]
       summary: Remove a KYC checklist item
@@ -571,6 +619,116 @@ paths:
               schema: { type: string, format: binary }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/clients/{clientID}/documents/{checklistID}/preview:
+    parameters:
+      - { name: clientID, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: checklistID, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [Clients]
+      summary: Preview the copy on file in the browser
+      description: |
+        Requires `clients:read`. A PDF, PNG or JPEG is served inline — with
+        sniffing disabled — so the client screen can show it in a frame; any
+        other type is served as a download, as the download route would.
+      responses:
+        "200":
+          description: The file
+          content:
+            application/pdf: { schema: { type: string, format: binary } }
+            image/png: { schema: { type: string, format: binary } }
+            image/jpeg: { schema: { type: string, format: binary } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/clients/{clientID}/kyc:
+    parameters:
+      - { name: clientID, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [KYC]
+      summary: The client's file scored against the KYC checklist
+      description: |
+        Every requirement — identity fields, signatures and documents — with
+        whether the file meets it, the resulting score against the 98%
+        approval threshold, and the client's open alerts. Requires
+        `clients:read`.
+      responses:
+        "200":
+          description: Assessment
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ClientKyc" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/kyc/monitor:
+    get:
+      tags: [KYC]
+      summary: KYC monitoring
+      description: |
+        Every client not declined, scored: completeness, what is outstanding,
+        how many documents are missing, expiring within 30 days or expired,
+        and the open alerts. Requires `clients:read`.
+      parameters:
+        - name: source
+          in: query
+          schema: { $ref: "#/components/schemas/OnboardingSource" }
+        - name: status
+          in: query
+          schema: { $ref: "#/components/schemas/KycStatus" }
+      responses:
+        "200":
+          description: One row per client
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/KycMonitorRow" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/kyc/alerts:
+    get:
+      tags: [KYC]
+      summary: KYC alerts
+      description: |
+        The findings of the monitoring sweep: a required document missing,
+        expiring or expired. Open ones by default. Requires `clients:read`.
+      parameters:
+        - name: client_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: include_resolved
+          in: query
+          schema: { type: boolean, default: false }
+      responses:
+        "200":
+          description: Alerts, newest first
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/KycAlert" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/kyc/alerts/run:
+    post:
+      tags: [KYC]
+      summary: Run the monitoring sweep now
+      description: |
+        The sweep runs daily on its own; this runs it immediately. It scores
+        every approved client and every hard-copy client (a new client still
+        PENDING is left alone until the form is done), opens an alert for each
+        required document that is missing, expiring within 30 days or
+        expired, resolves alerts whose requirement has since been met, and
+        emails the account officer once per client about anything new.
+        Requires `clients:verify_kyc`.
+      responses:
+        "200":
+          description: What the sweep did
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/KycSweepSummary" }
+        "403": { $ref: "#/components/responses/Forbidden" }
 
   /api/clients/{clientID}/documents/{checklistID}/verify:
     parameters:
@@ -2451,6 +2609,11 @@ components:
         both accepted, and for a corporate `authorised_signatory_confirmed` too.
       properties:
         client_type: { type: string, enum: [INDIVIDUAL, CORPORATE, PENSION] }
+        onboarding_source:
+          allOf: [{ $ref: "#/components/schemas/OnboardingSource" }]
+          default: NEW
+        legacy_file_reference: { type: string, example: HC-0042, description: The hard-copy file number of a pre-existing client. }
+        original_onboarding_date: { type: string, format: date, description: When a pre-existing client was first onboarded on paper. }
 
         full_legal_name: { type: string, example: Amina Yusuf, description: "Section 2. Required for an individual." }
         date_of_birth: { type: string, format: date }
@@ -2537,6 +2700,9 @@ components:
         client_id: { type: string, format: uuid }
         user_id: { type: integer, format: int64, nullable: true }
         client_type: { type: string, enum: [INDIVIDUAL, CORPORATE, PENSION] }
+        onboarding_source: { $ref: "#/components/schemas/OnboardingSource" }
+        legacy_file_reference: { type: string }
+        original_onboarding_date: { type: string, format: date, nullable: true }
         risk_tolerance: { $ref: "#/components/schemas/RiskTolerance" }
         investment_horizon:
           nullable: true
@@ -2585,6 +2751,14 @@ components:
             aum: { type: number, format: double }
             documents_total: { type: integer, format: int64 }
             documents_verified: { type: integer, format: int64 }
+            kyc_score: { type: number, format: double, description: Percent of KYC requirements met. }
+            kyc_status: { $ref: "#/components/schemas/KycStatus" }
+            kyc_missing: { type: integer }
+            kyc_expiring: { type: integer }
+            kyc_expired: { type: integer }
+            kyc_outstanding:
+              type: array
+              items: { type: string }
 
     IndividualDetail:
       type: object
@@ -2682,6 +2856,7 @@ components:
           nullable: true
           description: The uploaded copy, when there is one.
           allOf: [{ $ref: "#/components/schemas/Document" }]
+        expires_at: { type: string, format: date, nullable: true, description: When the copy stops being current; null for one that does not expire. }
         is_verified: { type: boolean }
         verified_by: { type: integer, format: int64, nullable: true }
         verified_at: { type: string, format: date-time, nullable: true }
@@ -2734,6 +2909,114 @@ components:
             portfolios:
               type: integer
               description: Portfolios that name this custodian.
+
+    OnboardingSource:
+      type: string
+      description: NEW — onboarded through the system's form. HARD_COPY — a pre-existing client whose paper file was captured after the fact; not gated on KYC for approval, but monitored.
+      enum: [NEW, HARD_COPY]
+
+    KycStatus:
+      type: string
+      description: COMPLETE — at or above the threshold. INCOMPLETE — below it. EXPIRED — a required document has expired.
+      enum: [COMPLETE, INCOMPLETE, EXPIRED]
+
+    KycRequirement:
+      type: object
+      properties:
+        key: { type: string, example: "document:cr12" }
+        label: { type: string, example: CR12 }
+        kind: { type: string, enum: [FIELD, SIGNATURE, DOCUMENT] }
+        status:
+          type: string
+          enum: [MET, MISSING, EXPIRING, EXPIRED]
+          description: EXPIRING still counts as met, but the document runs out within 30 days.
+        detail: { type: string, description: For a document, the file name of the copy that meets it. }
+        expires_at: { type: string, format: date, nullable: true }
+        checklist_id: { type: string, format: uuid, description: The checklist item that meets a document requirement. }
+
+    KycAssessment:
+      type: object
+      description: A client's file scored against the requirements the onboarding form and the Part D checklist set out.
+      properties:
+        client_id: { type: string, format: uuid }
+        client_name: { type: string }
+        client_type: { type: string }
+        onboarding_source: { $ref: "#/components/schemas/OnboardingSource" }
+        onboarding_status: { $ref: "#/components/schemas/OnboardingStatus" }
+        account_officer_id: { type: integer, format: int64 }
+        score: { type: number, format: double, example: 94.4 }
+        threshold: { type: number, format: double, example: 98 }
+        meets_threshold: { type: boolean }
+        status: { $ref: "#/components/schemas/KycStatus" }
+        met: { type: integer }
+        total: { type: integer }
+        missing: { type: integer }
+        expiring: { type: integer }
+        expired: { type: integer }
+        outstanding:
+          type: array
+          description: Labels of everything not met, documents first.
+          items: { type: string }
+        requirements:
+          type: array
+          items: { $ref: "#/components/schemas/KycRequirement" }
+        assessed_on: { type: string, format: date }
+
+    ClientKyc:
+      allOf:
+        - $ref: "#/components/schemas/KycAssessment"
+        - type: object
+          properties:
+            alerts:
+              type: array
+              items: { $ref: "#/components/schemas/KycAlert" }
+
+    KycAlert:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        client_id: { type: string, format: uuid }
+        requirement_key: { type: string }
+        requirement_label: { type: string }
+        kind: { type: string, enum: [MISSING, EXPIRING, EXPIRED] }
+        message: { type: string, example: "Legacy Files Ltd: CR12 expired on 2026-01-01" }
+        account_officer_id: { type: integer, format: int64 }
+        notified_at: { type: string, format: date-time, nullable: true, description: When the account officer was emailed. }
+        resolved_at: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    KycMonitorRow:
+      type: object
+      properties:
+        client_id: { type: string, format: uuid }
+        client_name: { type: string }
+        client_type: { type: string }
+        onboarding_source: { $ref: "#/components/schemas/OnboardingSource" }
+        onboarding_status: { $ref: "#/components/schemas/OnboardingStatus" }
+        legacy_file_reference: { type: string }
+        account_officer_name: { type: string }
+        score: { type: number, format: double }
+        status: { $ref: "#/components/schemas/KycStatus" }
+        met: { type: integer }
+        total: { type: integer }
+        missing: { type: integer }
+        expiring: { type: integer }
+        expired: { type: integer }
+        outstanding:
+          type: array
+          items: { type: string }
+        open_alerts: { type: integer }
+        last_alert_at: { type: string, format: date-time, nullable: true }
+
+    KycSweepSummary:
+      type: object
+      properties:
+        ran_at: { type: string, format: date-time }
+        clients_checked: { type: integer }
+        alerts_raised: { type: integer }
+        alerts_resolved: { type: integer }
+        emails_sent: { type: integer, description: Counted only when SMTP is configured; otherwise the message is logged. }
 
     Document:
       type: object
