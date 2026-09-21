@@ -233,15 +233,22 @@ type ClientBankAccount struct {
 	IsPrimary     bool   `gorm:"default:true" json:"is_primary"`
 }
 
-// KycDocumentChecklist tracks compliance checklist items
+// KycDocumentChecklist is one item of the Part D documents checklist: which
+// document it is, the copy on file, and who verified it. The copy is either
+// an upload in the document store (DocumentID) or, for a copy held elsewhere,
+// a link (DocumentURL).
 type KycDocumentChecklist struct {
-	ChecklistID  string     `gorm:"type:char(36);primaryKey" json:"checklist_id"`
-	ClientID     string     `gorm:"type:char(36);not null" json:"client_id"`
-	DocumentType string     `gorm:"size:100;not null" json:"document_type"` // e.g., 'National ID', 'KRA PIN'
-	DocumentURL  string     `gorm:"size:500" json:"document_url"`
-	IsVerified   bool       `gorm:"default:false" json:"is_verified"`
-	VerifiedBy   *int64     `json:"verified_by"`
-	VerifiedAt   *time.Time `json:"verified_at"`
+	ChecklistID  string `gorm:"type:char(36);primaryKey" json:"checklist_id"`
+	ClientID     string `gorm:"type:char(36);not null;index" json:"client_id"`
+	DocumentType string `gorm:"size:100;not null" json:"document_type"` // e.g. 'KRA PIN Certificate', 'CR12'
+	// What distinguishes this copy, such as which director's ID it is.
+	Description string     `gorm:"size:255" json:"description"`
+	DocumentURL string     `gorm:"size:500" json:"document_url"`
+	DocumentID  *string    `gorm:"type:char(36);index" json:"document_id"`
+	Document    *Document  `gorm:"foreignKey:DocumentID" json:"document,omitempty"`
+	IsVerified  bool       `gorm:"default:false" json:"is_verified"`
+	VerifiedBy  *int64     `json:"verified_by"`
+	VerifiedAt  *time.Time `json:"verified_at"`
 }
 
 // ClientInvestmentObjective is one ticked box under Section 4's "primary
@@ -341,6 +348,7 @@ type IPSMandate struct {
 const (
 	DocumentOwnerOrder    = "ORDER"
 	DocumentOwnerProperty = "PROPERTY"
+	DocumentOwnerClient   = "CLIENT" // KYC copies: ID, KRA PIN certificate, CR12
 )
 
 type Document struct {

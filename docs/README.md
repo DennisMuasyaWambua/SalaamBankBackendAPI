@@ -23,7 +23,7 @@ its test script stores the bearer token in the `token` variable and every other 
 it. **Create client**, **Create portfolio** and **Create order** likewise store the ids they
 create, so the follow-up requests work without editing anything by hand.
 
-66 requests across 9 folders, each noting the permission its caller's role must grant.
+71 requests across 9 folders, each noting the permission its caller's role must grant.
 
 The Accounting folder's capture requests store the transaction id they create, so **Post
 transaction** and **Reverse transaction** work without editing anything. Posting needs a
@@ -169,6 +169,28 @@ The rules that fall out of the form:
   the rows together may not exceed 100; a director with no shares is 0.
 - **Dates are `YYYY-MM-DD` both ways.** They read back the way they were sent, so a `GET` can be
   edited and sent as a `PATCH` unchanged.
+
+### Documents checklist (Part D)
+
+`POST /api/clients/{id}/documents` files a copy of a checklist document. Sent as multipart — a
+`file` part (PDF, Word, Excel, PNG or JPEG, 20 MB max), `document_type` and, where it matters,
+a `description` — the copy goes into the **document store** under `clients/<client id>/` (the
+same store the order and property paperwork uses, see below) and the checklist item points at
+it; `GET …/documents/{checklistID}/download` serves it back. Sent as JSON with a `document_url`,
+the item records a copy held elsewhere. `GET …/documents` lists the checklist, `DELETE
+…/documents/{checklistID}` removes an item and its file, and `POST …/verify` signs it off as
+before. `GET /api/clients/{id}` embeds the file on each item as `document`.
+
+The checklist depends on the client type, and a type that is not on it is refused:
+
+| Client | Checklist |
+| --- | --- |
+| Individual | `KRA PIN Certificate`, `National ID / Passport`, `Other` |
+| Corporate, pension scheme | `KRA PIN Certificate`, `CR12`, `Director / Beneficial Owner ID` (one item per director, named in `description`), `Other` |
+
+The same type may be filed more than once (the front and back of an ID). `Other` needs a
+`description`. A verified item cannot be removed: the sign-off is what the KYC figures on the
+register count.
 
 ## Two things that look like bugs and are not
 

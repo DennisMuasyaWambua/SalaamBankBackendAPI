@@ -164,7 +164,7 @@ func GetClient(clientID string) (*models.ClientProfile, error) {
 	err := DB.Preload("IndividualDetails").
 		Preload("CorporateDetails.BeneficialOwners").
 		Preload("BankAccounts").
-		Preload("Documents").
+		Preload("Documents.Document").
 		Preload("InvestmentGoals").
 		Preload("AccountOfficer").
 		Preload("PortalUser").
@@ -196,6 +196,11 @@ func normaliseClientDates(profile *models.ClientProfile) {
 		if *date != nil {
 			trimmed := normaliseDate(**date)
 			*date = &trimmed
+		}
+	}
+	for i := range profile.Documents {
+		if profile.Documents[i].Document != nil {
+			normaliseDocumentDates(profile.Documents[i].Document)
 		}
 	}
 }
@@ -825,23 +830,34 @@ func AddBankAccount(clientID string, input BankAccountInput) (*models.ClientBank
 	return account, nil
 }
 
+// DocumentInput records a checklist document whose copy is held elsewhere,
+// by link. A copy to be kept in the document store is uploaded instead — see
+// UploadKycDocument.
 type DocumentInput struct {
 	DocumentType string `json:"document_type"`
+	Description  string `json:"description"`
 	DocumentURL  string `json:"document_url"`
 }
 
 func AddDocument(clientID string, input DocumentInput) (*models.KycDocumentChecklist, error) {
-	if _, err := GetClient(clientID); err != nil {
+	profile, err := getClientProfile(clientID)
+	if err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(input.DocumentType) == "" {
-		return nil, BadRequest("Document type is required")
+	documentType, err := matchKycDocumentType(profile.ClientType, input.DocumentType)
+	if err != nil {
+		return nil, err
+	}
+	description := strings.TrimSpace(input.Description)
+	if documentType == KycDocOther && description == "" {
+		return nil, BadRequest("Say what the document is when the type is Other")
 	}
 
 	document := models.KycDocumentChecklist{
 		ChecklistID:  uuid.NewString(),
 		ClientID:     clientID,
-		DocumentType: strings.TrimSpace(input.DocumentType),
+		DocumentType: documentType,
+		Description:  description,
 		DocumentURL:  strings.TrimSpace(input.DocumentURL),
 	}
 	if err := DB.Create(&document).Error; err != nil {

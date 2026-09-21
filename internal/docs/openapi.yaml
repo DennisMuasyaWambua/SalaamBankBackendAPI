@@ -459,28 +459,118 @@ paths:
   /api/clients/{clientID}/documents:
     parameters:
       - { name: clientID, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [Clients]
+      summary: The client's KYC documents checklist
+      description: |
+        Part D documents checklist: each item with the copy on file. Requires
+        `clients:read`.
+      responses:
+        "200":
+          description: Checklist items
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/KycDocument" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
     post:
       tags: [Clients]
-      summary: Add a KYC checklist item
-      description: "Requires `clients:write`."
+      summary: File a KYC document
+      description: |
+        Adds an item to the Part D documents checklist. Requires `clients:write`.
+
+        **Upload the copy** (multipart): a `file` part — PDF, Word, Excel, PNG
+        or JPEG, 20 MB max — with `document_type` and, for a director's ID or
+        an `Other` document, a `description` saying whose or what it is. The
+        file goes to the document store under the client and the item points
+        at it; download it from `…/documents/{checklistID}/download`.
+
+        **Record a copy held elsewhere** (JSON): `document_type`,
+        `description` and a `document_url`.
+
+        `document_type` must be on the client's checklist, matched ignoring
+        case and punctuation: an individual's is `KRA PIN Certificate`,
+        `National ID / Passport`, `Other`; a corporate's or pension scheme's is
+        `KRA PIN Certificate`, `CR12`, `Director / Beneficial Owner ID`
+        (one item per director, named in `description`), `Other`. The same
+        type may be filed more than once — the front and back of an ID, say.
       requestBody:
         required: true
         content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file, document_type]
+              properties:
+                file: { type: string, format: binary }
+                document_type: { $ref: "#/components/schemas/KycDocumentType" }
+                description: { type: string, example: Ali Hassan — director }
           application/json:
             schema:
               type: object
               required: [document_type]
               properties:
-                document_type: { type: string, example: National ID }
-                document_url: { type: string }
+                document_type: { $ref: "#/components/schemas/KycDocumentType" }
+                description: { type: string }
+                document_url: { type: string, example: https://files.internal/kyc/cr12.pdf }
       responses:
         "201":
-          description: Document recorded
+          description: Checklist item recorded
           content:
             application/json:
               schema: { $ref: "#/components/schemas/KycDocument" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "413":
+          description: The file is over 20 MB
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+
+  /api/clients/{clientID}/documents/{checklistID}:
+    parameters:
+      - { name: clientID, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: checklistID, in: path, required: true, schema: { type: string, format: uuid } }
+    delete:
+      tags: [Clients]
+      summary: Remove a KYC checklist item
+      description: |
+        Removes the item and the uploaded copy behind it. A verified item
+        cannot be removed — it has been signed off. Requires `clients:write`.
+      responses:
+        "204": { description: Removed }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: The item is verified
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+
+  /api/clients/{clientID}/documents/{checklistID}/download:
+    parameters:
+      - { name: clientID, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: checklistID, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [Clients]
+      summary: Download the copy on file
+      description: |
+        Requires `clients:read`. Served as an attachment with the stored content
+        type and original file name, never inline, with sniffing disabled. An
+        item recorded by link has no copy to download (404).
+      responses:
+        "200":
+          description: The file
+          headers:
+            Content-Disposition: { schema: { type: string, example: 'attachment; filename="cr12.pdf"' } }
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
 
   /api/clients/{clientID}/documents/{checklistID}/verify:
     parameters:
@@ -2570,13 +2660,28 @@ components:
         swift_bic_code: { type: string }
         is_primary: { type: boolean }
 
+    KycDocumentType:
+      type: string
+      description: |
+        A Part D checklist entry. Individual: KRA PIN Certificate, National ID
+        / Passport, Other. Corporate or pension: KRA PIN Certificate, CR12,
+        Director / Beneficial Owner ID, Other.
+      enum: [KRA PIN Certificate, National ID / Passport, CR12, Director / Beneficial Owner ID, Other]
+
     KycDocument:
       type: object
+      description: One Part D checklist item and the copy on file — an upload (`document`) or a link (`document_url`).
       properties:
         checklist_id: { type: string, format: uuid }
         client_id: { type: string, format: uuid }
-        document_type: { type: string }
-        document_url: { type: string }
+        document_type: { $ref: "#/components/schemas/KycDocumentType" }
+        description: { type: string, description: Which director's ID, or what an Other document is. }
+        document_url: { type: string, description: A copy held elsewhere; blank for an upload. }
+        document_id: { type: string, format: uuid, nullable: true }
+        document:
+          nullable: true
+          description: The uploaded copy, when there is one.
+          allOf: [{ $ref: "#/components/schemas/Document" }]
         is_verified: { type: boolean }
         verified_by: { type: integer, format: int64, nullable: true }
         verified_at: { type: string, format: date-time, nullable: true }

@@ -181,8 +181,18 @@ func registerClientRoutes(r chi.Router) {
 				Patch("/", handlers.UpdateClientHandler)
 			r.With(auth.RequirePermission(services.PermClientsWrite)).
 				Post("/bank-accounts", handlers.AddBankAccountHandler)
+			// Part D documents checklist. A copy is uploaded into the
+			// document store or recorded by link; verification is a
+			// separate permission so the person filing a copy need not be
+			// the one attesting to it.
+			r.With(auth.RequirePermission(services.PermClientsRead)).
+				Get("/documents", handlers.ListClientDocumentsHandler)
 			r.With(auth.RequirePermission(services.PermClientsWrite)).
 				Post("/documents", handlers.AddDocumentHandler)
+			r.With(auth.RequirePermission(services.PermClientsRead)).
+				Get("/documents/{checklistID}/download", handlers.DownloadClientDocumentHandler)
+			r.With(auth.RequirePermission(services.PermClientsWrite)).
+				Delete("/documents/{checklistID}", handlers.DeleteClientDocumentHandler)
 			r.With(auth.RequirePermission(services.PermClientsVerifyKYC)).
 				Post("/documents/{checklistID}/verify", handlers.VerifyDocumentHandler)
 			r.With(auth.RequirePermission(services.PermClientsWrite)).

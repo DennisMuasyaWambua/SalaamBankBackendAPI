@@ -228,3 +228,29 @@ func TestBankAccountBlockIsOptionalButWholeWhenGiven(t *testing.T) {
 		t.Fatalf("got %+v, %v", account, err)
 	}
 }
+
+func TestKycChecklistDependsOnClientType(t *testing.T) {
+	cases := []struct {
+		clientType, typed string
+		want              string
+		ok                bool
+	}{
+		{ClientTypeIndividual, "kra pin certificate", KycDocKRAPINCertificate, true},
+		{ClientTypeIndividual, "National ID/Passport", KycDocNationalIDPassport, true},
+		{ClientTypeIndividual, "CR12", "", false}, // a company's document
+		{ClientTypeCorporate, "cr12", KycDocCR12, true},
+		{ClientTypeCorporate, "director / beneficial owner id", KycDocDirectorID, true},
+		{ClientTypePension, "National ID / Passport", "", false}, // directors' IDs go under their own type
+		{ClientTypePension, "other", KycDocOther, true},
+		{ClientTypeCorporate, "", "", false},
+	}
+	for _, c := range cases {
+		got, err := matchKycDocumentType(c.clientType, c.typed)
+		if c.ok && (err != nil || got != c.want) {
+			t.Errorf("%s %q = %q, %v; want %q", c.clientType, c.typed, got, err, c.want)
+		}
+		if !c.ok {
+			wantBadRequest(t, err, "Document type must be one of")
+		}
+	}
+}

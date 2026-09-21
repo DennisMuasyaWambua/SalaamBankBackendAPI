@@ -604,7 +604,28 @@
           "response": []
         },
         {
-          "name": "Add KYC document",
+          "name": "List KYC documents",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/clients/{{clientId}}/documents",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "clients",
+                "{{clientId}}",
+                "documents"
+              ]
+            },
+            "description": "The client's Part D checklist with the copy on file for each item. Requires clients:read."
+          },
+          "response": []
+        },
+        {
+          "name": "Upload KYC document (file)",
           "event": [
             {
               "listen": "test",
@@ -620,6 +641,49 @@
           ],
           "request": {
             "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "file",
+                  "type": "file",
+                  "src": "",
+                  "description": "The scanned copy"
+                },
+                {
+                  "key": "document_type",
+                  "value": "KRA PIN Certificate",
+                  "type": "text"
+                },
+                {
+                  "key": "description",
+                  "value": "",
+                  "type": "text",
+                  "description": "Which director, or what an Other document is"
+                }
+              ]
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/clients/{{clientId}}/documents",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "clients",
+                "{{clientId}}",
+                "documents"
+              ]
+            },
+            "description": "Files a copy of a Part D checklist document against the client. Multipart: a file part (PDF, Word, Excel, PNG or JPEG, 20 MB max), document_type and, for a director's ID or an Other document, a description. Individual checklist: KRA PIN Certificate, National ID / Passport, Other. Corporate/pension: KRA PIN Certificate, CR12, Director / Beneficial Owner ID, Other. Stores the checklist id in checklistId. Requires clients:write."
+          },
+          "response": []
+        },
+        {
+          "name": "Record KYC document held elsewhere (link)",
+          "request": {
+            "method": "POST",
             "header": [
               {
                 "key": "Content-Type",
@@ -628,7 +692,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"document_type\": \"National ID\",\n  \"document_url\": \"https://files.internal/kyc/id.pdf\"\n}",
+              "raw": "{\n  \"document_type\": \"CR12\",\n  \"description\": \"\",\n  \"document_url\": \"https://files.internal/kyc/cr12.pdf\"\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -647,7 +711,30 @@
                 "documents"
               ]
             },
-            "description": "Requires `clients:write`."
+            "description": "Records a checklist item whose copy is held elsewhere, by link. Same document_type rules as the upload. Requires clients:write."
+          },
+          "response": []
+        },
+        {
+          "name": "Download KYC document",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/clients/{{clientId}}/documents/{{checklistId}}/download",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "clients",
+                "{{clientId}}",
+                "documents",
+                "{{checklistId}}",
+                "download"
+              ]
+            },
+            "description": "Streams the uploaded copy as an attachment. 404 for an item recorded by link. Requires clients:read."
           },
           "response": []
         },
@@ -671,6 +758,28 @@
               ]
             },
             "description": "Records who attested to the document and when. Requires `clients:verify_kyc`, which is deliberately separate from `clients:write` so the person capturing a document need not be the one who attests to it."
+          },
+          "response": []
+        },
+        {
+          "name": "Remove KYC document",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/clients/{{clientId}}/documents/{{checklistId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "clients",
+                "{{clientId}}",
+                "documents",
+                "{{checklistId}}"
+              ]
+            },
+            "description": "Removes the item and its uploaded copy. A verified item is refused (409). Requires clients:write."
           },
           "response": []
         },
