@@ -17,6 +17,7 @@ func DashboardSummaryHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, summary)
+
 }
 
 // ListUsersHandler GET /api/admin/users
