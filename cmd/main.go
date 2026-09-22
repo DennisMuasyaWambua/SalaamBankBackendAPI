@@ -63,6 +63,10 @@ func main() {
 	services.SynchronizeDatabase()
 	services.SeedRolesAndUser()
 	services.SeedPermissions()
+	// The Board's risk appetite limits and the firm's investment universe,
+	// seeded on a fresh install and thereafter maintained through the UI.
+	services.EnsureRiskAppetiteSeeded()
+	services.EnsureAssetClassesSeeded()
 
 	// The document store is opened now so an unwritable directory stops the
 	// boot rather than the first upload.

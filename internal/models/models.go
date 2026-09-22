@@ -121,6 +121,21 @@ type ClientProfile struct {
 	LegacyFileReference    string  `gorm:"size:100" json:"legacy_file_reference"` // the hard-copy file number
 	OriginalOnboardingDate *string `gorm:"type:date" json:"original_onboarding_date"`
 
+	// The two risk assessments each carry their own rating; the overall is
+	// the worse of the two. Compliance owns one, Finance the other.
+	ComplianceRiskRating string     `gorm:"size:20;default:'UNASSESSED'" json:"compliance_risk_rating"`
+	ComplianceRiskReason string     `gorm:"type:text" json:"compliance_risk_reason"`
+	ComplianceRiskSetBy  *int64     `json:"compliance_risk_set_by"`
+	ComplianceRiskAt     *time.Time `json:"compliance_risk_at"`
+	FinancialRiskRating  string     `gorm:"size:20;default:'UNASSESSED'" json:"financial_risk_rating"`
+	FinancialRiskReason  string     `gorm:"type:text" json:"financial_risk_reason"`
+	FinancialRiskSetBy   *int64     `json:"financial_risk_set_by"`
+	FinancialRiskAt      *time.Time `json:"financial_risk_at"`
+	OverallRiskRating    string     `gorm:"size:20;default:'UNASSESSED';index" json:"overall_risk_rating"`
+	LastScreeningID      *string    `gorm:"type:char(36)" json:"last_screening_id"`
+	LastFinancialRiskID  *string    `gorm:"type:char(36)" json:"last_financial_risk_id"`
+	ScreeningConsentAt   *time.Time `json:"screening_consent_at"`
+
 	// Section 4: investment objectives and risk profile. The objectives
 	// themselves are the InvestmentGoals rows.
 	RiskTolerance                string `gorm:"size:50" json:"risk_tolerance"`     // 'Conservative', 'Moderate', 'Aggressive'
@@ -212,6 +227,11 @@ type ClientCorporateDetail struct {
 	PrimaryContactEmail       string  `gorm:"size:255" json:"primary_contact_email"`
 	NatureOfBusiness          string  `gorm:"size:255" json:"nature_of_business"`
 	SourceOfFunds             string  `gorm:"size:255" json:"source_of_funds"`
+	// A short reference the screening provider can carry, and when the
+	// directors last changed — a screening older than that no longer covers
+	// the same people.
+	ScreeningRef       string     `gorm:"size:12" json:"screening_ref"`
+	DirectorsChangedAt *time.Time `json:"directors_changed_at"`
 
 	// Relations
 	BeneficialOwners []CorporateBeneficialOwner `gorm:"foreignKey:CorporateID" json:"beneficial_owners,omitempty"`
@@ -228,6 +248,11 @@ type CorporateBeneficialOwner struct {
 	IDPassportNumber    string  `gorm:"size:50" json:"id_passport_number"`
 	ResidentialAddress  string  `gorm:"type:text" json:"residential_address"`
 	OwnershipPercentage float64 `gorm:"type:decimal(5,2)" json:"ownership_percentage"`
+	// Screening: a short provider reference, the date of birth a search needs,
+	// and whether the last screening found them politically exposed.
+	ScreeningRef string  `gorm:"size:12" json:"screening_ref"`
+	DateOfBirth  *string `gorm:"type:date" json:"date_of_birth"`
+	IsPEP        bool    `json:"is_pep"`
 }
 
 // ClientBankAccount is the "Bank Account Details for Fund Transfers" block of
@@ -357,15 +382,45 @@ type Portfolio struct {
 	// CustodianID points at the register; Custodian carries the name so the
 	// reports and reconciliation that read it keep working, and so a
 	// portfolio created before the register existed still shows what it had.
-	CustodianID *string   `gorm:"type:char(36);index" json:"custodian_id"`
-	Custodian   string    `gorm:"size:150" json:"custodian"`
-	AUM         float64   `gorm:"type:decimal(15,2);default:0.00" json:"aum"`
-	CashBalance float64   `gorm:"type:decimal(15,2);default:0.00" json:"cash_balance"`
-	CreatedAt   time.Time `json:"created_at"`
+	CustodianID *string `gorm:"type:char(36);index" json:"custodian_id"`
+	Custodian   string  `gorm:"size:150" json:"custodian"`
+	AUM         float64 `gorm:"type:decimal(15,2);default:0.00" json:"aum"`
+	CashBalance float64 `gorm:"type:decimal(15,2);default:0.00" json:"cash_balance"`
+
+	// What the client placed, and the state of the mandate.
+	PlacementAmount  float64 `gorm:"type:decimal(18,2)" json:"placement_amount"`
+	Currency         string  `gorm:"size:3;default:'KES'" json:"currency"`
+	FXRateAtCreation float64 `gorm:"type:decimal(12,6);default:1" json:"fx_rate_at_creation"`
+	Status           string  `gorm:"size:25;not null;default:'ACTIVE';index" json:"status"`
+	// A portfolio captured from a hard-copy file: never gated, flagged, and
+	// its allocation stored as it stands.
+	IsLegacy        bool    `gorm:"index" json:"is_legacy"`
+	LegacyReference string  `gorm:"size:100" json:"legacy_reference"`
+	InceptionDate   *string `gorm:"type:date" json:"inception_date"`
+	// The fund it is invested through, when it is not held directly.
+	FundID *string `gorm:"type:char(36);index" json:"fund_id"`
+	Units  float64 `gorm:"type:decimal(20,6)" json:"units"`
+	// The policy it was built on and the state of the client's file at
+	// activation, frozen so a later change never rewrites the decision.
+	IPSDocumentID            *string    `gorm:"type:char(36)" json:"ips_document_id"`
+	KycScoreAtCreation       float64    `gorm:"type:decimal(5,1)" json:"kyc_score_at_creation"`
+	KycExceptionID           *string    `gorm:"type:char(36)" json:"kyc_exception_id"`
+	ScreeningRecordID        *string    `gorm:"type:char(36)" json:"screening_record_id"`
+	FinancialRiskID          *string    `gorm:"type:char(36)" json:"financial_risk_id"`
+	ComplianceRiskAtCreation string     `gorm:"size:20" json:"compliance_risk_at_creation"`
+	FinancialRiskAtCreation  string     `gorm:"size:20" json:"financial_risk_at_creation"`
+	OverallRiskAtCreation    string     `gorm:"size:20" json:"overall_risk_at_creation"`
+	RiskAppetiteVersion      string     `gorm:"type:char(36)" json:"risk_appetite_version_id"`
+	CurrentAllocationVersion int        `json:"current_allocation_version"`
+	ActivatedBy              *int64     `json:"activated_by"`
+	ActivatedAt              *time.Time `json:"activated_at"`
+	CreatedBy                int64      `json:"created_by"`
+	CreatedAt                time.Time  `json:"created_at"`
 
 	// Relations
-	IPS    IPSMandate `gorm:"foreignKey:PortfolioID" json:"ips"`
-	Orders []Order    `gorm:"foreignKey:PortfolioID" json:"orders,omitempty"`
+	IPS         IPSMandate            `gorm:"foreignKey:PortfolioID" json:"ips"`
+	Orders      []Order               `gorm:"foreignKey:PortfolioID" json:"orders,omitempty"`
+	Assignments []PortfolioAssignment `gorm:"foreignKey:PortfolioID" json:"assignments,omitempty"`
 }
 
 type IPSMandate struct {
@@ -385,9 +440,13 @@ type IPSMandate struct {
    else later. */
 
 const (
-	DocumentOwnerOrder    = "ORDER"
-	DocumentOwnerProperty = "PROPERTY"
-	DocumentOwnerClient   = "CLIENT" // KYC copies: ID, KRA PIN certificate, CR12
+	DocumentOwnerOrder     = "ORDER"
+	DocumentOwnerProperty  = "PROPERTY"
+	DocumentOwnerClient    = "CLIENT"    // KYC copies: ID, KRA PIN certificate, CR12
+	DocumentOwnerScreening = "SCREENING" // compliance screening evidence and reports
+	DocumentOwnerIPS       = "IPS"       // Investment Policy Statement versions
+	DocumentOwnerBooks     = "BOOKS"     // financial risk assessment evidence
+	DocumentOwnerPolicy    = "POLICY"    // the signed Risk Appetite Statement
 )
 
 type Document struct {

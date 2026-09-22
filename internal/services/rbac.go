@@ -31,6 +31,40 @@ const (
 	PermAccountingPost   = "accounting:post"
 	PermAdminUsers       = "admin:users"
 	PermAdminRoles       = "admin:roles"
+
+	// The two risk assessments, each with its own owner: Compliance screens
+	// the entity, Finance assesses the books.
+	PermComplianceRiskRead   = "compliance_risk:read"
+	PermComplianceRiskScreen = "compliance_risk:screen"
+	PermComplianceRiskDecide = "compliance_risk:decide"
+	PermFinancialRiskRead    = "financial_risk:read"
+	PermFinancialRiskAssess  = "financial_risk:assess"
+	PermFinancialRiskReview  = "financial_risk:review"
+
+	// The KYC override for a new client below the threshold.
+	PermKycExceptionRequest = "kyc:exception_request"
+	PermKycExceptionApprove = "kyc:exception_approve"
+
+	// The Board's risk appetite limits: editable by Admin, CEO or Finance
+	// Manager, published with the Board approval recorded.
+	PermRiskAppetiteRead    = "risk_appetite:read"
+	PermRiskAppetiteWrite   = "risk_appetite:write"
+	PermRiskAppetitePublish = "risk_appetite:publish"
+
+	// Investment policy, the asset class universe and the funds.
+	PermIPSRead                  = "ips:read"
+	PermIPSWrite                 = "ips:write"
+	PermIPSPublish               = "ips:publish"
+	PermAssetClassesWrite        = "asset_classes:write"
+	PermFundsRead                = "funds:read"
+	PermFundsWrite               = "funds:write"
+	PermFundsAssignClients       = "funds:assign_clients"
+	PermFundsHoldingsWrite       = "funds:holdings_write"
+	PermPortfoliosActivate       = "portfolios:activate"
+	PermPortfoliosAllocate       = "portfolios:allocate"
+	PermPortfoliosAssign         = "portfolios:assign"
+	PermPortfoliosPartialApprove = "portfolios:partial_approve"
+	PermPortfoliosLegacyImport   = "portfolios:legacy_import"
 )
 
 // AllPermissions is the catalogue seeded into the permissions table.
@@ -56,6 +90,30 @@ var AllPermissions = []string{
 	PermAccountingPost,
 	PermAdminUsers,
 	PermAdminRoles,
+	PermComplianceRiskRead,
+	PermComplianceRiskScreen,
+	PermComplianceRiskDecide,
+	PermFinancialRiskRead,
+	PermFinancialRiskAssess,
+	PermFinancialRiskReview,
+	PermKycExceptionRequest,
+	PermKycExceptionApprove,
+	PermRiskAppetiteRead,
+	PermRiskAppetiteWrite,
+	PermRiskAppetitePublish,
+	PermIPSRead,
+	PermIPSWrite,
+	PermIPSPublish,
+	PermAssetClassesWrite,
+	PermFundsRead,
+	PermFundsWrite,
+	PermFundsAssignClients,
+	PermFundsHoldingsWrite,
+	PermPortfoliosActivate,
+	PermPortfoliosAllocate,
+	PermPortfoliosAssign,
+	PermPortfoliosPartialApprove,
+	PermPortfoliosLegacyImport,
 }
 
 const (
@@ -67,6 +125,11 @@ const (
 	RoleLegal          = "LEGAL"
 	RoleAccount        = "ACCOUNT"
 	RoleDefaultUser    = "DEFAULT USER"
+	// Added with the Funds module: the manager who builds portfolios, the
+	// user a portfolio is allocated to, and the clerk who captures files.
+	RolePortfolioManager = "PORTFOLIO MANAGER"
+	RolePortfolioUser    = "PORTFOLIO USER"
+	RoleOnboardingClerk  = "ONBOARDING CLERK"
 )
 
 // RolePermissions maps each seeded role onto its grants. Segregation of duties
@@ -78,12 +141,18 @@ var RolePermissions = map[string][]string{
 		PermDashboardRead, PermClientsRead, PermPortfoliosRead, PermOrdersRead,
 		PermOrdersApprove, PermApprovalsRead, PermRiskRead, PermComplianceRead,
 		PermReportsGenerate, PermAuditRead, PermAccountingRead,
+		PermComplianceRiskRead, PermFinancialRiskRead, PermFinancialRiskReview,
+		PermKycExceptionApprove, PermRiskAppetiteRead, PermRiskAppetiteWrite,
+		PermRiskAppetitePublish, PermIPSRead, PermIPSWrite, PermIPSPublish,
+		PermFundsRead, PermPortfoliosActivate, PermPortfoliosPartialApprove,
 	},
 
 	RoleDirector: {
 		PermDashboardRead, PermClientsRead, PermPortfoliosRead, PermOrdersRead,
 		PermOrdersApprove, PermApprovalsRead, PermRiskRead, PermComplianceRead,
 		PermReportsGenerate, PermAuditRead, PermAccountingRead,
+		PermComplianceRiskRead, PermFinancialRiskRead, PermRiskAppetiteRead,
+		PermIPSRead, PermFundsRead,
 	},
 
 	// Accounting mirrors the order blotter's split: the accountant captures a
@@ -94,23 +163,57 @@ var RolePermissions = map[string][]string{
 		PermPortfoliosRead, PermPortfoliosWrite,
 		PermOrdersRead, PermOrdersCreate, PermApprovalsRead, PermReportsGenerate,
 		PermAccountingRead, PermAccountingPost, PermAuditRead,
+		PermComplianceRiskRead, PermFinancialRiskRead, PermFinancialRiskReview,
+		PermKycExceptionRequest, PermRiskAppetiteRead, PermRiskAppetiteWrite,
+		PermRiskAppetitePublish, PermIPSRead, PermIPSWrite, PermIPSPublish,
+		PermAssetClassesWrite, PermFundsRead, PermFundsWrite,
+		PermFundsAssignClients, PermFundsHoldingsWrite,
+		PermPortfoliosActivate, PermPortfoliosAllocate, PermPortfoliosAssign,
+		PermPortfoliosPartialApprove, PermPortfoliosLegacyImport,
 	},
 
 	RoleRisk: {
 		PermDashboardRead, PermClientsRead, PermPortfoliosRead, PermOrdersRead,
 		PermOrdersCheck, PermApprovalsRead, PermRiskRead, PermComplianceRead,
-		PermAccountingRead,
+		PermAccountingRead, PermClientsVerifyKYC,
+		PermComplianceRiskRead, PermComplianceRiskScreen, PermComplianceRiskDecide,
+		PermFinancialRiskRead, PermKycExceptionApprove,
+		PermRiskAppetiteRead, PermIPSRead, PermFundsRead,
 	},
 
 	RoleLegal: {
 		PermDashboardRead, PermClientsRead, PermComplianceRead, PermAuditRead,
-		PermShariahReview,
+		PermShariahReview, PermComplianceRiskRead, PermRiskAppetiteRead, PermIPSRead,
 	},
 
 	RoleAccount: {
 		PermDashboardRead, PermClientsRead, PermClientsWrite, PermClientsVerifyKYC,
 		PermPortfoliosRead, PermOrdersRead, PermReportsGenerate,
 		PermAccountingRead, PermAccountingWrite, PermAuditRead,
+		PermFinancialRiskRead, PermFinancialRiskAssess, PermComplianceRiskRead,
+		PermRiskAppetiteRead, PermIPSRead, PermFundsRead, PermFundsHoldingsWrite,
+	},
+
+	// Builds portfolios and their allocations, and runs the funds they sit in.
+	RolePortfolioManager: {
+		PermDashboardRead, PermClientsRead, PermPortfoliosRead, PermPortfoliosWrite,
+		PermPortfoliosAllocate, PermPortfoliosAssign, PermOrdersRead, PermOrdersCreate,
+		PermReportsGenerate, PermComplianceRiskRead, PermFinancialRiskRead,
+		PermKycExceptionRequest, PermRiskAppetiteRead, PermIPSRead, PermIPSWrite,
+		PermFundsRead, PermFundsWrite, PermFundsAssignClients, PermFundsHoldingsWrite,
+		PermPortfoliosLegacyImport,
+	},
+
+	// Sees only the portfolios they are allocated to.
+	RolePortfolioUser: {
+		PermDashboardRead, PermPortfoliosRead, PermIPSRead, PermFundsRead,
+	},
+
+	// Captures client files and legacy portfolios; decides nothing.
+	RoleOnboardingClerk: {
+		PermDashboardRead, PermClientsRead, PermClientsWrite,
+		PermPortfoliosRead, PermComplianceRiskRead, PermFinancialRiskRead,
+		PermKycExceptionRequest, PermPortfoliosLegacyImport, PermFundsRead,
 	},
 
 	// New sign-ups land here with no domain access until an administrator

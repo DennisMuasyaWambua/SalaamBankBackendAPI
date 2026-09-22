@@ -24,6 +24,8 @@ func RegisterRoutes(r *chi.Mux) {
 		registerDashboardRoutes(r)
 		registerClientRoutes(r)
 		registerKycRoutes(r)
+		registerRiskRoutes(r)
+		registerFundRoutes(r)
 		registerPortfolioRoutes(r)
 		registerCustodianRoutes(r)
 		registerOrderRoutes(r)
@@ -203,6 +205,24 @@ func registerClientRoutes(r chi.Router) {
 			// The file scored against the KYC checklist, with open alerts.
 			r.With(auth.RequirePermission(services.PermClientsRead)).
 				Get("/kyc", handlers.ClientKycHandler)
+			// The portfolio gate's verdict for this client, against an
+			// optional placement.
+			r.With(auth.RequirePermission(services.PermClientsRead)).
+				Get("/eligibility", handlers.ClientEligibilityHandler)
+			r.With(auth.RequirePermission(services.PermKycExceptionRequest)).
+				Post("/kyc-exceptions", handlers.RequestKycExceptionHandler)
+
+			// Compliance risk: the screening run in the portal and recorded here.
+			r.With(auth.RequirePermission(services.PermComplianceRiskRead)).
+				Get("/screenings", handlers.ListClientScreeningsHandler)
+			r.With(auth.RequirePermission(services.PermComplianceRiskScreen)).
+				Post("/screenings", handlers.StartScreeningHandler)
+
+			// Financial risk: the books-of-accounts assessment.
+			r.With(auth.RequirePermission(services.PermFinancialRiskRead)).
+				Get("/financial-risk", handlers.ListClientFinancialRiskHandler)
+			r.With(auth.RequirePermission(services.PermFinancialRiskAssess)).
+				Post("/financial-risk", handlers.StartFinancialRiskHandler)
 			r.With(auth.RequirePermission(services.PermClientsWrite)).
 				Put("/objectives", handlers.SetObjectivesHandler)
 		})
@@ -230,18 +250,199 @@ func registerPortfolioRoutes(r chi.Router) {
 
 		r.With(auth.RequirePermission(services.PermPortfoliosRead)).
 			Get("/", handlers.ListPortfoliosHandler)
+		// The creation wizard: client, mandate, allocation and whether to
+		// activate, in one call. The gate is re-run here server-side.
 		r.With(auth.RequirePermission(services.PermPortfoliosWrite)).
-			Post("/", handlers.CreatePortfolioHandler)
+			Post("/", handlers.NewPortfolioHandler)
 		r.With(auth.RequirePermission(services.PermPortfoliosRead)).
 			Get("/{portfolioID}", handlers.GetPortfolioHandler)
+		// Activation is the Finance Manager's act, separate from creating the
+		// record, because it is what admits client money.
+		r.With(auth.RequirePermission(services.PermPortfoliosActivate)).
+			Post("/{portfolioID}/activate", handlers.ActivatePortfolioHandler)
+		r.With(auth.RequirePermission(services.PermPortfoliosWrite)).
+			Patch("/{portfolioID}/status", handlers.SetPortfolioStatusHandler)
+		r.With(auth.RequirePermission(services.PermPortfoliosAssign)).
+			Post("/{portfolioID}/assignments", handlers.AssignPortfolioHandler)
+		r.With(auth.RequirePermission(services.PermPortfoliosAssign)).
+			Delete("/{portfolioID}/assignments/{userID}", handlers.UnassignPortfolioHandler)
+
+		// Allocation versions, validated against the IPS bands in force.
+		r.With(auth.RequirePermission(services.PermPortfoliosRead)).
+			Get("/{portfolioID}/allocations", handlers.ListAllocationsHandler)
+		r.With(auth.RequirePermission(services.PermPortfoliosAllocate)).
+			Post("/{portfolioID}/allocations", handlers.SaveAllocationHandler)
+		r.With(auth.RequirePermission(services.PermPortfoliosAllocate)).
+			Post("/{portfolioID}/allocations/suggest", handlers.SuggestAllocationHandler)
+		// A partial allocation leaves money uninvested, so a second person
+		// signs it off.
+		r.With(auth.RequirePermission(services.PermPortfoliosPartialApprove)).
+			Post("/{portfolioID}/allocations/{versionID}/approve", handlers.ApproveAllocationHandler)
+
+		// The numeric mandate that predates the IPS register.
 		r.With(auth.RequirePermission(services.PermPortfoliosWrite)).
 			Put("/{portfolioID}/ips", handlers.UpsertIPSHandler)
 	})
 
+	// The Investment Policy Statement register: upload a draft, set its
+	// bands, publish it. Publishing is restricted to Admin, CEO and the
+	// Finance Manager, and the uploader may not be the publisher.
 	r.Route("/ips", func(r chi.Router) {
 		r.Use(auth.Authenticate)
-		r.With(auth.RequirePermission(services.PermPortfoliosRead)).
+		r.With(auth.RequirePermission(services.PermIPSRead)).
 			Get("/", handlers.ListIPSHandler)
+		r.With(auth.RequirePermission(services.PermIPSWrite)).
+			Post("/", handlers.UploadIPSHandler)
+		r.With(auth.RequirePermission(services.PermPortfoliosRead)).
+			Get("/mandates", handlers.ListIPSMandatesHandler)
+		r.With(auth.RequirePermission(services.PermIPSRead)).
+			Get("/{ipsID}", handlers.GetIPSHandler)
+		r.With(auth.RequirePermission(services.PermIPSWrite)).
+			Put("/{ipsID}/rules", handlers.SetIPSRulesHandler)
+		r.With(auth.RequirePermission(services.PermIPSPublish)).
+			Post("/{ipsID}/publish", handlers.PublishIPSHandler)
+		r.With(auth.RequirePermission(services.PermIPSRead)).
+			Get("/{ipsID}/preview", handlers.PreviewIPSHandler)
+		r.With(auth.RequirePermission(services.PermIPSRead)).
+			Get("/{ipsID}/download", handlers.DownloadIPSHandler)
+	})
+
+	// The firm's investment universe.
+	r.Route("/asset-classes", func(r chi.Router) {
+		r.Use(auth.Authenticate)
+		r.With(auth.RequirePermission(services.PermPortfoliosRead)).
+			Get("/", handlers.ListAssetClassesHandler)
+		r.With(auth.RequirePermission(services.PermAssetClassesWrite)).
+			Post("/", handlers.SaveAssetClassHandler)
+		r.With(auth.RequirePermission(services.PermAssetClassesWrite)).
+			Patch("/{classID}", handlers.SaveAssetClassHandler)
+	})
+}
+
+// registerRiskRoutes covers the two risk assessments and the Board's risk
+// appetite register. The owners are deliberately separate: Compliance screens
+// the entity and decides on it, the Accountant prepares the books assessment
+// and the Finance Manager reviews it, and neither rates the other's risk.
+func registerRiskRoutes(r chi.Router) {
+	r.Route("/risk-appetite", func(r chi.Router) {
+		r.Use(auth.Authenticate)
+		r.With(auth.RequirePermission(services.PermRiskAppetiteRead)).
+			Get("/", handlers.RiskAppetiteHandler)
+		r.With(auth.RequirePermission(services.PermRiskAppetiteRead)).
+			Get("/versions", handlers.RiskAppetiteVersionsHandler)
+		r.With(auth.RequirePermission(services.PermRiskAppetiteRead)).
+			Get("/dashboard", handlers.RiskAppetiteDashboardHandler)
+		// Editing works on a draft; the published version the gates read is
+		// never touched in place.
+		r.With(auth.RequirePermission(services.PermRiskAppetiteWrite)).
+			Post("/draft", handlers.StartRiskAppetiteDraftHandler)
+		r.With(auth.RequirePermission(services.PermRiskAppetiteWrite)).
+			Patch("/limits/{limitID}", handlers.UpdateRiskLimitHandler)
+		r.With(auth.RequirePermission(services.PermRiskAppetitePublish)).
+			Post("/versions/{versionID}/publish", handlers.PublishRiskAppetiteHandler)
+		r.With(auth.RequirePermission(services.PermRiskAppetiteWrite)).
+			Post("/measurements", handlers.RecordMeasurementHandler)
+	})
+
+	r.Route("/screenings", func(r chi.Router) {
+		r.Use(auth.Authenticate)
+		r.With(auth.RequirePermission(services.PermComplianceRiskRead)).
+			Get("/{screeningID}", handlers.GetScreeningHandler)
+		r.With(auth.RequirePermission(services.PermComplianceRiskScreen)).
+			Put("/{screeningID}/findings", handlers.RecordScreeningFindingsHandler)
+		r.With(auth.RequirePermission(services.PermComplianceRiskScreen)).
+			Post("/{screeningID}/complete", handlers.CompleteScreeningHandler)
+		r.With(auth.RequirePermission(services.PermComplianceRiskDecide)).
+			Post("/{screeningID}/decision", handlers.DecideScreeningHandler)
+		r.With(auth.RequirePermission(services.PermComplianceRiskScreen)).
+			Post("/{screeningID}/evidence", handlers.UploadScreeningEvidenceHandler)
+		r.With(auth.RequirePermission(services.PermComplianceRiskRead)).
+			Get("/{screeningID}/evidence/{evidenceID}/download", handlers.DownloadScreeningEvidenceHandler)
+	})
+
+	r.Route("/financial-risk", func(r chi.Router) {
+		r.Use(auth.Authenticate)
+		r.With(auth.RequirePermission(services.PermFinancialRiskRead)).
+			Get("/{assessmentID}", handlers.GetFinancialRiskHandler)
+		r.With(auth.RequirePermission(services.PermFinancialRiskAssess)).
+			Put("/{assessmentID}/figures", handlers.UpdateFinancialFiguresHandler)
+		r.With(auth.RequirePermission(services.PermFinancialRiskAssess)).
+			Put("/{assessmentID}/checks", handlers.UpdateFinancialChecksHandler)
+		r.With(auth.RequirePermission(services.PermFinancialRiskAssess)).
+			Post("/{assessmentID}/submit", handlers.SubmitFinancialRiskHandler)
+		// The reviewer is never the preparer; the service enforces that too.
+		r.With(auth.RequirePermission(services.PermFinancialRiskReview)).
+			Post("/{assessmentID}/review", handlers.ReviewFinancialRiskHandler)
+	})
+
+	r.Route("/risk", func(r chi.Router) {
+		r.Use(auth.Authenticate)
+		r.With(auth.RequirePermission(services.PermComplianceRiskRead)).
+			Get("/compliance-queue", handlers.ComplianceQueueHandler)
+		r.With(auth.RequirePermission(services.PermFinancialRiskRead)).
+			Get("/financial-queue", handlers.FinancialQueueHandler)
+	})
+
+	// The KYC override for a new client below the threshold. A historical
+	// client needs none — they are outside the gate.
+	r.Route("/kyc-exceptions", func(r chi.Router) {
+		r.Use(auth.Authenticate)
+		r.With(auth.RequirePermission(services.PermClientsRead)).
+			Get("/", handlers.ListKycExceptionsHandler)
+		r.With(auth.RequirePermission(services.PermKycExceptionApprove)).
+			Post("/{exceptionID}/approve", handlers.ApproveKycExceptionHandler)
+		r.With(auth.RequirePermission(services.PermKycExceptionApprove)).
+			Post("/{exceptionID}/reject", handlers.RejectKycExceptionHandler)
+		// A CEO or Finance Manager acknowledges what Compliance approved.
+		r.With(auth.RequirePermission(services.PermPortfoliosActivate)).
+			Post("/{exceptionID}/acknowledge", handlers.AcknowledgeKycExceptionHandler)
+	})
+}
+
+// registerFundRoutes covers the funds: the vehicle, its participating
+// clients, the asset classes it may hold and its holdings by valuation date.
+func registerFundRoutes(r chi.Router) {
+	r.Route("/funds", func(r chi.Router) {
+		r.Use(auth.Authenticate)
+
+		r.With(auth.RequirePermission(services.PermFundsRead)).
+			Get("/", handlers.ListFundsHandler)
+		r.With(auth.RequirePermission(services.PermFundsWrite)).
+			Post("/", handlers.CreateFundHandler)
+		r.With(auth.RequirePermission(services.PermFundsRead)).
+			Get("/{fundID}", handlers.GetFundHandler)
+		r.With(auth.RequirePermission(services.PermFundsWrite)).
+			Patch("/{fundID}", handlers.UpdateFundHandler)
+
+		// Admitting a client runs the same eligibility gate a portfolio does:
+		// joining a fund is placing money.
+		r.With(auth.RequirePermission(services.PermFundsAssignClients)).
+			Post("/{fundID}/clients", handlers.AdmitClientHandler)
+		r.With(auth.RequirePermission(services.PermFundsAssignClients)).
+			Delete("/{fundID}/clients/{participationID}", handlers.ExitFundHandler)
+		r.With(auth.RequirePermission(services.PermFundsWrite)).
+			Put("/{fundID}/asset-classes", handlers.SetFundAssetClassesHandler)
+
+		// Valuations and holdings. A valuation is a draft until it is
+		// finalised, and a finalised one is never edited.
+		r.With(auth.RequirePermission(services.PermFundsRead)).
+			Get("/{fundID}/valuations", handlers.ListFundValuationsHandler)
+		r.With(auth.RequirePermission(services.PermFundsHoldingsWrite)).
+			Post("/{fundID}/valuations", handlers.StartValuationHandler)
+		r.With(auth.RequirePermission(services.PermFundsHoldingsWrite)).
+			Post("/{fundID}/valuations/{valuationID}/holdings", handlers.AddHoldingHandler)
+		r.With(auth.RequirePermission(services.PermFundsHoldingsWrite)).
+			Post("/{fundID}/valuations/{valuationID}/holdings/import", handlers.ImportHoldingsHandler)
+		r.With(auth.RequirePermission(services.PermFundsHoldingsWrite)).
+			Delete("/{fundID}/valuations/{valuationID}/holdings/{holdingID}", handlers.DeleteHoldingHandler)
+		r.With(auth.RequirePermission(services.PermFundsHoldingsWrite)).
+			Post("/{fundID}/valuations/{valuationID}/finalise", handlers.FinaliseValuationHandler)
+
+		// The holdings report, in the shape the custodian extract prints.
+		r.With(auth.RequirePermission(services.PermFundsRead)).
+			Get("/{fundID}/holdings", handlers.FundHoldingsHandler)
+		r.With(auth.RequirePermission(services.PermFundsRead)).
+			Get("/{fundID}/holdings.csv", handlers.FundHoldingsCSVHandler)
 	})
 }
 

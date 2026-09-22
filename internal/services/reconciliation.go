@@ -93,12 +93,12 @@ type ValuationControl struct {
 }
 
 type ValuationResult struct {
-	RunAt        time.Time          `json:"run_at"`
-	GrossAssets  float64            `json:"gross_assets"`
-	CashBalance  float64            `json:"cash_balance"`
-	Invested     float64            `json:"invested"`
-	NetAssetValue float64           `json:"net_asset_value"`
-	Controls     []ValuationControl `json:"controls"`
+	RunAt         time.Time          `json:"run_at"`
+	GrossAssets   float64            `json:"gross_assets"`
+	CashBalance   float64            `json:"cash_balance"`
+	Invested      float64            `json:"invested"`
+	NetAssetValue float64            `json:"net_asset_value"`
+	Controls      []ValuationControl `json:"controls"`
 }
 
 // RunValuation totals the book and reports whether the controls that gate a

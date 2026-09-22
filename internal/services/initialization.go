@@ -49,7 +49,28 @@ func SynchronizeDatabase() {
 		&models.ClientBankAccount{},
 		&models.KycDocumentChecklist{},
 		&models.KycAlert{},
+		&models.KycException{},
+		&models.ClientConsent{},
 		&models.ClientInvestmentObjective{},
+		// Risk appetite, the two risk assessments, and the funds module.
+		&models.RiskAppetiteVersion{},
+		&models.RiskAppetiteLimit{},
+		&models.RiskAppetiteMeasurement{},
+		&models.ScreeningRecord{},
+		&models.ScreeningSubject{},
+		&models.ScreeningEvidence{},
+		&models.FinancialRiskAssessment{},
+		&models.AssetClass{},
+		&models.IPSDocument{},
+		&models.IPSAllocationRule{},
+		&models.Fund{},
+		&models.FundClient{},
+		&models.FundAssetClass{},
+		&models.FundValuation{},
+		&models.FundHolding{},
+		&models.PortfolioAssignment{},
+		&models.PortfolioAllocationVersion{},
+		&models.PortfolioAllocation{},
 		&models.Custodian{},
 		&models.Portfolio{},
 		&models.IPSMandate{},
@@ -72,6 +93,7 @@ func SynchronizeDatabase() {
 		slog.Error("Failed to synchronize database", "error", err)
 	}
 	tidyClientIdentifiers()
+	backfillPortfolioStatus()
 	slog.Info("Migrations applied successfully!")
 }
 
@@ -101,6 +123,31 @@ func tidyClientIdentifiers() {
 	}
 }
 
+// backfillPortfolioStatus gives portfolios that predate the gate a status and
+// a placement, so the register and the wizard read them the same way as new
+// ones. A portfolio created before there was a gate is taken as active.
+func backfillPortfolioStatus() {
+	if err := DB.Exec(`UPDATE portfolios SET status = ? WHERE status IS NULL OR status = ''`,
+		PortfolioActive).Error; err != nil {
+		slog.Error("Failed to backfill portfolio status", "error", err)
+	}
+	if err := DB.Exec(`UPDATE portfolios SET placement_amount = aum
+		WHERE (placement_amount IS NULL OR placement_amount = 0) AND aum > 0`).Error; err != nil {
+		slog.Error("Failed to backfill portfolio placement", "error", err)
+	}
+	if err := DB.Exec(`UPDATE portfolios SET currency = 'KES' WHERE currency IS NULL OR currency = ''`).Error; err != nil {
+		slog.Error("Failed to backfill portfolio currency", "error", err)
+	}
+	// Clients carry an unassessed rating until a screening or an assessment
+	// says otherwise.
+	for _, column := range []string{"compliance_risk_rating", "financial_risk_rating", "overall_risk_rating"} {
+		if err := DB.Exec(`UPDATE client_profiles SET `+column+` = ? WHERE `+column+` IS NULL OR `+column+` = ''`,
+			RatingUnassessed).Error; err != nil {
+			slog.Error("Failed to backfill client rating", "column", column, "error", err)
+		}
+	}
+}
+
 func SeedRolesAndUser() {
 	roles := []models.Role{
 		{Name: "RISK"},
@@ -111,6 +158,9 @@ func SeedRolesAndUser() {
 		{Name: "DIRECTOR"},
 		{Name: "DEFAULT USER"},
 		{Name: "CEO"},
+		{Name: RolePortfolioManager},
+		{Name: RolePortfolioUser},
+		{Name: RoleOnboardingClerk},
 	}
 
 	for _, role := range roles {

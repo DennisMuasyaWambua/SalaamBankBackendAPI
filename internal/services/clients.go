@@ -619,6 +619,12 @@ func applyOnboardingProfile(profile *models.ClientProfile, input ClientInput) er
 
 	setFlag(&profile.TermsAccepted, input.TermsAccepted)
 	setText(&profile.TermsSignatoryName, input.TermsSignatoryName)
+	// Part C is where the client consents to their data being processed and
+	// screened, so signing it is what lets a screening be run at all.
+	if profile.TermsAccepted && profile.ScreeningConsentAt == nil {
+		now := time.Now()
+		profile.ScreeningConsentAt = &now
+	}
 	if err := setDate(&profile.TermsSignedOn, input.TermsSignedOn, "Terms and conditions date"); err != nil {
 		return err
 	}
