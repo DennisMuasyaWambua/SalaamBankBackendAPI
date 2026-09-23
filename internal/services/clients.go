@@ -664,12 +664,16 @@ func approving(input ClientInput) bool {
 	return requested == StatusActive
 }
 
-// enforceKycGate refuses to approve a new client whose file scores below the
-// KYC threshold. It runs inside the transaction that writes the approval, on
-// what that transaction is about to commit, so the decision and the file it
-// was made on are one and the same. A hard-copy client — approved on paper
-// before the system existed — is not gated; monitoring flags their gaps.
-func enforceKycGate(tx *gorm.DB, clientID string) error {
+// enforceOnboardingGate refuses to approve a new client whose file is not yet
+// good enough to take on. Two things have to hold, and both are Know Your
+// Investor: the KYC file scores at or above the threshold, and the compliance
+// screening has been run and cleared.
+//
+// It runs inside the transaction that writes the approval, on what that
+// transaction is about to commit, so the decision and the file it was made on
+// are one and the same. A hard-copy client — approved on paper before the
+// system existed — is not gated; monitoring flags their gaps.
+func enforceOnboardingGate(tx *gorm.DB, clientID string) error {
 	profile, err := loadClient(tx, clientID)
 	if err != nil {
 		return err
@@ -680,7 +684,39 @@ func enforceKycGate(tx *gorm.DB, clientID string) error {
 	if assessment := AssessKyc(profile, time.Now()); !assessment.MeetsThreshold {
 		return kycGateError(assessment)
 	}
-	return nil
+	return enforceScreeningGate(profile)
+}
+
+// enforceScreeningGate refuses to approve a client who has not been screened
+// and cleared. A client is screened before they are taken on, not after:
+// sanctions, PEP and adverse-media exposure is part of knowing the investor,
+// and an unscreened client is one the firm cannot say it knows.
+//
+// The case itself is run in the provider portal; this reads what the officer
+// recorded, through the same summary the portfolio gate uses, so the two can
+// never disagree about what "cleared" means.
+func enforceScreeningGate(profile *models.ClientProfile) error {
+	summary := &Eligibility{}
+	if err := fillComplianceSummary(summary, profile, time.Now()); err != nil {
+		return err
+	}
+	return screeningGateError(summary.Compliance)
+}
+
+// screeningGateError is the refusal an unscreened client draws, or nil when
+// the screening on file is good enough to take them on.
+func screeningGateError(summary ComplianceSummary) error {
+	switch {
+	case summary.Met:
+		return nil
+	case summary.State == "NONE":
+		return BadRequest("This client has not been screened. Run the sanctions, PEP and adverse-media " +
+			"case in the screening portal, record it here and clear it, then approve.")
+	case summary.Outcome == models.OutcomeRed || summary.Decision == models.DecisionDeclined:
+		return BadRequest("Compliance screening returned RED — this client cannot be approved, and there is no override")
+	default:
+		return BadRequest(complianceReason(summary) + "; a client is approved only once their screening is cleared")
+	}
 }
 
 // onboardingConflict turns a unique-index violation into a 409 naming the
@@ -786,7 +822,7 @@ func CreateClient(actor *models.User, input ClientInput) (*models.ClientProfile,
 			}
 		}
 		if approving(input) {
-			return enforceKycGate(tx, profile.ClientID)
+			return enforceOnboardingGate(tx, profile.ClientID)
 		}
 		return nil
 	})
@@ -857,7 +893,7 @@ func UpdateClient(clientID string, input ClientInput) (*models.ClientProfile, er
 				return err
 			}
 			if approving(input) {
-				return enforceKycGate(tx, clientID)
+				return enforceOnboardingGate(tx, clientID)
 			}
 			return nil
 		}
@@ -891,7 +927,7 @@ func UpdateClient(clientID string, input ClientInput) (*models.ClientProfile, er
 			}
 		}
 		if approving(input) {
-			return enforceKycGate(tx, clientID)
+			return enforceOnboardingGate(tx, clientID)
 		}
 		return nil
 	})

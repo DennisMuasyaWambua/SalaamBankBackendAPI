@@ -254,3 +254,79 @@ func TestKycChecklistDependsOnClientType(t *testing.T) {
 		}
 	}
 }
+
+// Screening is part of Know Your Investor, so a client is screened before
+// they are taken on rather than after. These pin which screening states let
+// an approval through and what the refusal says, without a database.
+
+func TestScreeningGate(t *testing.T) {
+	cleared := ComplianceSummary{
+		State: "CURRENT", Outcome: models.OutcomeGreen,
+		Decision: models.DecisionCleared, Met: true,
+	}
+
+	cases := []struct {
+		name     string
+		summary  ComplianceSummary
+		fragment string
+	}{
+		{"cleared and current", cleared, ""},
+		{
+			"never screened",
+			ComplianceSummary{State: "NONE"},
+			"has not been screened",
+		},
+		{
+			"recorded but undecided",
+			ComplianceSummary{State: "NEEDS_DECISION", Outcome: models.OutcomeGreen},
+			"only once their screening is cleared",
+		},
+		{
+			"still being recorded",
+			ComplianceSummary{State: "IN_PROGRESS"},
+			"in progress",
+		},
+		{
+			"expired",
+			ComplianceSummary{State: "EXPIRED", Decision: models.DecisionCleared, ValidUntil: "2026-01-01"},
+			"expired on 2026-01-01",
+		},
+		{
+			"directors changed since the case was run",
+			ComplianceSummary{State: "STALE", Decision: models.DecisionCleared},
+			"re-screen",
+		},
+		{
+			"confirmed match",
+			ComplianceSummary{State: "BLOCKED", Outcome: models.OutcomeRed},
+			"cannot be approved",
+		},
+		{
+			"declined by the officer",
+			ComplianceSummary{State: "BLOCKED", Decision: models.DecisionDeclined},
+			"cannot be approved",
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			err := screeningGateError(c.summary)
+			if c.fragment == "" {
+				if err != nil {
+					t.Fatalf("a cleared screening should let the approval through: %v", err)
+				}
+				return
+			}
+			wantBadRequest(t, err, c.fragment)
+		})
+	}
+}
+
+// A confirmed match is refused on the outcome alone, whatever state the
+// summary carries: there is no override for it.
+func TestScreeningGateRefusesRedWithoutAnOverride(t *testing.T) {
+	err := screeningGateError(ComplianceSummary{
+		State: "NEEDS_DECISION", Outcome: models.OutcomeRed,
+	})
+	wantBadRequest(t, err, "no override")
+}

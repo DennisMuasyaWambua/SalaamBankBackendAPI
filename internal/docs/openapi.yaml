@@ -394,14 +394,20 @@ paths:
         blank is known and completed later with PATCH. See `ClientForm` for
         the rules on each field.
 
-        **Approval is gated on KYC.** `onboarding_status: ACTIVE` is refused
-        until the file scores at least 98% against the KYC checklist (see
-        `GET /api/clients/{id}/kyc`), and since the documents are uploaded
-        after the profile exists, a new client is created PENDING, has its
-        copies filed, and is then approved with PATCH. The 400 names what is
-        outstanding. A **pre-existing client** captured from a hard-copy file
-        (`onboarding_source: HARD_COPY`) was approved on paper before the
-        system existed and is not gated; KYC monitoring flags their gaps.
+        **Approval is gated on KYC and on screening.** `onboarding_status:
+        ACTIVE` is refused until two things hold, both of them Know Your
+        Investor: the file scores at least 98% against the KYC checklist (see
+        `GET /api/clients/{id}/kyc`), and the compliance screening has been
+        completed, cleared and is still current. A RED outcome cannot be
+        approved at all and has no override.
+
+        Since the documents are uploaded and the case is run after the profile
+        exists, a new client is created PENDING, has its copies filed and its
+        screening recorded and cleared, and is then approved with PATCH. The
+        400 names whichever is outstanding. A **pre-existing client** captured
+        from a hard-copy file (`onboarding_source: HARD_COPY`) was approved on
+        paper before the system existed and is gated on neither; monitoring
+        flags their gaps.
       requestBody:
         required: true
         content:
@@ -449,7 +455,8 @@ paths:
         `bank_account` is ignored here — use the bank-accounts route. Approving
         (`onboarding_status: ACTIVE`) is refused until the declaration and the
         terms have been accepted and, for a client onboarded through the
-        system, the file scores at least 98% on the KYC checklist. Requires
+        system, the file scores at least 98% on the KYC checklist **and** the
+        compliance screening has been cleared and is current. Requires
         `clients:write`.
       requestBody:
         required: true

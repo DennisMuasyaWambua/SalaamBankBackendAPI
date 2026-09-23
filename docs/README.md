@@ -1,8 +1,116 @@
-# API documentation
+# Salaam Fund Platform Handoff
+
+23 September 2026 · @dennis
+
+## Project
+
+Salaam is a Shariah-compliant fund management platform for Salaam Investment Bank. The
+backend and frontend live in sibling repositories and move together: an API change is made in
+the backend and the frontend is updated in the same pass.
+
+| Repository | Path | Stack |
+| --- | --- | --- |
+| Backend | `C:\Users\Dennis\Software\FundManagementBackend` | Go 1.27, chi, GORM, PostgreSQL |
+| Frontend | `C:\Users\Dennis\Software\FundManagementFrontend` | Next.js 16 App Router, React 19, Tailwind 4, TypeScript |
+
+The v2.3 risk-and-funds specification is implemented and verified against a live database.
+Read [SPEC-risk-screening-and-portfolios.md](SPEC-risk-screening-and-portfolios.md) before
+changing this behaviour; it records the data model, UI, RBAC, validation rules, roadmap and
+test plan.
+
+## Domain rules
+
+- Compliance risk and financial risk are separate assessments with separate owners,
+  permissions and evidence. `overall_risk_rating` is the worse of the two ratings, calculated
+  only by `worseRating` in `internal/services/screening.go`.
+- Risk appetite thresholds are data in `risk_appetite_limits`, read through
+  `services.LimitValue`. Published versions are immutable; publishing a draft requires a Board
+  minute reference and date. Guard bounds apply to every limit.
+- Portfolio eligibility requires the KYC threshold, a current cleared compliance screening and
+  a reviewed financial assessment, except that the financial assessment is skipped for an
+  individual below the configured floor.
+- Historical hard-copy clients are advisory only. Their existing allocations may be recorded
+  with warnings, never refused, and they cannot request a KYC override.
+- Holdings earn profit, never interest. `profit_rate` and accrued profit apply only to instruments
+  that earn a rate; CSV imports accept legacy custodian aliases only at the input boundary.
+- Segregation of duties is enforced by identity, including for administrators: the preparer
+  cannot review, the uploader cannot publish, and the requester cannot approve their own action.
+
+## Implemented areas
+
+The v2.3 work includes client onboarding, document and KYC workflows, risk appetite management,
+compliance screening, financial assessments, eligibility and KYC exceptions, asset classes,
+IPS documents, allocations, portfolio creation, funds, valuations, holdings and reports.
+
+Backend ownership is split across `internal/models/risk_and_funds.go`, the risk, eligibility,
+asset-class, allocation, portfolio and fund services, their HTTP handlers, and
+`internal/services/rbac.go`, which defines the new permissions and roles.
+
+The frontend exposes risk appetite, compliance and financial risk, funds, asset classes, IPS,
+portfolios and client eligibility screens. Its risk and fund API clients live in
+`src/lib/api/risk.ts` and `src/lib/api/funds.ts`; routes and permissions are in
+`src/lib/api/endpoints.ts`, and shared types are in `src/lib/types.ts`.
+
+## API contract notes
+
+- `GET /api/asset-classes` returns `{ asset_classes: [...], feasibility: {...} }`.
+- `POST /api/portfolios/{id}/allocations/suggest` returns `{ lines: [...] }`.
+- Portfolio allocation versions use `lines`; allocation asset classes are nested objects.
+- `current_allocation_version` is an integer version number; zero means no current version.
+- Fund participation remains open until `exited_on` is set.
+- The seeded asset class codes are `CASH`, `WAKALA_FD`, `SUKUK`, `UNIT_TRUST`, `PROPERTY` and
+  `EQUITY`; they are distinct from holding instrument codes such as `FD` and `EQ`.
+- List response fields must be initialized so Go serializes them as `[]`, not `null`.
+
+## Local workflow
+
+1. Start PostgreSQL on `localhost:5432`; the backend reads `DB_DSN_URL` from `.env`.
+2. Run `go run ./cmd`; migrations, permissions, risk appetite limits and asset classes are
+   seeded during boot.
+3. Run `npm run dev` in the frontend repository on port 3000.
+
+To obtain an admin token, register an account, restart the backend with
+`BOOTSTRAP_ADMIN_EMAIL` set to that account, then log in. Promotion happens at boot.
+
+## Verification
+
+Backend:
+
+```text
+gofmt -l ./cmd ./internal
+go build ./...
+go vet ./...
+go test ./...
+```
+
+Frontend:
+
+```text
+npx tsc --noEmit
+npm run lint
+npm run build
+```
+
+The implementation has been verified with the backend test suite, frontend typecheck, lint and
+build, live database migrations and seeds, and a 45-check end-to-end exercise. Browser layout
+and interaction have not yet been reviewed manually.
+
+## Open items
+
+- Supply the unset risk appetite limit for outstanding findings over 60 days.
+- Review the new screens in a browser; API shapes have been checked, but visual interaction has
+  not.
+- Grant the 25 new permissions to non-admin roles where required; existing roles do not receive
+  later default-grant changes automatically.
+- PreScreening.io (Zigram) API integration remains deferred. Screening is currently run in the
+  provider portal and recorded manually; the existing fields are designed for a future API
+  integration without a migration.
+
+## API documentation
 
 ## Swagger UI
 
-Run the service and open **http://localhost:8080/docs**.
+Run the service and open <http://localhost:8080/docs>.
 
 The OpenAPI 3 document lives at `internal/docs/openapi.yaml` and is **embedded into the
 binary** (`//go:embed`), so the spec and the build it describes cannot drift apart at deploy
@@ -207,9 +315,14 @@ scheme. `GET /api/clients/{id}/kyc` returns the line-by-line assessment; the reg
 - **A new client is approved only at 98%.** `onboarding_status: ACTIVE` is refused below
   `KycApprovalThreshold` and the 400 names what is outstanding. With 18 requirements on an
   individual's file, one missing document (94.4%) is enough to hold approval. The check runs
-  inside the transaction that writes the approval, on what it is about to commit. Since copies
-  are uploaded after the profile exists, the flow is: create PENDING → file the copies →
-  PATCH to ACTIVE.
+  inside the transaction that writes the approval, on what it is about to commit.
+- **And only once they have been screened.** Sanctions, PEP and adverse-media exposure is part
+  of knowing the investor, so a client is screened *before* they are taken on rather than after:
+  approval is refused until a compliance screening has been completed, decided and cleared, and
+  is still current. A RED outcome cannot be approved at all and has no override. Consent to
+  screening comes from Part C, so the order is: create PENDING → file the copies → run the case
+  in the portal and record it → clear it → PATCH to ACTIVE. The screening itself can be started
+  the moment Part C is signed; it does not wait for approval.
 - **A pre-existing client is captured from the hard-copy file, not gated.** `onboarding_source:
   HARD_COPY` with `legacy_file_reference` and `original_onboarding_date`; they were approved on
   paper before the system existed, so they may be captured ACTIVE with nothing scanned, and
