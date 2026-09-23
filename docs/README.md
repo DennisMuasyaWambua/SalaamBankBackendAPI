@@ -23,7 +23,7 @@ its test script stores the bearer token in the `token` variable and every other 
 it. **Create client**, **Create portfolio** and **Create order** likewise store the ids they
 create, so the follow-up requests work without editing anything by hand.
 
-78 requests across 10 folders, each noting the permission its caller's role must grant.
+127 requests across 14 folders, each noting the permission its caller's role must grant.
 
 The Accounting folder's capture requests store the transaction id they create, so **Post
 transaction** and **Reverse transaction** work without editing anything. Posting needs a
@@ -225,6 +225,159 @@ scheme. `GET /api/clients/{id}/kyc` returns the line-by-line assessment; the reg
   is resolved and a new one raised; when the requirement is met the alert resolves. The account
   officer is emailed once per sweep per client about anything new (logged when SMTP is unset).
   `GET /api/kyc/monitor` is the screen; `GET /api/kyc/alerts` the findings.
+
+## The risk appetite register
+
+The Risk Appetite Statement is held as **data, not as constants**. Every threshold the platform
+enforces — the KYC gate, the screening validity window, the financial capacity ratios, the
+concentration and liquidity limits — is a row in `risk_appetite_limits`, read by its `code`
+through `services.LimitValue`. The Board can move one without a release, and every decision
+records the version it was judged against.
+
+- **The published version is never edited in place.** `POST /api/risk-appetite/draft` copies the
+  published limits into a draft; the gates keep reading the published figures until
+  `POST …/versions/{id}/publish` puts the draft in force and retires the one it replaces.
+  Nothing already decided is rewritten.
+- **Publishing needs the Board.** The statement says a material change requires formal Board
+  approval, so a version cannot be published without the minute reference and the date it was
+  approved.
+- **A limit can only move so far.** Each row carries a `guard_min` and `guard_max` — how far the
+  figure may move without rewriting the statement itself. The KYC threshold, for instance,
+  cannot be set below 80%. Raising a zero-tolerance limit (regulatory breaches, sanctions
+  screening failures) additionally needs an Administrator and a note.
+- **Operator, unit and basis are fixed per code**, because the code that reads a limit relies on
+  them. Only the figure, its early warning, the owner and the monitoring frequency are editable.
+- **What the platform can measure, it measures.** Finalising a fund valuation feeds the
+  counterparty concentration, top-five exposure and cash holdings limits; the KYC sweep feeds
+  the overdue-review limit. `POST /api/risk-appetite/measurements` records the rest by hand.
+  `GET /api/risk-appetite/dashboard` is every limit with where it stands: within appetite, at
+  its early warning, or breached.
+
+One limit is seeded **unset** on purpose: the statement leaves "outstanding findings (over 60
+days)" blank, so the register carries the row without a figure and nothing is enforced on it
+until Finance supplies one.
+
+## Two risk types, two owners
+
+A client carries **two** risk ratings, assessed by different people from different evidence, and
+an `overall_risk_rating` that is the **worse of the two — never an average**.
+
+| | Compliance risk | Financial risk |
+| --- | --- | --- |
+| Owner | Risk & Compliance Officer | Accountant prepares, Finance Manager reviews |
+| Evidence | A sanctions, PEP and adverse-media case run in the provider portal | The client's audited accounts and bank statements |
+| Permissions | `compliance_risk:screen`, `compliance_risk:decide` | `financial_risk:assess`, `financial_risk:review` |
+| Output | `compliance_risk_rating` | `financial_risk_rating` |
+
+### Compliance screening
+
+The case is run in the **PreScreening.io portal** and recorded here; nothing in the service
+calls the provider. (The API integration is Phase 3. The fields are the portal's own, so it
+will fill the same record without a migration.)
+
+- **The subject sheet is the point of `POST /api/clients/{id}/screenings`.** It opens a record
+  covering the entity *and every director or beneficial owner*, and hands back exactly what to
+  key into the portal: names, identifiers, dates and a client reference to key against the case.
+- **Consent gates the screening.** A client who has not signed Part C has not consented to their
+  data being processed and screened, so a screening cannot be started for them.
+- **The worst subject decides the case** — except where the officer rated the case worse still,
+  which stands, because the portal sees more than the subject rows carry. Flags (`PEP`,
+  `SANCTIONS_HIT`, `ASSOCIATE_HIT`, `PORTAL_REVIEW_OPEN`) are derived, never typed.
+- **The portal case id is unique across clients.** The same case recorded against two clients is
+  almost always a mistyped id, so it is refused.
+- **The report is the evidence of record.** A screening cannot be completed until the portal's
+  PDF is attached.
+- **A confirmed match can never be cleared**, and a case the portal still has under review has
+  to be closed there first. Clearing is what lets the client hold a portfolio.
+- **Changing the directors makes a screening stale.** The record is flagged rather than deleted,
+  and the client needs re-screening.
+
+### Financial assessment
+
+Ten checks, five of them critical. Two — source of funds and going concern — are **decided by
+the figures** and refused if set by hand, because they follow arithmetic the register controls:
+placement against turnover and liquid assets, debt to equity, the current ratio.
+
+- **One critical failure is unsatisfactory.** Two lesser failures qualify the file; three
+  condemn it. While any item is still blank there is **no verdict at all** — a half-filled draft
+  never reads as satisfactory.
+- **Assessed capacity is the tighter of** the turnover and liquid-asset tests, and it is what a
+  later placement is measured against: outgrow it and the assessment is marked `exceeded` and a
+  fresh one is needed.
+- **The preparer cannot review their own work.** Enforced on identity, not permission, so it
+  applies to an administrator too. Only a reviewed assessment sets the client's rating.
+
+## The portfolio gate
+
+Client money is admitted only when three things hold, and `GET /api/clients/{id}/eligibility`
+says which of them does not:
+
+1. The KYC file is at or above the threshold in the register (98% as seeded).
+2. The compliance screening is current, cleared and not stale.
+3. The financial assessment is reviewed, unexpired and covers the placement.
+
+The third is skipped for an individual placing less than the register's floor; it always applies
+to a corporate.
+
+**A historical client is outside the gate entirely.** KYC was never a requirement for a client
+whose file came from hard copy, so `advisory: true` comes back with the same three rows shown
+for information and nothing enforced. Their portfolios are captured as they already stand — a
+legacy allocation that breaks the bands is recorded with warnings, never refused, because it
+records what the firm already holds rather than what it is choosing to hold now. A historical
+client cannot request a KYC override, because there is nothing to override.
+
+For a *new* client below the threshold there is a time-boxed override: requested with a
+justification, approved by Compliance (never by the requester), and **acknowledged by whoever
+activates the portfolio** — so the risk is not accepted and used by the same pair of hands.
+
+Activation freezes onto the portfolio what was true at the time: the KYC score, both risk
+ratings, the screening and assessment it relied on, and the risk appetite version in force. A
+later change to any of them never rewrites what was decided.
+
+## The investment universe, policy and allocation
+
+- **Asset classes** (`/api/asset-classes`) are the firm's universe, each with a minimum,
+  strategic target and maximum. The bands must admit an allocation reaching exactly 100%, so a
+  change that would make one impossible is refused. A class already in use is retired, never
+  deleted.
+- **The IPS register** (`/api/ips`) holds the signed policy document as versions. A draft starts
+  from the bands of the version it supersedes, so an editor amends what is in force. Publishing
+  needs `ips:publish` and a different person from the uploader. No existing portfolio is
+  rewritten: each keeps the version it was built on.
+- **An allocation** is checked against the bands in force — the portfolio's policy version where
+  it has one, the firm universe otherwise — and must total 100%. Drifting more than five points
+  from a strategic target is a warning, not a breach.
+- **A partial allocation** leaves money uninvested, so it needs a justification of at least 20
+  characters, a cash-like class to hold the remainder, and a second person's approval
+  (`portfolios:partial_approve`).
+- **The suggestion** (`POST …/allocations/suggest`) starts every class at its strategic target,
+  clipped to its band, then spreads what is left in proportion to the room each class has,
+  clamping as it goes — so it lands on exactly 100% and always inside the bands it came from.
+
+## Funds and the holdings report
+
+A fund is the vehicle: clients participate in it, it may hold a defined set of asset classes,
+and it is valued on a date. `GET /api/funds/{id}/holdings` is the report, grouped **region →
+asset class → security** with the subtotals and percentage columns the custodian extract prints,
+and `holdings.csv` is the same thing for a spreadsheet.
+
+- **Admitting a client runs the eligibility gate**, because joining a fund is placing money.
+  Participation percentages are recomputed across every active participant on each join and
+  exit.
+- **A valuation is a draft until it is finalised, and a finalised one is never edited** — so the
+  report for a past date reads the same as it did on the day it was signed off. Finalising
+  writes the AUM back onto the fund, records any class outside its band as a warning (never a
+  refusal: it describes what is held), and feeds the concentration and liquidity limits in the
+  risk appetite register.
+- **A holding earns a profit rate, never interest.** A fixed deposit or sukuk must carry the
+  rate it earns; a unit trust, equity or property holding earns a return rather than a rate, so
+  it carries neither a rate nor accrued profit. The CSV import accepts "interest rate" and
+  "accrued interest" as column aliases on the way in — a custodian extract is not ours to
+  rename — and the words appear nowhere else.
+- **A holding cannot have matured before the valuation date**, and it must be in a class the
+  fund is permitted to hold.
+- **Foreign holdings are carried at the base currency.** The rate comes from the published rate
+  table unless one is given on the row.
 
 ## Two things that look like bugs and are not
 

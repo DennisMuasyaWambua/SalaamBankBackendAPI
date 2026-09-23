@@ -458,7 +458,7 @@ type Fund struct {
 	CreatedAt       time.Time  `json:"created_at"`
 	UpdatedAt       time.Time  `json:"updated_at"`
 
-	Participants []FundClient     `gorm:"foreignKey:FundID" json:"participants,omitempty"`
+	Participants []FundClient     `gorm:"foreignKey:FundID" json:"participants"`
 	AssetClasses []FundAssetClass `gorm:"foreignKey:FundID" json:"asset_classes,omitempty"`
 }
 

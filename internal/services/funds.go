@@ -330,7 +330,7 @@ func GetFund(fundID string) (*FundView, error) {
 		return nil, err
 	}
 
-	view := FundView{Fund: *fund}
+	view := FundView{Fund: *fund, ClassMix: []FundClassMixRow{}}
 	for _, participant := range fund.Participants {
 		if participant.ExitedOn == nil {
 			view.ParticipantCount++
@@ -343,12 +343,18 @@ func GetFund(fundID string) (*FundView, error) {
 	}
 	if valuation != nil {
 		view.LastValuation = valuation
-		mix, err := classMix(fund, valuation.ID)
-		if err != nil {
-			return nil, err
-		}
-		view.ClassMix = mix
 	}
+	// A fund that has never been valued still has a mix: every class it may
+	// hold, at nothing. An empty valuation id sums no holdings.
+	valuationID := ""
+	if valuation != nil {
+		valuationID = valuation.ID
+	}
+	mix, err := classMix(fund, valuationID)
+	if err != nil {
+		return nil, err
+	}
+	view.ClassMix = mix
 	return &view, nil
 }
 
@@ -387,7 +393,28 @@ func ListFunds(status, fundType string) ([]FundView, error) {
 			trimmed := normaliseDate(*fund.LastValuationOn)
 			fund.LastValuationOn = &trimmed
 		}
-		views = append(views, FundView{Fund: fund, ParticipantCount: byFund[fund.ID]})
+		// The register counts participants rather than listing them, but the
+		// field is still a list: null would make a caller guess.
+		fund.Participants = []models.FundClient{}
+		view := FundView{Fund: fund, ParticipantCount: byFund[fund.ID], ClassMix: []FundClassMixRow{}}
+
+		valuation, err := latestFinalValuation(fund.ID)
+		if err != nil {
+			return nil, err
+		}
+		valuationID := ""
+		if valuation != nil {
+			valuationID = valuation.ID
+			view.LastValuation = valuation
+		}
+		current := fund
+		mix, err := classMix(&current, valuationID)
+		if err != nil {
+			return nil, err
+		}
+		view.ClassMix = mix
+
+		views = append(views, view)
 	}
 	return views, nil
 }
