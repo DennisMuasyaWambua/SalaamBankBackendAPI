@@ -707,22 +707,24 @@ func StartValuation(actor *models.User, fundID, valuationDate string) (*models.F
 
 // HoldingInput is one line of the holdings report.
 type HoldingInput struct {
-	SecurityCode   string   `json:"security_code"`
-	SecurityName   string   `json:"security_name"`
-	InstrumentType string   `json:"instrument_type"`
-	AssetClassCode string   `json:"asset_class_code"`
-	ClientID       string   `json:"client_id"`
-	Region         string   `json:"region"`
-	MaturityDate   string   `json:"maturity_date"`
-	ProfitRatePct  float64  `json:"profit_rate_pct"`
-	Holding        float64  `json:"holding"`
-	MarketPrice    float64  `json:"market_price"`
-	MarketValue    float64  `json:"market_value"`
-	BookValue      float64  `json:"book_value"`
-	AccruedProfit  float64  `json:"accrued_profit"`
-	AverageCost    float64  `json:"average_cost"`
-	Currency       string   `json:"currency"`
-	ExchangeRate   *float64 `json:"exchange_rate"`
+	SecurityCode   string  `json:"security_code"`
+	SecurityName   string  `json:"security_name"`
+	InstrumentType string  `json:"instrument_type"`
+	AssetClassCode string  `json:"asset_class_code"`
+	ClientID       string  `json:"client_id"`
+	Region         string  `json:"region"`
+	MaturityDate   string  `json:"maturity_date"`
+	ProfitRatePct  float64 `json:"profit_rate_pct"`
+	Holding        float64 `json:"holding"`
+	MarketPrice    float64 `json:"market_price"`
+	// Nil derives it from the price or the nominal; zero means the holding is
+	// worth nothing, which is a figure a written-down asset really carries.
+	MarketValue   *float64 `json:"market_value"`
+	BookValue     float64  `json:"book_value"`
+	AccruedProfit float64  `json:"accrued_profit"`
+	AverageCost   float64  `json:"average_cost"`
+	Currency      string   `json:"currency"`
+	ExchangeRate  *float64 `json:"exchange_rate"`
 	// What the statement prints as this line's share of the fund. Optional:
 	// left out, only the computed share is reported.
 	StatedPctOfMarketValue *float64 `json:"stated_pct_of_market_value"`
@@ -879,10 +881,14 @@ func buildHolding(fundID string, valuation *models.FundValuation, input HoldingI
 // difference there is an unrealised gain rather than profit — and those
 // instruments carry no accrued profit at all.
 func derivedFigures(instrument string, input HoldingInput) (marketValue, bookValue, accruedProfit float64) {
-	marketValue, bookValue, accruedProfit = input.MarketValue, input.BookValue, input.AccruedProfit
+	bookValue, accruedProfit = input.BookValue, input.AccruedProfit
 	quotedPerHundred := profitBearing[instrument]
+	stated := input.MarketValue != nil
+	if stated {
+		marketValue = *input.MarketValue
+	}
 
-	if marketValue == 0 && input.Holding != 0 && input.MarketPrice != 0 {
+	if !stated && input.Holding != 0 && input.MarketPrice != 0 {
 		if quotedPerHundred {
 			marketValue = round2(input.Holding * input.MarketPrice / 100)
 		} else {
@@ -897,8 +903,16 @@ func derivedFigures(instrument string, input HoldingInput) (marketValue, bookVal
 			bookValue = round2(input.Holding * input.AverageCost)
 		}
 	}
-	// Only where there is a market value to compare against: without a price
-	// the difference would be the whole book value, read as a loss.
+	// A settlement account or certificate of deposit is not priced at all —
+	// the custodian statement leaves that column empty and states the profit
+	// it has earned instead. What it is worth is then what was put in plus
+	// what it has earned.
+	if !stated && marketValue == 0 && quotedPerHundred && bookValue != 0 {
+		marketValue = round2(bookValue + accruedProfit)
+	}
+	// Only where there is a market value to compare against: without one the
+	// difference would be the whole book value, read as a loss. A holding
+	// written down to nothing has lost its book value, not earned profit.
 	if accruedProfit == 0 && quotedPerHundred && marketValue != 0 {
 		accruedProfit = round2(marketValue - bookValue)
 	}
@@ -1431,6 +1445,15 @@ func ImportHoldings(actor *models.User, fundID, valuationID string, reader io.Re
 		parsed, _ := strconv.ParseFloat(value, 64)
 		return parsed
 	}
+	// A column that may legitimately be nought — a holding written down to
+	// nothing — has to tell a blank from a zero.
+	optionalNumber := func(row []string, field string) *float64 {
+		if strings.TrimSpace(get(row, field)) == "" {
+			return nil
+		}
+		value := number(row, field)
+		return &value
+	}
 
 	summary := &ImportSummary{DryRun: dryRun, Rows: []ImportRowResult{}}
 	holdings := []models.FundHolding{}
@@ -1452,7 +1475,7 @@ func ImportHoldings(actor *models.User, fundID, valuationID string, reader io.Re
 			ProfitRatePct:  number(row, "profit_rate_pct"),
 			Holding:        number(row, "holding"),
 			MarketPrice:    number(row, "market_price"),
-			MarketValue:    number(row, "market_value"),
+			MarketValue:    optionalNumber(row, "market_value"),
 			BookValue:      number(row, "book_value"),
 			AccruedProfit:  number(row, "accrued_profit"),
 			AverageCost:    number(row, "average_cost"),

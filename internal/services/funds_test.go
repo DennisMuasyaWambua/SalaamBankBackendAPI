@@ -230,7 +230,7 @@ func TestDerivedFiguresForAnInstrumentQuotedPerUnit(t *testing.T) {
 func TestDerivedFiguresNeverOverwriteWhatWasGiven(t *testing.T) {
 	market, book, accrued := derivedFigures("FD", HoldingInput{
 		Holding: 30_000_000, MarketPrice: 100.86,
-		MarketValue: 31_000_000, BookValue: 29_000_000, AccruedProfit: 12_345,
+		MarketValue: stated(31_000_000), BookValue: 29_000_000, AccruedProfit: 12_345,
 	})
 
 	if market != 31_000_000 || book != 29_000_000 || accrued != 12_345 {
@@ -238,25 +238,79 @@ func TestDerivedFiguresNeverOverwriteWhatWasGiven(t *testing.T) {
 	}
 }
 
-func TestDerivedFiguresLeaveWhatItCannotWorkOut(t *testing.T) {
-	// Cash on call with no price quoted: nothing to derive the market value
-	// from, but the nominal is still the book value.
-	market, book, accrued := derivedFigures("CA", HoldingInput{Holding: 9_000_000})
-	if market != 0 {
-		t.Fatalf("market value: got %v, want 0 with no price to apply", market)
-	}
-	if book != 9_000_000 {
-		t.Fatalf("book value: got %v, want the nominal", book)
-	}
-	// Without a price there is nothing to compare the book value against, so
-	// accrued profit stays nil rather than reading as a total loss.
-	if accrued != 0 {
-		t.Fatalf("accrued: got %v, want 0 with no market value to compare", accrued)
-	}
+// stated marks a figure the caller actually gave, as against one left out.
+func stated(value float64) *float64 { return &value }
 
-	// An equity with no average cost: its book value is not knowable here.
-	_, book, _ = derivedFigures("EQ", HoldingInput{Holding: 1_000, MarketPrice: 45})
+// A holding written down to nothing is worth nothing, and stays that way. A
+// claim on a failed bank is the case: no market value, a book value it still
+// cost, and no profit — the gap is a loss, not something earned.
+func TestDerivedFiguresKeepAWrittenDownHoldingAtNothing(t *testing.T) {
+	market, book, accrued := derivedFigures("FD", HoldingInput{
+		Holding: 4_229_222.66, MarketValue: stated(0), BookValue: 4_136_020,
+	})
+
+	if market != 0 {
+		t.Fatalf("market value: got %v, want the 0 that was stated", market)
+	}
+	if book != 4_136_020 {
+		t.Fatalf("book value: got %v, want what it cost", book)
+	}
+	if accrued != 0 {
+		t.Fatalf("accrued profit: got %v, want 0 — the gap is a loss, not profit", accrued)
+	}
+}
+
+func TestDerivedFiguresLeaveWhatItCannotWorkOut(t *testing.T) {
+	// An equity with no average cost: what it cost is not knowable from the
+	// price, and a guess would be worse than a blank.
+	_, book, _ := derivedFigures("EQ", HoldingInput{Holding: 1_000, MarketPrice: 45})
 	if book != 0 {
 		t.Fatalf("book value: got %v, want 0 rather than a guess", book)
+	}
+}
+
+// A settlement account or certificate of deposit carries no price on the
+// statement at all: the custodian leaves that column empty and states the
+// profit earned instead. These are four of the nineteen securities on the
+// holdings report, so a rule that needs a price would record them at nothing.
+
+func TestDerivedFiguresForAnUnpricedCertificateOfDeposit(t *testing.T) {
+	// 71m placed, 17,759,011 earned and not yet paid.
+	market, book, accrued := derivedFigures("CA", HoldingInput{
+		Holding: 71_000_000, AccruedProfit: 17_759_011,
+	})
+
+	if book != 71_000_000 {
+		t.Fatalf("book value: got %v, want the 71000000 placed", book)
+	}
+	if market != 88_759_011 {
+		t.Fatalf("market value: got %v, want 88759011 — what was put in plus what it earned", market)
+	}
+	if accrued != 17_759_011 {
+		t.Fatalf("accrued profit: got %v, want the 17759011 stated", accrued)
+	}
+}
+
+func TestDerivedFiguresForAnUnpricedSettlementAccount(t *testing.T) {
+	// No price and nothing earned: worth exactly what is in it.
+	market, book, accrued := derivedFigures("CA", HoldingInput{Holding: 2_447_152.45})
+
+	if market != 2_447_152.45 || book != 2_447_152.45 {
+		t.Fatalf("a settlement account is worth its balance: got %v / %v", market, book)
+	}
+	if accrued != 0 {
+		t.Fatalf("accrued profit: got %v, want 0", accrued)
+	}
+}
+
+// The same silence on a unit-quoted holding stays silent: without a price
+// there is no way to value units, and inventing one would be worse.
+func TestDerivedFiguresWillNotValueUnpricedUnits(t *testing.T) {
+	market, book, _ := derivedFigures("UT", HoldingInput{Holding: 5_000, AverageCost: 110})
+	if market != 0 {
+		t.Fatalf("market value: got %v, want 0 with no price for the units", market)
+	}
+	if book != 550_000 {
+		t.Fatalf("book value: got %v, want units at average cost", book)
 	}
 }
