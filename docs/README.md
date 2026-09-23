@@ -453,10 +453,16 @@ later change to any of them never rewrites what was decided.
   strategic target and maximum. The bands must admit an allocation reaching exactly 100%, so a
   change that would make one impossible is refused. A class already in use is retired, never
   deleted.
-- **The IPS register** (`/api/ips`) holds the signed policy document as versions. A draft starts
-  from the bands of the version it supersedes, so an editor amends what is in force. Publishing
-  needs `ips:publish` and a different person from the uploader. No existing portfolio is
-  rewritten: each keeps the version it was built on.
+- **The IPS register** (`/api/ips`) holds the signed policy document as versions. A policy bands
+  either **the whole investment universe** (`scope: FIRM`) or **one fund** (`scope: FUND` with
+  `fund_id`); the portfolio scope predates both and is kept for the portfolios already built on
+  it. A draft starts from the bands of the version it supersedes, so an editor amends what is in
+  force. Publishing needs `ips:publish` and a different person from the uploader. No existing
+  portfolio is rewritten: each keeps the version it was built on.
+- **Publishing a fund-scoped policy is what bands that fund.** The classes it names are set to
+  its bands and any it names that the fund did not carry are added. A class the fund still holds
+  but the policy omits is left in place rather than removed — dropping it would orphan real
+  holdings, and the valuation flags it as outside its band anyway.
 - **An allocation** is checked against the bands in force — the portfolio's policy version where
   it has one, the firm universe otherwise — and must total 100%. Drifting more than five points
   from a strategic target is a warning, not a breach.
@@ -487,6 +493,25 @@ and `holdings.csv` is the same thing for a spreadsheet.
   it carries neither a rate nor accrued profit. The CSV import accepts "interest rate" and
   "accrued interest" as column aliases on the way in — a custodian extract is not ours to
   rename — and the words appear nowhere else.
+- **Three money columns are arithmetic, and are derived when left out.** How the price applies
+  depends on how the instrument is quoted, which is the part that matters:
+
+  | | Deposit, sukuk, cash | Unit trust, equity, property |
+  | --- | --- | --- |
+  | Quoted | per 100 of nominal | per unit |
+  | Market value | nominal × price ÷ 100 | units × price |
+  | Book value | the nominal itself | units × average cost |
+  | Accrued profit | market value − book value | none — it earns no rate |
+
+  An explicit figure always wins, so a custodian statement that rounds differently is still the
+  statement of record. The difference between market and book value on a unit-quoted holding is
+  an unrealised gain rather than profit earned, which is why it is not recorded as accrued.
+- **A holding may be attributed to one participating client** (`client_id`), where the fund
+  attributes rather than pools. It has to be a client the fund carries. Left blank the holding is
+  pooled, which is what an umbrella fund does: every participant owns a share of everything.
+- **The report exports two ways.** `holdings.xlsx` is the workbook — the same region, class and
+  security grouping with its subtotals, written as numbers so the sheet can be summed and
+  charted. `holdings.csv` is the same figures as a flat feed.
 - **A holding cannot have matured before the valuation date**, and it must be in a class the
   fund is permitted to hold.
 - **Foreign holdings are carried at the base currency.** The rate comes from the published rate

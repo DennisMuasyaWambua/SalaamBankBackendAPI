@@ -272,6 +272,7 @@ var ipsDocuments = documentOwner{
 type UploadIPSInput struct {
 	Scope         string `json:"scope"`
 	PortfolioID   string `json:"portfolio_id"`
+	FundID        string `json:"fund_id"`
 	Title         string `json:"title"`
 	ChangeSummary string `json:"change_summary"`
 }
@@ -284,11 +285,12 @@ func UploadIPS(ctx context.Context, actor *models.User, input UploadIPSInput, up
 	if scope == "" {
 		scope = models.IPSScopeFirm
 	}
-	if scope != models.IPSScopeFirm && scope != models.IPSScopePortfolio {
-		return nil, BadRequest("Scope must be FIRM or PORTFOLIO")
+	if scope != models.IPSScopeFirm && scope != models.IPSScopeFund && scope != models.IPSScopePortfolio {
+		return nil, BadRequest("Scope must be FIRM (the whole investment universe), FUND, or PORTFOLIO")
 	}
-	var portfolioID *string
-	if scope == models.IPSScopePortfolio {
+	var portfolioID, fundID *string
+	switch scope {
+	case models.IPSScopePortfolio:
 		id := strings.TrimSpace(input.PortfolioID)
 		if id == "" {
 			return nil, BadRequest("A portfolio-scoped IPS needs the portfolio")
@@ -297,6 +299,15 @@ func UploadIPS(ctx context.Context, actor *models.User, input UploadIPSInput, up
 			return nil, err
 		}
 		portfolioID = &id
+	case models.IPSScopeFund:
+		id := strings.TrimSpace(input.FundID)
+		if id == "" {
+			return nil, BadRequest("A fund-scoped IPS needs the fund")
+		}
+		if _, err := getFund(id); err != nil {
+			return nil, err
+		}
+		fundID = &id
 	}
 	title := strings.TrimSpace(input.Title)
 	if title == "" {
@@ -311,6 +322,11 @@ func UploadIPS(ctx context.Context, actor *models.User, input UploadIPSInput, up
 		query = query.Where("portfolio_id = ?", *portfolioID)
 	} else {
 		query = query.Where("portfolio_id IS NULL")
+	}
+	if fundID != nil {
+		query = query.Where("fund_id = ?", *fundID)
+	} else {
+		query = query.Where("fund_id IS NULL")
 	}
 	if err := query.Order("version DESC").First(&highest).Error; err == nil {
 		version = highest.Version + 1
@@ -332,6 +348,7 @@ func UploadIPS(ctx context.Context, actor *models.User, input UploadIPSInput, up
 		ID:            id,
 		Scope:         scope,
 		PortfolioID:   portfolioID,
+		FundID:        fundID,
 		Title:         title,
 		Version:       version,
 		Status:        models.IPSDraft,
@@ -372,7 +389,8 @@ func seedRulesFor(tx *gorm.DB, ipsID, previousID string) ([]models.IPSAllocation
 	rules := []models.IPSAllocationRule{}
 	if previousID != "" {
 		var previous []models.IPSAllocationRule
-		if err := tx.Where("ips_document_id = ?", previousID).Find(&previous).Error; err != nil {
+		if err := tx.Where(&models.IPSAllocationRule{IPSDocumentID: previousID}).
+			Find(&previous).Error; err != nil {
 			return nil, err
 		}
 		for _, rule := range previous {
@@ -416,7 +434,7 @@ func GetIPS(id string) (*models.IPSDocument, error) {
 }
 
 // ListIPS returns the versions of a scope, newest first.
-func ListIPS(scope, portfolioID string) ([]models.IPSDocument, error) {
+func ListIPS(scope, portfolioID, fundID string) ([]models.IPSDocument, error) {
 	rows := []models.IPSDocument{}
 	query := DB.Preload("Document").Preload("Rules.AssetClass").Order("title, version DESC")
 	if scope != "" {
@@ -424,6 +442,9 @@ func ListIPS(scope, portfolioID string) ([]models.IPSDocument, error) {
 	}
 	if portfolioID != "" {
 		query = query.Where("portfolio_id = ?", portfolioID)
+	}
+	if fundID != "" {
+		query = query.Where("fund_id = ?", fundID)
 	}
 	if err := query.Find(&rows).Error; err != nil {
 		return nil, err
@@ -456,6 +477,24 @@ func PublishedIPS(portfolioID string) (*models.IPSDocument, error) {
 		return nil, err
 	}
 	return &ips, nil
+}
+
+// PublishedFundIPS is the policy in force for a fund: the fund's own where
+// one is published, the firm's universe-wide policy otherwise.
+func PublishedFundIPS(fundID string) (*models.IPSDocument, error) {
+	if strings.TrimSpace(fundID) != "" {
+		var ips models.IPSDocument
+		err := DB.Preload("Rules.AssetClass").
+			Where("status = ? AND scope = ? AND fund_id = ?",
+				models.IPSPublished, models.IPSScopeFund, fundID).First(&ips).Error
+		if err == nil {
+			return &ips, nil
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, err
+		}
+	}
+	return PublishedIPS("")
 }
 
 // IPSRuleInput is one class's band under a draft version.
@@ -506,7 +545,8 @@ func SetIPSRules(actor *models.User, ipsID string, inputs []IPSRuleInput) (*mode
 	}
 
 	err = DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where("ips_document_id = ?", ipsID).Delete(&models.IPSAllocationRule{}).Error; err != nil {
+		if err := tx.Where(&models.IPSAllocationRule{IPSDocumentID: ipsID}).
+			Delete(&models.IPSAllocationRule{}).Error; err != nil {
 			return err
 		}
 		if len(rules) == 0 {
@@ -579,10 +619,23 @@ func PublishIPS(actor *models.User, ipsID string, input PublishIPSInput) (*model
 		} else {
 			retire = retire.Where("portfolio_id IS NULL")
 		}
+		if ips.FundID != nil {
+			retire = retire.Where("fund_id = ?", *ips.FundID)
+		} else {
+			retire = retire.Where("fund_id IS NULL")
+		}
 		if err := retire.Update("status", models.IPSSuperseded).Error; err != nil {
 			return err
 		}
-		return tx.Omit("Rules", "Document").Save(ips).Error
+		if err := tx.Omit("Rules", "Document").Save(ips).Error; err != nil {
+			return err
+		}
+		// A fund-scoped policy is what bands that fund, so publishing it is
+		// what puts the bands in force.
+		if ips.FundID != nil {
+			return applyFundPolicyBands(tx, *ips.FundID, ips.Rules)
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -591,6 +644,38 @@ func PublishIPS(actor *models.User, ipsID string, input PublishIPSInput) (*model
 	RecordAudit(actor, AuditModulePortfolios, "Published IPS version", ips.ID,
 		fmt.Sprintf("%s v%d effective %s. %s", ips.Title, ips.Version, *effective, ips.ChangeSummary))
 	return GetIPS(ips.ID)
+}
+
+// applyFundPolicyBands puts a fund-scoped policy's bands in force on its fund.
+//
+// Classes the policy names are set to its bands; classes it names that the
+// fund did not carry are added. A class the fund still holds but the policy
+// omits is left in place rather than removed — dropping it would orphan real
+// holdings, and the valuation flags it as outside its band anyway.
+func applyFundPolicyBands(tx *gorm.DB, fundID string, rules []models.IPSAllocationRule) error {
+	var existing []models.FundAssetClass
+	if err := tx.Where("fund_id = ?", fundID).Find(&existing).Error; err != nil {
+		return err
+	}
+	byClass := map[string]models.FundAssetClass{}
+	for _, row := range existing {
+		byClass[row.AssetClassID] = row
+	}
+
+	for _, rule := range rules {
+		row, carried := byClass[rule.AssetClassID]
+		if !carried {
+			row = models.FundAssetClass{
+				ID: uuid.NewString(), FundID: fundID, AssetClassID: rule.AssetClassID,
+			}
+		}
+		row.MinPct, row.MaxPct, row.TargetPct = rule.MinPct, rule.MaxPct, rule.TargetPct
+		row.Source = "IPS"
+		if err := tx.Save(&row).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // OpenIPSDocument returns the policy file for preview or download.

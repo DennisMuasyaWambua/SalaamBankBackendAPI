@@ -710,6 +710,7 @@ type HoldingInput struct {
 	SecurityName   string   `json:"security_name"`
 	InstrumentType string   `json:"instrument_type"`
 	AssetClassCode string   `json:"asset_class_code"`
+	ClientID       string   `json:"client_id"`
 	Region         string   `json:"region"`
 	MaturityDate   string   `json:"maturity_date"`
 	ProfitRatePct  float64  `json:"profit_rate_pct"`
@@ -793,8 +794,25 @@ func buildHolding(fundID string, valuation *models.FundValuation, input HoldingI
 	if !profitBearing[instrument] && (input.ProfitRatePct != 0 || input.AccruedProfit != 0) {
 		return nil, BadRequest(input.SecurityCode + " earns a return rather than a profit rate; leave the rate and accrued profit blank")
 	}
-	if input.MarketValue < 0 || input.BookValue < 0 {
+	marketValue, bookValue, accruedProfit := derivedFigures(instrument, input)
+	if marketValue < 0 || bookValue < 0 {
 		return nil, BadRequest("Market and book values cannot be negative")
+	}
+
+	// A holding may be attributed to one participating client, where the fund
+	// is run that way. It has to be a client the fund actually carries.
+	var clientID *string
+	if id := strings.TrimSpace(input.ClientID); id != "" {
+		var participation models.FundClient
+		err := DB.Where("fund_id = ? AND client_id = ? AND exited_on IS NULL", fundID, id).
+			First(&participation).Error
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, BadRequest("That client does not participate in this fund; admit them first")
+			}
+			return nil, err
+		}
+		clientID = &id
 	}
 
 	currency := strings.ToUpper(strings.TrimSpace(input.Currency))
@@ -824,20 +842,59 @@ func buildHolding(fundID string, valuation *models.FundValuation, input HoldingI
 		SecurityName:    strings.TrimSpace(input.SecurityName),
 		InstrumentType:  instrument,
 		AssetClassID:    class.ID,
+		ClientID:        clientID,
 		Region:          region,
 		MaturityDate:    maturity,
 		ProfitRatePct:   input.ProfitRatePct,
 		Holding:         input.Holding,
 		MarketPrice:     input.MarketPrice,
-		MarketValue:     input.MarketValue,
-		BookValue:       input.BookValue,
-		AccruedProfit:   input.AccruedProfit,
+		MarketValue:     marketValue,
+		BookValue:       bookValue,
+		AccruedProfit:   accruedProfit,
 		AverageCost:     input.AverageCost,
 		Currency:        currency,
 		ExchangeRate:    rate,
 		Counterparty:    strings.TrimSpace(input.Counterparty),
 		Notes:           strings.TrimSpace(input.Notes),
 	}, nil
+}
+
+// derivedFigures fills the money columns a custodian statement leaves to
+// arithmetic, so an operator keys the nominal and the price and the rest
+// follows. An explicit figure always wins: these fill blanks, never overwrite.
+//
+// How the price applies depends on how the instrument is quoted. A deposit or
+// sukuk is quoted per 100 of nominal, and its book value is the nominal put
+// in; the difference between the two is what it has earned and not yet been
+// paid, which is the accrued profit. A unit trust, equity or property holding
+// is quoted per unit and its book value is units at average cost, so the same
+// difference there is an unrealised gain rather than profit — and those
+// instruments carry no accrued profit at all.
+func derivedFigures(instrument string, input HoldingInput) (marketValue, bookValue, accruedProfit float64) {
+	marketValue, bookValue, accruedProfit = input.MarketValue, input.BookValue, input.AccruedProfit
+	quotedPerHundred := profitBearing[instrument]
+
+	if marketValue == 0 && input.Holding != 0 && input.MarketPrice != 0 {
+		if quotedPerHundred {
+			marketValue = round2(input.Holding * input.MarketPrice / 100)
+		} else {
+			marketValue = round2(input.Holding * input.MarketPrice)
+		}
+	}
+	if bookValue == 0 {
+		switch {
+		case quotedPerHundred:
+			bookValue = round2(input.Holding)
+		case input.AverageCost != 0:
+			bookValue = round2(input.Holding * input.AverageCost)
+		}
+	}
+	// Only where there is a market value to compare against: without a price
+	// the difference would be the whole book value, read as a loss.
+	if accruedProfit == 0 && quotedPerHundred && marketValue != 0 {
+		accruedProfit = round2(marketValue - bookValue)
+	}
+	return marketValue, bookValue, accruedProfit
 }
 
 // holdingExchangeRate reads shillings per unit of a currency on or before a
@@ -1132,8 +1189,45 @@ func FundHoldings(fundID, valuationDate string) (*FundHoldingsReport, error) {
 		Order("region, security_code").Find(&holdings).Error; err != nil {
 		return nil, err
 	}
+	if err := nameHoldingClients(holdings); err != nil {
+		return nil, err
+	}
 
 	return buildHoldingsReport(fund, valuation, holdings), nil
+}
+
+// nameHoldingClients fills in the display name of each attributed client, in
+// one pass rather than a lookup per row.
+func nameHoldingClients(holdings []models.FundHolding) error {
+	wanted := map[string]bool{}
+	for _, holding := range holdings {
+		if holding.ClientID != nil {
+			wanted[*holding.ClientID] = true
+		}
+	}
+	if len(wanted) == 0 {
+		return nil
+	}
+
+	ids := make([]string, 0, len(wanted))
+	for id := range wanted {
+		ids = append(ids, id)
+	}
+	var profiles []models.ClientProfile
+	if err := DB.Preload("IndividualDetails").Preload("CorporateDetails").
+		Where("client_id IN ?", ids).Find(&profiles).Error; err != nil {
+		return err
+	}
+	names := make(map[string]string, len(profiles))
+	for _, profile := range profiles {
+		names[profile.ClientID] = clientDisplayName(profile)
+	}
+	for i := range holdings {
+		if holdings[i].ClientID != nil {
+			holdings[i].ClientName = names[*holdings[i].ClientID]
+		}
+	}
+	return nil
 }
 
 // buildHoldingsReport groups a valuation's holdings the way the report reads —

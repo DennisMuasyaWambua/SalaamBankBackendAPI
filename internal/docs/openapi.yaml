@@ -3345,11 +3345,18 @@ paths:
     get:
       tags: [Portfolios]
       summary: The Investment Policy Statement register
-      description: "Requires `ips:read`. Filter by `scope` or `portfolio_id`."
+      description: |
+        Requires `ips:read`. A policy bands either the whole investment
+        universe (`FIRM`) or one fund (`FUND`); the portfolio scope predates
+        both and is kept for the portfolios already built on it. Filter by
+        `scope`, `fund_id` or `portfolio_id`.
       parameters:
         - in: query
           name: scope
-          schema: { type: string, enum: [FIRM, PORTFOLIO] }
+          schema: { type: string, enum: [FIRM, FUND, PORTFOLIO] }
+        - in: query
+          name: fund_id
+          schema: { type: string, format: uuid }
         - in: query
           name: portfolio_id
           schema: { type: string, format: uuid }
@@ -3378,7 +3385,14 @@ paths:
               required: [file, title]
               properties:
                 file: { type: string, format: binary }
-                scope: { type: string, enum: [FIRM, PORTFOLIO], default: FIRM }
+                scope:
+                  type: string
+                  enum: [FIRM, FUND, PORTFOLIO]
+                  default: FIRM
+                  description: |
+                    FIRM bands the whole investment universe; FUND bands one
+                    fund, and needs `fund_id`.
+                fund_id: { type: string, format: uuid }
                 portfolio_id: { type: string, format: uuid }
                 title: { type: string }
                 change_summary: { type: string }
@@ -3474,6 +3488,13 @@ paths:
         uploaded the version may not be the one who publishes it. The version it
         supersedes is retired. No existing portfolio is rewritten: each keeps
         the version it was built on and is prompted to re-align.
+
+        Publishing a **fund-scoped** policy is what puts its bands in force on
+        that fund: the classes it names are set to its bands, classes it names
+        that the fund did not carry are added, and a class the fund still holds
+        but the policy omits is left in place rather than removed — dropping it
+        would orphan real holdings, and the valuation flags it as outside its
+        band anyway.
       requestBody:
         content:
           application/json:
@@ -4099,6 +4120,33 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/FundHoldingsReport" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/funds/{fundID}/holdings.xlsx:
+    parameters:
+      - in: path
+        name: fundID
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [Funds]
+      summary: The holdings report as an Excel workbook
+      description: |
+        Requires `funds:read`. The same region, asset class and security
+        grouping the report prints, with each block closed by its subtotal.
+        The figures are written as numbers rather than text, so the sheet can
+        be summed and charted rather than only read.
+      parameters:
+        - in: query
+          name: valuation_date
+          schema: { type: string, format: date }
+      responses:
+        "200":
+          description: The workbook
+          content:
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+              schema: { type: string, format: binary }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
 
@@ -6002,8 +6050,12 @@ components:
       description: One version of an Investment Policy Statement, with its bands.
       properties:
         id: { type: string, format: uuid }
-        scope: { type: string, enum: [FIRM, PORTFOLIO] }
+        scope:
+          type: string
+          enum: [FIRM, FUND, PORTFOLIO]
+          description: FIRM bands the whole investment universe; FUND bands one fund.
         portfolio_id: { type: string, format: uuid, nullable: true }
+        fund_id: { type: string, format: uuid, nullable: true }
         title: { type: string }
         version: { type: integer }
         status: { type: string, enum: [DRAFT, PUBLISHED, RETIRED] }
@@ -6223,6 +6275,13 @@ components:
           type: string
           description: A code from the investment universe, e.g. WAKALA_FD.
           example: WAKALA_FD
+        client_id:
+          type: string
+          format: uuid
+          description: |
+            The participating client this line is held for, where the fund
+            attributes holdings by client rather than pooling them. Must be a
+            client the fund carries. Blank on a pooled fund.
         region: { type: string, enum: [DOMESTIC, GLOBAL], default: DOMESTIC }
         maturity_date: { type: string, format: date }
         profit_rate_pct:
@@ -6232,11 +6291,33 @@ components:
             What the holding earns. Required for a fixed deposit or sukuk, and
             refused for an instrument that earns a return rather than a rate.
             Never called interest.
-        holding: { type: number, format: double }
-        market_price: { type: number, format: double }
-        market_value: { type: number, format: double }
-        book_value: { type: number, format: double }
-        accrued_profit: { type: number, format: double }
+        holding:
+          type: number
+          format: double
+          description: The nominal placed, or the number of units held.
+        market_price:
+          type: number
+          format: double
+          description: Quoted per 100 of nominal for a deposit or sukuk, per unit otherwise.
+        market_value:
+          type: number
+          format: double
+          description: |
+            Derived when left out: nominal at the quoted price per 100 for a
+            deposit or sukuk, units at the price otherwise.
+        book_value:
+          type: number
+          format: double
+          description: |
+            Derived when left out: the nominal itself for a deposit or sukuk,
+            units at average cost otherwise.
+        accrued_profit:
+          type: number
+          format: double
+          description: |
+            Derived when left out, as market value less book value, and only
+            for an instrument that earns a rate — the same difference on a unit
+            trust, equity or property holding is an unrealised gain, not profit.
         average_cost: { type: number, format: double }
         currency: { type: string, default: KES }
         exchange_rate:
@@ -6259,6 +6340,8 @@ components:
         security_name: { type: string }
         instrument_type: { type: string, enum: [CA, FD, UT, SK, EQ, PR] }
         asset_class_id: { type: string, format: uuid }
+        client_id: { type: string, format: uuid, nullable: true }
+        client_name: { type: string }
         region: { type: string, enum: [DOMESTIC, GLOBAL] }
         maturity_date: { type: string, format: date, nullable: true }
         profit_rate_pct: { type: number, format: double }

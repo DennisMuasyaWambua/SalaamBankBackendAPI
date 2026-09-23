@@ -2318,7 +2318,7 @@
                 "ips"
               ]
             },
-            "description": "Filed as a new draft, starting from the bands of the version it supersedes. Stores the id in `ipsDocumentId`. Requires `ips:write`.",
+            "description": "Filed as a new draft, starting from the bands of the version it supersedes. `scope` is FIRM to band the whole investment universe or FUND to band one fund, which needs `fund_id`. Stores the id in `ipsDocumentId`. Requires `ips:write`.",
             "body": {
               "mode": "formdata",
               "formdata": [
@@ -2329,17 +2329,22 @@
                 },
                 {
                   "key": "scope",
-                  "value": "FIRM",
+                  "value": "FUND",
+                  "type": "text"
+                },
+                {
+                  "key": "fund_id",
+                  "value": "{{fundId}}",
                   "type": "text"
                 },
                 {
                   "key": "title",
-                  "value": "Investment Policy Statement 2026",
+                  "value": "QAXLS Fund Policy",
                   "type": "text"
                 },
                 {
                   "key": "change_summary",
-                  "value": "Sukuk ceiling raised to 60%.",
+                  "value": "Sukuk ceiling raised to 50%.",
                   "type": "text"
                 }
               ]
@@ -2404,7 +2409,7 @@
                 "publish"
               ]
             },
-            "description": "Whoever uploaded the version may not publish it. No existing portfolio is rewritten. Requires `ips:publish`.",
+            "description": "Whoever uploaded the version may not publish it. No existing portfolio is rewritten. Publishing a fund-scoped policy is what puts its bands in force on that fund. Requires `ips:publish`.",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"effective_from\": \"2026-10-01\",\n  \"change_summary\": \"Sukuk ceiling raised to 60%.\"\n}",
@@ -2820,10 +2825,10 @@
                 "holdings"
               ]
             },
-            "description": "A fixed deposit or sukuk must carry the profit rate it earns; a unit trust, equity or property holding carries neither a rate nor accrued profit. Requires `funds:holdings_write`.",
+            "description": "A fixed deposit or sukuk must carry the profit rate it earns; a unit trust, equity or property holding carries neither a rate nor accrued profit. Market value, book value and accrued profit are derived from the nominal and the price when left out — send them explicitly to match a custodian statement that rounds differently. `client_id` attributes the line to one participating client; leave it out on a pooled fund. Requires `funds:holdings_write`.",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"security_code\": \"FDGA215B\",\n  \"security_name\": \"Gulf African Bank wakala deposit\",\n  \"instrument_type\": \"FD\",\n  \"asset_class_code\": \"WAKALA_FD\",\n  \"region\": \"DOMESTIC\",\n  \"maturity_date\": \"2026-12-31\",\n  \"profit_rate_pct\": 7.0,\n  \"holding\": 30000000,\n  \"market_value\": 30000000,\n  \"book_value\": 30000000,\n  \"accrued_profit\": 837699,\n  \"counterparty\": \"Gulf African Bank\"\n}",
+              "raw": "{\n  \"client_id\": \"{{clientId}}\",\n  \"security_code\": \"FDGA215B\",\n  \"security_name\": \"Gulf African Bank wakala deposit\",\n  \"instrument_type\": \"FD\",\n  \"asset_class_code\": \"WAKALA_FD\",\n  \"region\": \"DOMESTIC\",\n  \"maturity_date\": \"2026-12-31\",\n  \"profit_rate_pct\": 7.0,\n  \"holding\": 30000000,\n  \"market_price\": 100.8629,\n  \"counterparty\": \"Gulf African Bank\"\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -2934,6 +2939,34 @@
               ]
             },
             "description": "Region, then asset class, then security, with the subtotals and percentage columns the custodian extract prints. Requires `funds:read`."
+          },
+          "response": []
+        },
+        {
+          "name": "Holdings report (Excel)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/funds/{{fundId}}/holdings.xlsx?valuation_date=2026-06-30",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "funds",
+                "{{fundId}}",
+                "holdings.xlsx"
+              ],
+              "query": [
+                {
+                  "key": "valuation_date",
+                  "value": "2026-06-30",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "The report as a workbook: the same region, class and security grouping with its subtotals, written as numbers rather than text so the sheet can be summed and charted. Requires `funds:read`."
           },
           "response": []
         },

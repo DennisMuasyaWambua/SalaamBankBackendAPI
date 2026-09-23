@@ -353,7 +353,11 @@ type AssetClass struct {
 }
 
 const (
+	// A policy either bands the firm's whole investment universe, or bands
+	// one fund. The portfolio scope predates both and is kept for the
+	// portfolios already built on it.
 	IPSScopeFirm      = "FIRM"
+	IPSScopeFund      = "FUND"
 	IPSScopePortfolio = "PORTFOLIO"
 
 	IPSDraft      = "DRAFT"
@@ -369,6 +373,7 @@ type IPSDocument struct {
 	ID                string     `gorm:"type:char(36);primaryKey" json:"id"`
 	Scope             string     `gorm:"size:20;not null;default:'FIRM'" json:"scope"`
 	PortfolioID       *string    `gorm:"type:char(36);index" json:"portfolio_id"`
+	FundID            *string    `gorm:"type:char(36);index" json:"fund_id"`
 	Title             string     `gorm:"size:255;not null" json:"title"`
 	Version           int        `gorm:"not null" json:"version"`
 	Status            string     `gorm:"size:20;not null;default:'DRAFT';index" json:"status"`
@@ -531,8 +536,13 @@ type FundHolding struct {
 	InstrumentType  string      `gorm:"size:10;not null" json:"instrument_type"`
 	AssetClassID    string      `gorm:"type:char(36);not null;index" json:"asset_class_id"`
 	AssetClass      *AssetClass `gorm:"foreignKey:AssetClassID" json:"asset_class,omitempty"`
-	Region          string      `gorm:"size:20;not null;default:'DOMESTIC'" json:"region"`
-	MaturityDate    *string     `gorm:"type:date" json:"maturity_date"`
+	// The participating client this line is held for, where the fund
+	// attributes holdings by client rather than pooling them. Blank on a
+	// pooled fund, where every participant owns a share of everything.
+	ClientID     *string `gorm:"type:char(36);index" json:"client_id"`
+	ClientName   string  `gorm:"-" json:"client_name,omitempty"`
+	Region       string  `gorm:"size:20;not null;default:'DOMESTIC'" json:"region"`
+	MaturityDate *string `gorm:"type:date" json:"maturity_date"`
 	// What the holding earns. Never "interest".
 	ProfitRatePct float64   `gorm:"type:decimal(9,4)" json:"profit_rate_pct"`
 	Holding       float64   `gorm:"type:decimal(20,6)" json:"holding"`

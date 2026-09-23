@@ -184,3 +184,79 @@ func TestNormaliseImportedDate(t *testing.T) {
 		}
 	}
 }
+
+// The money columns a custodian statement leaves to arithmetic. An operator
+// keys the nominal and the price; these follow. How the price applies depends
+// on how the instrument is quoted, which is the part worth pinning.
+
+func TestDerivedFiguresForAnInstrumentQuotedPerHundred(t *testing.T) {
+	// A wakala deposit: 30m nominal, marked at 100.86 because it has earned
+	// profit that has not been paid yet.
+	market, book, accrued := derivedFigures("FD", HoldingInput{
+		Holding: 30_000_000, MarketPrice: 100.8629,
+	})
+
+	if market != 30_258_870 {
+		t.Fatalf("market value: got %v, want 30258870 (nominal at the quoted price per 100)", market)
+	}
+	if book != 30_000_000 {
+		t.Fatalf("book value: got %v, want the nominal 30000000", book)
+	}
+	if accrued != 258_870 {
+		t.Fatalf("accrued profit: got %v, want 258870 (market less book)", accrued)
+	}
+}
+
+func TestDerivedFiguresForAnInstrumentQuotedPerUnit(t *testing.T) {
+	// A unit trust: 5,000 units at 120 a unit, bought at 110. Dividing by 100
+	// here would understate the holding a hundredfold.
+	market, book, accrued := derivedFigures("UT", HoldingInput{
+		Holding: 5_000, MarketPrice: 120, AverageCost: 110,
+	})
+
+	if market != 600_000 {
+		t.Fatalf("market value: got %v, want 600000 (units at the price)", market)
+	}
+	if book != 550_000 {
+		t.Fatalf("book value: got %v, want 550000 (units at average cost)", book)
+	}
+	// The 50,000 difference is an unrealised gain, not profit earned, and an
+	// instrument that earns no rate accrues nothing.
+	if accrued != 0 {
+		t.Fatalf("accrued profit: got %v, want 0 on an instrument that earns no rate", accrued)
+	}
+}
+
+func TestDerivedFiguresNeverOverwriteWhatWasGiven(t *testing.T) {
+	market, book, accrued := derivedFigures("FD", HoldingInput{
+		Holding: 30_000_000, MarketPrice: 100.86,
+		MarketValue: 31_000_000, BookValue: 29_000_000, AccruedProfit: 12_345,
+	})
+
+	if market != 31_000_000 || book != 29_000_000 || accrued != 12_345 {
+		t.Fatalf("an explicit figure must win: got %v / %v / %v", market, book, accrued)
+	}
+}
+
+func TestDerivedFiguresLeaveWhatItCannotWorkOut(t *testing.T) {
+	// Cash on call with no price quoted: nothing to derive the market value
+	// from, but the nominal is still the book value.
+	market, book, accrued := derivedFigures("CA", HoldingInput{Holding: 9_000_000})
+	if market != 0 {
+		t.Fatalf("market value: got %v, want 0 with no price to apply", market)
+	}
+	if book != 9_000_000 {
+		t.Fatalf("book value: got %v, want the nominal", book)
+	}
+	// Without a price there is nothing to compare the book value against, so
+	// accrued profit stays nil rather than reading as a total loss.
+	if accrued != 0 {
+		t.Fatalf("accrued: got %v, want 0 with no market value to compare", accrued)
+	}
+
+	// An equity with no average cost: its book value is not knowable here.
+	_, book, _ = derivedFigures("EQ", HoldingInput{Holding: 1_000, MarketPrice: 45})
+	if book != 0 {
+		t.Fatalf("book value: got %v, want 0 rather than a guess", book)
+	}
+}

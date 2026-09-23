@@ -61,7 +61,8 @@ func SaveAssetClassHandler(w http.ResponseWriter, r *http.Request) {
 
 // ListIPSHandler GET /api/ips?scope=&portfolio_id=
 func ListIPSHandler(w http.ResponseWriter, r *http.Request) {
-	rows, err := services.ListIPS(r.URL.Query().Get("scope"), r.URL.Query().Get("portfolio_id"))
+	rows, err := services.ListIPS(r.URL.Query().Get("scope"),
+		r.URL.Query().Get("portfolio_id"), r.URL.Query().Get("fund_id"))
 	if err != nil {
 		writeError(w, err)
 		return
@@ -95,6 +96,7 @@ func UploadIPSHandler(w http.ResponseWriter, r *http.Request) {
 	ips, err := services.UploadIPS(r.Context(), actor, services.UploadIPSInput{
 		Scope:         r.FormValue("scope"),
 		PortfolioID:   r.FormValue("portfolio_id"),
+		FundID:        r.FormValue("fund_id"),
 		Title:         r.FormValue("title"),
 		ChangeSummary: r.FormValue("change_summary"),
 	}, upload)
@@ -429,9 +431,10 @@ func FundHoldingsCSVHandler(w http.ResponseWriter, r *http.Request) {
 
 	out := csv.NewWriter(w)
 	defer out.Flush()
-	out.Write([]string{"Security Code", "Security Name", "Maturity Date", "Profit Rate %", "Holding",
-		"Market Price", "Market Value", "Book Value", "Accrued Profit", "Average Cost",
-		"Region", "Exch Rate", "% Mkt Val", "% of Mkt Val by Class", "Instrument Type", "Asset Class"})
+	out.Write([]string{"Client", "Security Code", "Security Name", "Maturity Date", "Profit Rate %",
+		"Holding", "Market Price", "Market Value", "Book Value", "Accrued Profit", "Average Cost",
+		"Region", "Currency", "Exch Rate", "% Mkt Val", "% of Mkt Val by Class", "Instrument Type",
+		"Asset Class", "Counterparty"})
 
 	number := func(value float64) string { return strconv.FormatFloat(value, 'f', 2, 64) }
 	for _, region := range report.Regions {
@@ -442,31 +445,50 @@ func FundHoldingsCSVHandler(w http.ResponseWriter, r *http.Request) {
 					maturity = *holding.MaturityDate
 				}
 				out.Write([]string{
-					holding.SecurityCode, holding.SecurityName, maturity,
+					holding.ClientName, holding.SecurityCode, holding.SecurityName, maturity,
 					strconv.FormatFloat(holding.ProfitRatePct, 'f', 2, 64),
 					strconv.FormatFloat(holding.Holding, 'f', 2, 64),
 					strconv.FormatFloat(holding.MarketPrice, 'f', 4, 64),
 					number(holding.MarketValue), number(holding.BookValue),
 					number(holding.AccruedProfit),
 					strconv.FormatFloat(holding.AverageCost, 'f', 4, 64),
-					holding.Region, strconv.FormatFloat(holding.ExchangeRate, 'f', 4, 64),
+					holding.Region, holding.Currency,
+					strconv.FormatFloat(holding.ExchangeRate, 'f', 4, 64),
 					strconv.FormatFloat(holding.PctOfMarketValue, 'f', 2, 64) + "%",
 					strconv.FormatFloat(holding.PctByClass, 'f', 2, 64) + "%",
-					holding.InstrumentType, holding.AssetClassName,
+					holding.InstrumentType, holding.AssetClassName, holding.Counterparty,
 				})
 			}
-			out.Write([]string{"Total for class — " + class.AssetClassName, "", "", "", "", "",
-				number(class.MarketValue), number(class.BookValue), number(class.AccruedProfit),
-				"", "", "", strconv.FormatFloat(class.PctOfTotal, 'f', 2, 64) + "%", "100.00%", "", ""})
+			out.Write(totalRow("Total for class — "+class.AssetClassName,
+				class.MarketValue, class.BookValue, class.AccruedProfit, class.PctOfTotal, "100.00%"))
 		}
-		out.Write([]string{"Total for " + strings.Title(strings.ToLower(region.Region)), "", "", "", "", "",
-			number(region.MarketValue), number(region.BookValue), number(region.AccruedProfit),
-			"", "", "", strconv.FormatFloat(region.PctOfTotal, 'f', 2, 64) + "%", "", "", ""})
+		out.Write(totalRow("Total for "+titleWord(region.Region),
+			region.MarketValue, region.BookValue, region.AccruedProfit, region.PctOfTotal, ""))
 	}
-	out.Write([]string{"Total for " + report.FundName, "", "", "", "", "",
-		number(report.TotalMarketValue), number(report.TotalBookValue),
-		number(report.TotalAccruedProfit), "", "", "", "100.00%", "", "", ""})
-	out.Write([]string{"Unsettled Creations & Liquidations", "", "", "", "", "",
-		number(report.UnsettledCreationsLiquidations), "", "", "", "", "", "", "", "", ""})
-	out.Write([]string{"TOTAL ASSETS", "", "", "", "", "", number(report.TotalAssets), "", "", "", "", "", "", "", "", ""})
+	out.Write(totalRow("Total for "+report.FundName, report.TotalMarketValue,
+		report.TotalBookValue, report.TotalAccruedProfit, 100, ""))
+	out.Write(totalRow("Unsettled Creations & Liquidations",
+		report.UnsettledCreationsLiquidations, 0, 0, 0, ""))
+	out.Write(totalRow("TOTAL ASSETS", report.TotalAssets, 0, 0, 0, ""))
+}
+
+// totalRow lays a subtotal under the right columns of the widened header, so
+// the money lines up with the holdings above it.
+func totalRow(label string, market, bookValue, accrued, pctOfTotal float64, byClass string) []string {
+	row := make([]string, len(holdingsColumns))
+	row[0] = label
+	blank := func(value float64) string {
+		if value == 0 {
+			return ""
+		}
+		return strconv.FormatFloat(value, 'f', 2, 64)
+	}
+	row[7] = strconv.FormatFloat(market, 'f', 2, 64)
+	row[8] = blank(bookValue)
+	row[9] = blank(accrued)
+	if pctOfTotal != 0 {
+		row[14] = strconv.FormatFloat(pctOfTotal, 'f', 2, 64) + "%"
+	}
+	row[15] = byClass
+	return row
 }
