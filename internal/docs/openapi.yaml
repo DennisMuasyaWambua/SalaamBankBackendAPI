@@ -19,7 +19,8 @@ info:
     Each operation lists the permission its caller's role must grant. Permissions
     are read from the database on every request, so a role change takes effect
     immediately rather than when the token expires. A caller holding a valid
-    token but the wrong role gets `403`, not `401`.
+    token but the wrong role gets `403`, not `401`. A suspended account gets
+    `401` on every call, whatever token it presents.
 
     ## Segregation of duties
 
@@ -45,10 +46,46 @@ tags:
   - name: Dashboard
   - name: Clients
     description: Client profiles and the KYC records hanging off them.
+  - name: KYC
+    description: KYC completeness, the approval threshold and document monitoring.
+  - name: Risk Appetite
+    description: |
+      The Board's Risk Appetite Statement held as data. Every threshold the
+      platform enforces is a row here rather than a constant in code, so the
+      Board can move one without a release. Editing works on a draft; the
+      published version the gates read is never edited in place.
+  - name: Compliance Risk
+    description: |
+      Sanctions, PEP and adverse-media screening. The case is run in the
+      provider portal and recorded here, so these routes write down what a
+      person found. Also the KYC override a new client below the threshold
+      needs.
+  - name: Financial Risk
+    description: |
+      Whether the client can fund the placement, and whether the books support
+      it. Prepared by the Accountant and reviewed by the Finance Manager —
+      separate from the compliance screening in owner, method and rating. A
+      client's overall rating is the worse of the two, never an average.
+  - name: Funds
+    description: |
+      The funds themselves: the vehicle, its participating clients, the asset
+      classes it may hold, and its holdings by valuation date. A holding earns
+      a profit rate; nothing in a Shariah-compliant fund bears interest.
   - name: Portfolios
-    description: Portfolios and their investment policy statements.
+    description: |
+      Portfolios and what governs them: the investment universe, the Investment
+      Policy Statement register that bands it, the allocation of a placement
+      across it, and the custodian register a portfolio's custodian is chosen
+      from.
   - name: Orders
     description: Investment capture and the approval chain.
+  - name: Property
+    description: |
+      Investment property: the asset register, tenants and leases, rent
+      collection, property costs, valuations and paperwork. Rent is billed
+      through the receivables ledger and costs through payables, so the
+      module links the invoices and bills accounting keeps rather than
+      holding balances of its own.
   - name: Operations
     description: Reporting, reconciliation and valuation.
   - name: Accounting
@@ -58,8 +95,14 @@ tags:
       double-entry pair that reaches the ledger.
   - name: Audit
     description: The append-only record of actions taken.
+  - name: FX
+    description: The published exchange rates every screen showing money reads.
+  - name: Search
+    description: The global search box.
   - name: Administration
-    description: Users, roles and permissions.
+    description: |
+      Users, roles and permissions, and account control — suspending,
+      reinstating and deleting accounts.
 
 security:
   - bearerAuth: []
@@ -317,10 +360,14 @@ paths:
       parameters:
         - name: type
           in: query
-          schema: { type: string, enum: [INDIVIDUAL, CORPORATE] }
+          schema: { type: string, enum: [INDIVIDUAL, CORPORATE, PENSION] }
         - name: status
           in: query
           schema: { type: string, enum: [PENDING, ACTIVE, SUSPENDED, REJECTED] }
+        - name: source
+          in: query
+          description: NEW for clients onboarded through the form, HARD_COPY for pre-existing clients captured from paper files.
+          schema: { $ref: "#/components/schemas/OnboardingSource" }
       responses:
         "200":
           description: Clients
@@ -333,16 +380,43 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
     post:
       tags: [Clients]
-      summary: Onboard a client
+      summary: Onboard a client from the CLIENT ONBOARDING FORM
       description: |
-        Writes the master profile and its type-specific disclosures in one
-        transaction, so a client never exists without them. The caller becomes
-        the account officer. Requires `clients:write`.
+        Captures the whole form in one transaction — the master profile, the
+        Section 2 or 3 disclosures, the directors / beneficial owners, the bank
+        account, the Section 4 objectives and the Part B–D signatures and
+        decision — so a client never exists without its disclosures. The
+        caller becomes the account officer (Part D). Requires `clients:write`.
+
+        `client_type` picks which of Sections 2 and 3 is read; fields of the
+        other section are ignored. Only the name (`full_legal_name` or
+        `company_name`) is mandatory — a form can be captured before every
+        blank is known and completed later with PATCH. See `ClientForm` for
+        the rules on each field.
+
+        **Approval is gated on KYC and on screening.** `onboarding_status:
+        ACTIVE` is refused until two things hold, both of them Know Your
+        Investor: the file scores at least 98% against the KYC checklist (see
+        `GET /api/clients/{id}/kyc`), and the compliance screening has been
+        completed, cleared and is still current. A RED outcome cannot be
+        approved at all and has no override.
+
+        Since the documents are uploaded and the case is run after the profile
+        exists, a new client is created PENDING, has its copies filed and its
+        screening recorded and cleared, and is then approved with PATCH. The
+        400 names whichever is outstanding. A **pre-existing client** captured
+        from a hard-copy file (`onboarding_source: HARD_COPY`) was approved on
+        paper before the system existed and is gated on neither; monitoring
+        flags their gaps.
       requestBody:
         required: true
         content:
           application/json:
-            schema: { $ref: "#/components/schemas/CreateClient" }
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/ClientForm"
+                - type: object
+                  required: [client_type]
       responses:
         "201":
           description: Client created
@@ -351,6 +425,11 @@ paths:
               schema: { $ref: "#/components/schemas/ClientProfile" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "409":
+          description: The KRA PIN, ID/passport number or registration number is already on another client
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
 
   /api/clients/{clientID}:
     parameters:
@@ -368,21 +447,22 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
     patch:
       tags: [Clients]
-      summary: Amend risk tolerance or onboarding status
-      description: "Requires `clients:write`."
+      summary: Amend any part of the onboarding form
+      description: |
+        Takes the same body as onboarding. A field left out keeps its value on
+        file, so send only what changed. `beneficial_owners` and `objectives`
+        replace their lists when sent. `client_type` cannot change, and
+        `bank_account` is ignored here — use the bank-accounts route. Approving
+        (`onboarding_status: ACTIVE`) is refused until the declaration and the
+        terms have been accepted and, for a client onboarded through the
+        system, the file scores at least 98% on the KYC checklist **and** the
+        compliance screening has been cleared and is current. Requires
+        `clients:write`.
       requestBody:
         required: true
         content:
           application/json:
-            schema:
-              type: object
-              properties:
-                risk_tolerance:
-                  type: string
-                  enum: [Conservative, Moderate, Aggressive]
-                onboarding_status:
-                  type: string
-                  enum: [PENDING, ACTIVE, SUSPENDED, REJECTED]
+            schema: { $ref: "#/components/schemas/ClientForm" }
       responses:
         "200":
           description: Updated client
@@ -392,6 +472,11 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: The KRA PIN, ID/passport number or registration number is already on another client
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
 
   /api/clients/{clientID}/bank-accounts:
     parameters:
@@ -425,27 +510,258 @@ paths:
   /api/clients/{clientID}/documents:
     parameters:
       - { name: clientID, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [Clients]
+      summary: The client's KYC documents checklist
+      description: |
+        Part D documents checklist: each item with the copy on file. Requires
+        `clients:read`.
+      responses:
+        "200":
+          description: Checklist items
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/KycDocument" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
     post:
       tags: [Clients]
-      summary: Add a KYC checklist item
-      description: "Requires `clients:write`."
+      summary: File a KYC document
+      description: |
+        Adds an item to the Part D documents checklist. Requires `clients:write`.
+
+        **Upload the copy** (multipart): a `file` part — PDF, Word, Excel, PNG
+        or JPEG, 20 MB max — with `document_type` and, for a director's ID or
+        an `Other` document, a `description` saying whose or what it is. The
+        file goes to the document store under the client and the item points
+        at it; download it from `…/documents/{checklistID}/download`.
+
+        **Record a copy held elsewhere** (JSON): `document_type`,
+        `description` and a `document_url`.
+
+        `document_type` must be on the client's checklist, matched ignoring
+        case and punctuation: an individual's is `KRA PIN Certificate`,
+        `National ID / Passport`, `Other`; a corporate's or pension scheme's is
+        `KRA PIN Certificate`, `CR12`, `Director / Beneficial Owner ID`
+        (one item per director, named in `description`), `Other`. The same
+        type may be filed more than once — the front and back of an ID, say.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file, document_type]
+              properties:
+                file: { type: string, format: binary }
+                document_type: { $ref: "#/components/schemas/KycDocumentType" }
+                description: { type: string, example: Ali Hassan — director }
+                expires_at:
+                  type: string
+                  format: date
+                  description: When the document stops being current — an ID's expiry, the date a CR12 goes stale. Leave blank for one that does not expire. KYC monitoring watches it.
+          application/json:
+            schema:
+              type: object
+              required: [document_type]
+              properties:
+                document_type: { $ref: "#/components/schemas/KycDocumentType" }
+                description: { type: string }
+                document_url: { type: string, example: https://files.internal/kyc/cr12.pdf }
+                expires_at: { type: string, format: date }
+      responses:
+        "201":
+          description: Checklist item recorded
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/KycDocument" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "413":
+          description: The file is over 20 MB
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+
+  /api/clients/{clientID}/documents/{checklistID}:
+    parameters:
+      - { name: clientID, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: checklistID, in: path, required: true, schema: { type: string, format: uuid } }
+    patch:
+      tags: [Clients]
+      summary: Correct a KYC checklist item
+      description: |
+        Amends the description or the expiry of a copy already on file —
+        typically an ID whose expiry was not captured at upload, which
+        monitoring cannot watch until it is. `expires_at: "none"` clears the
+        expiry. Requires `clients:write`.
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [document_type]
               properties:
-                document_type: { type: string, example: National ID }
-                document_url: { type: string }
+                description: { type: string }
+                expires_at: { type: string, example: "2031-01-01", description: "YYYY-MM-DD, or \"none\" to clear." }
       responses:
-        "201":
-          description: Document recorded
+        "200":
+          description: Updated item
           content:
             application/json:
               schema: { $ref: "#/components/schemas/KycDocument" }
         "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [Clients]
+      summary: Remove a KYC checklist item
+      description: |
+        Removes the item and the uploaded copy behind it. A verified item
+        cannot be removed — it has been signed off. Requires `clients:write`.
+      responses:
+        "204": { description: Removed }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: The item is verified
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+
+  /api/clients/{clientID}/documents/{checklistID}/download:
+    parameters:
+      - { name: clientID, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: checklistID, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [Clients]
+      summary: Download the copy on file
+      description: |
+        Requires `clients:read`. Served as an attachment with the stored content
+        type and original file name, never inline, with sniffing disabled. An
+        item recorded by link has no copy to download (404).
+      responses:
+        "200":
+          description: The file
+          headers:
+            Content-Disposition: { schema: { type: string, example: 'attachment; filename="cr12.pdf"' } }
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/clients/{clientID}/documents/{checklistID}/preview:
+    parameters:
+      - { name: clientID, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: checklistID, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [Clients]
+      summary: Preview the copy on file in the browser
+      description: |
+        Requires `clients:read`. A PDF, PNG or JPEG is served inline — with
+        sniffing disabled — so the client screen can show it in a frame; any
+        other type is served as a download, as the download route would.
+      responses:
+        "200":
+          description: The file
+          content:
+            application/pdf: { schema: { type: string, format: binary } }
+            image/png: { schema: { type: string, format: binary } }
+            image/jpeg: { schema: { type: string, format: binary } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/clients/{clientID}/kyc:
+    parameters:
+      - { name: clientID, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [KYC]
+      summary: The client's file scored against the KYC checklist
+      description: |
+        Every requirement — identity fields, signatures and documents — with
+        whether the file meets it, the resulting score against the 98%
+        approval threshold, and the client's open alerts. Requires
+        `clients:read`.
+      responses:
+        "200":
+          description: Assessment
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ClientKyc" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/kyc/monitor:
+    get:
+      tags: [KYC]
+      summary: KYC monitoring
+      description: |
+        Every client not declined, scored: completeness, what is outstanding,
+        how many documents are missing, expiring within 30 days or expired,
+        and the open alerts. Requires `clients:read`.
+      parameters:
+        - name: source
+          in: query
+          schema: { $ref: "#/components/schemas/OnboardingSource" }
+        - name: status
+          in: query
+          schema: { $ref: "#/components/schemas/KycStatus" }
+      responses:
+        "200":
+          description: One row per client
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/KycMonitorRow" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/kyc/alerts:
+    get:
+      tags: [KYC]
+      summary: KYC alerts
+      description: |
+        The findings of the monitoring sweep: a required document missing,
+        expiring or expired. Open ones by default. Requires `clients:read`.
+      parameters:
+        - name: client_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: include_resolved
+          in: query
+          schema: { type: boolean, default: false }
+      responses:
+        "200":
+          description: Alerts, newest first
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/KycAlert" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/kyc/alerts/run:
+    post:
+      tags: [KYC]
+      summary: Run the monitoring sweep now
+      description: |
+        The sweep runs daily on its own; this runs it immediately. It scores
+        every approved client and every hard-copy client (a new client still
+        PENDING is left alone until the form is done), opens an alert for each
+        required document that is missing, expiring within 30 days or
+        expired, resolves alerts whose requirement has since been met, and
+        emails the account officer once per client about anything new.
+        Requires `clients:verify_kyc`.
+      responses:
+        "200":
+          description: What the sweep did
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/KycSweepSummary" }
         "403": { $ref: "#/components/responses/Forbidden" }
 
   /api/clients/{clientID}/documents/{checklistID}/verify:
@@ -480,7 +796,11 @@ paths:
     put:
       tags: [Clients]
       summary: Replace the client's investment objectives
-      description: "Requires `clients:write`."
+      description: |
+        Section 4, "primary investment objectives — tick all that apply".
+        `other_objective` is the text behind "Other (please specify)": it is
+        required when `Other` is ticked, and giving it counts as ticking it.
+        Requires `clients:write`.
       requestBody:
         required: true
         content:
@@ -490,8 +810,9 @@ paths:
               properties:
                 objectives:
                   type: array
-                  items: { type: string }
-                  example: [Capital Preservation, Income]
+                  items: { $ref: "#/components/schemas/InvestmentObjectiveName" }
+                  example: [Capital Preservation, Income Generation, Other]
+                other_objective: { type: string, example: Hajj savings }
       responses:
         "200":
           description: Objectives
@@ -524,7 +845,11 @@ paths:
     post:
       tags: [Portfolios]
       summary: Create a portfolio against a client
-      description: "Requires `portfolios:write`. Defaults the manager to the caller."
+      description: |
+        Requires `portfolios:write`. Defaults the manager to the caller. Name the
+        custodian by `custodian_id` from the register; `custodian` (a name) is
+        still accepted but must match a registered, active custodian. Either
+        may be omitted for a portfolio with no custodian.
       requestBody:
         required: true
         content:
@@ -536,7 +861,8 @@ paths:
                 client_id: { type: string, format: uuid }
                 name: { type: string, example: ABC Shariah Pension }
                 mandate_type: { type: string, example: Balanced Shariah }
-                custodian: { type: string, example: Custodian 1 }
+                custodian_id: { type: string, format: uuid, description: From GET /api/custodians }
+                custodian: { type: string, example: Stanbic Bank Kenya, description: Alternative to custodian_id; must be a registered name }
                 aum: { type: number, format: double }
                 cash_balance: { type: number, format: double }
                 manager_id: { type: integer, format: int64 }
@@ -608,17 +934,100 @@ paths:
                 items: { $ref: "#/components/schemas/IPSMandate" }
         "403": { $ref: "#/components/responses/Forbidden" }
 
+  /api/custodians:
+    get:
+      tags: [Portfolios]
+      summary: The custodian register
+      description: |
+        Requires `portfolios:read`. Active custodians first, each with the
+        number of portfolios that name it.
+      responses:
+        "200":
+          description: Custodians
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/CustodianSummary" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [Portfolios]
+      summary: Add a custodian
+      description: |
+        Requires `portfolios:write`. Names are unique, compared without regard
+        to case, because reconciliation matches on them.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CustodianInput" }
+      responses:
+        "201":
+          description: Custodian added
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Custodian" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409":
+          description: A custodian with that name already exists
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+
+  /api/custodians/{custodianID}:
+    parameters:
+      - { name: custodianID, in: path, required: true, schema: { type: string, format: uuid } }
+    patch:
+      tags: [Portfolios]
+      summary: Edit or deactivate a custodian
+      description: |
+        Requires `portfolios:write`. Send only the fields to change. Renaming
+        renames the custodian on every portfolio that carries it. Setting
+        `active` to false hides it from new portfolios; existing portfolios and
+        past reconciliations keep it — a custodian is never deleted.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - { $ref: "#/components/schemas/CustodianInput" }
+                - type: object
+                  properties:
+                    active: { type: boolean }
+      responses:
+        "200":
+          description: Updated custodian
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Custodian" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: Another custodian already has that name
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+
   /api/orders:
     get:
       tags: [Orders]
       summary: Order blotter
-      description: "Requires `orders:read`."
+      description: |
+        Requires `orders:read`. Filter by `asset_class` to list one book — the
+        private financing screen passes `Private Financing`. Each row carries
+        the number of documents filed against it.
       parameters:
         - name: status
           in: query
           schema:
             type: string
             enum: [PENDING_APPROVAL, CHECKED, APPROVED, REJECTED]
+        - name: asset_class
+          in: query
+          schema: { type: string, example: Private Financing }
       responses:
         "200":
           description: Orders
@@ -724,6 +1133,97 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Message" }
+
+  /api/orders/{orderID}/documents:
+    parameters:
+      - { name: orderID, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [Orders]
+      summary: Documents filed against an order
+      description: "Requires `orders:read`. Newest first."
+      responses:
+        "200":
+          description: Documents
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Document" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    post:
+      tags: [Orders]
+      summary: Upload a document
+      description: |
+        Requires `orders:create`. Multipart: a `file` part plus `category` and
+        optional `description`, `version` and `expires_at` (YYYY-MM-DD). PDF,
+        Word, Excel, PNG and JPEG up to 20 MB.
+        The bytes go to the document store and the response is the index row;
+        the store and the index are kept consistent — a failed write leaves
+        neither behind. Recorded in the audit trail.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file, category]
+              properties:
+                file: { type: string, format: binary }
+                category: { type: string, example: Facility agreement }
+                description: { type: string }
+      responses:
+        "201":
+          description: Document filed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Document" }
+        "400":
+          description: Missing part, disallowed type, empty file, or contents that do not match the type
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "413":
+          description: Larger than 20 MB
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+
+  /api/orders/{orderID}/documents/{documentID}:
+    parameters:
+      - { name: orderID, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: documentID, in: path, required: true, schema: { type: string, format: uuid } }
+    delete:
+      tags: [Orders]
+      summary: Remove a document
+      description: "Requires `orders:create`. Removes the index row, then the bytes. Recorded in the audit trail."
+      responses:
+        "204": { description: Removed }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/orders/{orderID}/documents/{documentID}/download:
+    parameters:
+      - { name: orderID, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: documentID, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [Orders]
+      summary: Download a document
+      description: |
+        Requires `orders:read`. Served as an attachment with the stored content
+        type and original file name, never inline, with sniffing disabled.
+      responses:
+        "200":
+          description: The file
+          headers:
+            Content-Disposition: { schema: { type: string, example: 'attachment; filename="facility.pdf"' } }
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
 
   /api/approvals:
     get:
@@ -1296,6 +1796,435 @@ paths:
               schema: { $ref: "#/components/schemas/AccountingReconciliation" }
         "403": { $ref: "#/components/responses/Forbidden" }
 
+  /api/property/summary:
+    get:
+      tags: [Property]
+      summary: Figures behind the property module's KPI cards
+      description: "Requires `portfolios:read`."
+      responses:
+        "200":
+          description: Summary
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PropertySummary" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/property/properties:
+    get:
+      tags: [Property]
+      summary: Property register
+      description: |
+        Every property with the tenants under an active lease and the rent
+        received against this year's invoices. Requires `portfolios:read`.
+      responses:
+        "200":
+          description: Properties
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/PropertyRow" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [Property]
+      summary: Add a property
+      description: |
+        Requires `portfolios:write`. Names are unique, compared without case.
+        `current_value` defaults to `acquisition_value`: a property is worth
+        what was paid for it until a valuation says otherwise. Recorded in
+        the audit trail.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, example: Salaam 45 Building }
+                location: { type: string, example: Nairobi }
+                acquisition_value: { type: number, format: double }
+                current_value: { type: number, format: double }
+                next_valuation: { type: string, format: date }
+      responses:
+        "201":
+          description: Property added
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Property" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409":
+          description: A property of that name exists
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+
+  /api/property/properties/{propertyID}/documents:
+    parameters:
+      - { name: propertyID, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [Property]
+      summary: Documents filed against a property
+      description: "Requires `portfolios:read`. Newest first."
+      responses:
+        "200":
+          description: Documents
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Document" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    post:
+      tags: [Property]
+      summary: Upload a property document
+      description: |
+        Requires `portfolios:write`. Multipart: a `file` part plus `category`
+        (the document type — title deed, lease agreement, valuation report…)
+        and optional `description`, `version` and `expires_at` (YYYY-MM-DD).
+        Same file rules as an order document: PDF, Word, Excel, PNG and JPEG
+        up to 20 MB.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file, category]
+              properties:
+                file: { type: string, format: binary }
+                category: { type: string, example: Title deed }
+                description: { type: string }
+                version: { type: string, example: v1 }
+                expires_at: { type: string, format: date }
+      responses:
+        "201":
+          description: Document filed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Document" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "413":
+          description: Larger than 20 MB
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+
+  /api/property/properties/{propertyID}/documents/{documentID}:
+    parameters:
+      - { name: propertyID, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: documentID, in: path, required: true, schema: { type: string, format: uuid } }
+    delete:
+      tags: [Property]
+      summary: Remove a property document
+      description: "Requires `portfolios:write`. Recorded in the audit trail."
+      responses:
+        "204": { description: Removed }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/property/properties/{propertyID}/documents/{documentID}/download:
+    parameters:
+      - { name: propertyID, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: documentID, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [Property]
+      summary: Download a property document
+      description: "Requires `portfolios:read`. Served as an attachment, never inline."
+      responses:
+        "200":
+          description: The file
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/property/documents:
+    get:
+      tags: [Property]
+      summary: Every property's documents
+      description: |
+        The paperwork register across the whole portfolio, newest first, each
+        row with its property's name and whether it is still current.
+        Requires `portfolios:read`.
+      responses:
+        "200":
+          description: Documents
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/PropertyDocumentRow" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/property/tenants:
+    get:
+      tags: [Property]
+      summary: Tenant register
+      description: "Requires `portfolios:read`. Each tenant with the leases it holds."
+      responses:
+        "200":
+          description: Tenants
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/TenantRow" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [Property]
+      summary: Add a tenant
+      description: "Requires `portfolios:write`. Names are unique, compared without case."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, example: Ulesson Education Limited }
+                contact_name: { type: string }
+                contact_email: { type: string, format: email }
+                contact_phone: { type: string }
+                notes: { type: string }
+      responses:
+        "201":
+          description: Tenant added
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Tenant" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409":
+          description: A tenant of that name exists
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+
+  /api/property/leases:
+    get:
+      tags: [Property]
+      summary: Leases
+      description: |
+        Every lease, newest start first, with the property and tenant it
+        names, the rent one bill carries and where it stands today.
+        Requires `portfolios:read`.
+      responses:
+        "200":
+          description: Leases
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/LeaseRow" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [Property]
+      summary: Add a lease
+      description: |
+        Requires `portfolios:write`. The property and tenant must already be
+        on their registers; the end date may not precede the start; annual
+        rent must be positive. `frequency` defaults to QUARTERLY.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [property_id, tenant_id, start_date, end_date, annual_rent]
+              properties:
+                property_id: { type: string, format: uuid }
+                tenant_id: { type: string, format: uuid }
+                start_date: { type: string, format: date }
+                end_date: { type: string, format: date }
+                annual_rent: { type: number, format: double, example: 52894.40 }
+                frequency: { type: string, enum: [MONTHLY, QUARTERLY, SEMI_ANNUAL, ANNUAL] }
+      responses:
+        "201":
+          description: Lease added
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LeaseRow" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/property/rent-invoices:
+    get:
+      tags: [Property]
+      summary: Rent invoices
+      description: |
+        Every invoice raised under a lease, newest first, with the balance
+        owing and whether it is past due. Requires `portfolios:read`.
+      responses:
+        "200":
+          description: Rent invoices
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/RentInvoiceRow" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [Property]
+      summary: Raise a rent invoice (Dr Receivables 1150, Cr Rental income 4000)
+      description: |
+        Requires `accounting:write` — this posts to the ledger the moment it
+        is raised, like any invoice. `amount` defaults to the lease's rent per
+        period; `issue_date` to today. Both ledger accounts must exist in the
+        chart of accounts.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [lease_id, period]
+              properties:
+                lease_id: { type: string, format: uuid }
+                period: { type: string, example: "2026-09", description: The period billed. }
+                amount: { type: number, format: double }
+                issue_date: { type: string, format: date }
+                due_date: { type: string, format: date }
+                description: { type: string }
+      responses:
+        "201":
+          description: Invoice raised
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RentInvoiceRow" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/property/rent-invoices/{invoiceID}/payments:
+    parameters:
+      - { name: invoiceID, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [Property]
+      summary: Record a rent receipt (Dr Cash, Cr Receivables)
+      description: |
+        Requires `accounting:write`. Applies money to a rent invoice; refused
+        on an invoice that is not rent, which is received under Accounting.
+        The amount may not exceed the balance owing.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [amount]
+              properties:
+                amount: { type: number, format: double }
+                payment_date: { type: string, format: date }
+                bank_account: { type: string, description: Cash account code; defaults to 1000. }
+                reference: { type: string }
+      responses:
+        "200":
+          description: Payment applied
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RentInvoiceRow" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/property/expenses:
+    get:
+      tags: [Property]
+      summary: Property costs
+      description: "Every bill entered against a property, newest first. Requires `portfolios:read`."
+      responses:
+        "200":
+          description: Expenses
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/PropertyExpenseRow" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [Property]
+      summary: Enter a property cost (Dr Property expenses 5100, Cr Payables 2200)
+      description: |
+        Requires `accounting:write`. Enters the cost as a bill against the
+        property; it is paid where every bill is paid, under Accounting.
+        `date` defaults to today.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [property_id, category, supplier, amount]
+              properties:
+                property_id: { type: string, format: uuid }
+                date: { type: string, format: date }
+                category: { type: string, example: Repairs }
+                supplier: { type: string }
+                description: { type: string }
+                amount: { type: number, format: double }
+                due_date: { type: string, format: date }
+      responses:
+        "201":
+          description: Cost entered
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PropertyExpenseRow" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/property/valuations:
+    get:
+      tags: [Property]
+      summary: Valuation history
+      description: "Newest first, each with the change it recorded. Requires `portfolios:read`."
+      responses:
+        "200":
+          description: Valuations
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/ValuationRow" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [Property]
+      summary: Record a valuation
+      description: |
+        Requires `portfolios:write`. Writes the valuation and moves the
+        property's current value and next valuation date in one transaction;
+        the previous value is kept on the row.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [property_id, current_value]
+              properties:
+                property_id: { type: string, format: uuid }
+                valuation_date: { type: string, format: date }
+                valuer: { type: string, example: Knight Frank }
+                current_value: { type: number, format: double }
+                next_valuation: { type: string, format: date }
+      responses:
+        "201":
+          description: Valuation recorded
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ValuationRow" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
   /api/audit:
     get:
       tags: [Audit]
@@ -1316,6 +2245,63 @@ paths:
                 type: array
                 items: { $ref: "#/components/schemas/AuditLogEntry" }
         "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/fx/rates:
+    get:
+      tags: [FX]
+      summary: The latest published exchange rates
+      description: |
+        Authenticated, but names no permission, and deliberately: a central
+        bank's published daily rate is not client or position data, and every
+        screen that renders money may need it.
+
+        Rates exist on business days only, so `rate_date` is what a caller
+        should show — on a Monday morning it is Friday's rate, which is correct
+        rather than broken, but only if the screen says so.
+      responses:
+        "200":
+          description: The rate set
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ExchangeRateSet" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /api/search:
+    get:
+      tags: [Search]
+      summary: Search every register the caller may read
+      description: |
+        Authenticated, no single permission: the service checks the caller's
+        grants per register and returns only the groups they may open —
+        clients (`clients:read`), portfolios and custodians
+        (`portfolios:read`), orders (`orders:read`), accounting transactions
+        (`accounting:read`) and users (`admin:users`). Case-insensitive
+        contains-match on names, references, ISINs and emails; at most five
+        hits per group; fewer than two characters returns nothing.
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema: { type: string, example: acme }
+      responses:
+        "200":
+          description: Matches, grouped by the frontend on `type`
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  query: { type: string }
+                  results:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        type: { type: string, enum: [client, portfolio, custodian, order, transaction, user] }
+                        id: { type: string }
+                        title: { type: string }
+                        subtitle: { type: string }
+                        asset_class: { type: string, description: Orders only; lets a financing facility open on its own screen. }
 
   /api/admin/users:
     get:
@@ -1365,6 +2351,89 @@ paths:
               schema: { $ref: "#/components/schemas/Message" }
         "404": { $ref: "#/components/responses/NotFound" }
 
+  /api/admin/users/{userID}/suspend:
+    parameters:
+      - { name: userID, in: path, required: true, schema: { type: integer, format: int64 } }
+    post:
+      tags: [Administration]
+      summary: Suspend an account
+      description: |
+        Requires `admin:users`. The account is locked at once: password and
+        single sign-on are refused with `403`, and any bearer token it already
+        holds is refused with `401` on its next request — the middleware
+        re-reads the account per call rather than trusting the token. Password
+        reset requests for the address are silently dropped. An administrator
+        cannot suspend their own account. Reversible with `/reinstate`.
+      responses:
+        "200":
+          description: The suspended user, `suspended_at` set
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/User" }
+        "403":
+          description: Caller lacks the permission, or targeted their own account
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: The account is already suspended
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+
+  /api/admin/users/{userID}/reinstate:
+    parameters:
+      - { name: userID, in: path, required: true, schema: { type: integer, format: int64 } }
+    post:
+      tags: [Administration]
+      summary: Lift a suspension
+      description: |
+        Requires `admin:users`. The account comes back exactly as it was, role
+        included; change the role separately to bring it back with less access.
+      responses:
+        "200":
+          description: The reinstated user, `suspended_at` null
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/User" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: The account is not suspended
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+
+  /api/admin/users/{userID}:
+    parameters:
+      - { name: userID, in: path, required: true, schema: { type: integer, format: int64 } }
+    delete:
+      tags: [Administration]
+      summary: Delete an account
+      description: |
+        Requires `admin:users`. Refused with `409` while the business data still
+        refers to the user — as a client's account officer or portal login, or
+        as the maker or checker of an order or accounting transaction — because
+        those rows must keep naming a real person. Suspend such an account
+        instead. Deletion is for accounts that never did anything: a mistaken
+        sign-up, a leaver who never logged in. Any outstanding password reset
+        links go with it. An administrator cannot delete their own account.
+      responses:
+        "204":
+          description: Deleted
+        "403":
+          description: Caller lacks the permission, or targeted their own account
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: The account is referenced by business records; the message names them
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+
   /api/admin/roles:
     get:
       tags: [Administration]
@@ -1380,6 +2449,58 @@ paths:
                 items: { $ref: "#/components/schemas/Role" }
         "403": { $ref: "#/components/responses/Forbidden" }
 
+  /api/admin/roles/{roleID}/permissions:
+    parameters:
+      - { name: roleID, in: path, required: true, schema: { type: integer, format: int64 } }
+    put:
+      tags: [Administration]
+      summary: Set a role's permissions
+      description: |
+        Requires `admin:roles`. Replaces the role's grants with exactly the
+        listed set, so one call both assigns and revokes; send the full list
+        you want the role to hold. Every user on the role sees the change on
+        their next request, because permissions are read per call rather than
+        carried in the token.
+
+        `ADMIN` and `DEFAULT USER` are fixed and answer `403`: the first always
+        holds every permission (revoking `admin:roles` from it would lock
+        everyone out of administration), the second always holds none (every
+        new sign-up lands there). Both are reasserted on every boot; the other
+        roles receive their defaults once and are then left to administrators.
+
+        Maker–checker separation is not policed here. The service enforces it
+        on identity for every order and transaction, so a role holding both
+        sides still cannot let one person walk an item through alone.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [permissions]
+              properties:
+                permissions:
+                  type: array
+                  description: The complete set the role should hold, by name.
+                  items: { type: string, example: "clients:read" }
+      responses:
+        "200":
+          description: The role with its new grants
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Role" }
+        "400":
+          description: A named permission is not in the catalogue
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+        "403":
+          description: Caller lacks the permission, or the role is fixed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
   /api/admin/permissions:
     get:
       tags: [Administration]
@@ -1394,6 +2515,1663 @@ paths:
                 type: array
                 items: { $ref: "#/components/schemas/Permission" }
         "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/risk-appetite:
+    get:
+      tags: [Risk Appetite]
+      summary: The register as published, or a named version
+      description: |
+        Requires `risk_appetite:read`. `version` takes `current` (the default),
+        `draft`, or a version id. Limits come back grouped by risk category in
+        the order the statement lists them.
+      parameters:
+        - in: query
+          name: version
+          schema: { type: string, example: draft }
+      responses:
+        "200":
+          description: The version and its limits
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RiskAppetiteView" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/risk-appetite/versions:
+    get:
+      tags: [Risk Appetite]
+      summary: Version history, newest first
+      description: "Requires `risk_appetite:read`."
+      responses:
+        "200":
+          description: Versions
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/RiskAppetiteVersion" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/risk-appetite/dashboard:
+    get:
+      tags: [Risk Appetite]
+      summary: Every limit with where it currently stands
+      description: |
+        Requires `risk_appetite:read`. Each row carries the latest measurement
+        and whether it is within appetite, at its early warning, or breached.
+      responses:
+        "200":
+          description: Limits with their measurements
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/RiskLimitStatus" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/risk-appetite/draft:
+    post:
+      tags: [Risk Appetite]
+      summary: Open a draft version
+      description: |
+        Requires `risk_appetite:write`. Copies the published version's limits
+        into an editable draft; the published figures the gates read are never
+        edited in place. Returns the existing draft when one is already open.
+      responses:
+        "200":
+          description: The open draft
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RiskAppetiteView" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404":
+          description: There is no published version to copy
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+
+  /api/risk-appetite/limits/{limitID}:
+    parameters:
+      - in: path
+        name: limitID
+        required: true
+        schema: { type: string, format: uuid }
+    patch:
+      tags: [Risk Appetite]
+      summary: Edit one limit of the open draft
+      description: |
+        Requires `risk_appetite:write`. Operator, unit and basis are fixed per
+        code because the code that reads a limit relies on them, so only the
+        figure, its early warning and the ownership fields can change. A figure
+        outside the limit's guard range is refused, and raising a zero-tolerance
+        limit needs an Administrator and a note.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/LimitUpdate" }
+      responses:
+        "200":
+          description: The saved limit
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RiskAppetiteLimit" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/risk-appetite/versions/{versionID}/publish:
+    parameters:
+      - in: path
+        name: versionID
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [Risk Appetite]
+      summary: Put a draft into force
+      description: |
+        Requires `risk_appetite:publish` (Admin, CEO or Finance Manager). The
+        statement says a material change needs formal Board approval, so the
+        minute reference and the date it was approved are both required. The
+        version it supersedes is retired; nothing already decided is rewritten.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [board_approval_ref, board_approved_on]
+              properties:
+                effective_from: { type: string, format: date }
+                change_summary: { type: string }
+                board_approval_ref: { type: string, example: BRD/2026/014 }
+                board_approved_on: { type: string, format: date }
+                overall_appetite: { type: string, example: Moderate }
+      responses:
+        "200":
+          description: The version now in force
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RiskAppetiteView" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/risk-appetite/measurements:
+    post:
+      tags: [Risk Appetite]
+      summary: Record where a limit stands
+      description: |
+        Requires `risk_appetite:write`. The platform measures what it can from
+        its own data; this records the figures that come from elsewhere. The
+        status against the limit is worked out on the way in.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [limit_code, measured_value]
+              properties:
+                limit_code: { type: string, example: SINGLE_COUNTERPARTY_MAX }
+                as_of: { type: string, format: date }
+                measured_value: { type: number, format: double }
+                note: { type: string }
+      responses:
+        "201":
+          description: The measurement
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RiskMeasurement" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/clients/{clientID}/eligibility:
+    parameters:
+      - in: path
+        name: clientID
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [Compliance Risk]
+      summary: Whether the client may hold a portfolio
+      description: |
+        Requires `clients:read`. Three rows have to be met before client money
+        is admitted: the KYC file at or above the threshold in the risk appetite
+        register, a current cleared compliance screening, and a reviewed
+        financial assessment covering the placement.
+
+        A historical client is outside the gate — KYC was never a requirement
+        for them — and comes back `advisory: true` with the same rows shown for
+        information and nothing enforced.
+      parameters:
+        - in: query
+          name: placement
+          description: The amount being placed, which the financial capacity is measured against.
+          schema: { type: number, format: double }
+      responses:
+        "200":
+          description: The gate's verdict
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Eligibility" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/clients/{clientID}/screenings:
+    parameters:
+      - in: path
+        name: clientID
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [Compliance Risk]
+      summary: Every screening recorded for a client
+      description: "Requires `compliance_risk:read`. Newest first."
+      responses:
+        "200":
+          description: Screenings
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/ScreeningRecord" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [Compliance Risk]
+      summary: Open a screening and get the subject sheet
+      description: |
+        Requires `compliance_risk:screen`. Opens a record covering the entity
+        and every director or beneficial owner, and returns the sheet of what to
+        key into the provider portal. Refused where the client has not signed
+        the data-processing consent, or where a screening is already open.
+      responses:
+        "201":
+          description: The open screening with its subject sheet
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ScreeningView" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/screenings/{screeningID}:
+    parameters:
+      - in: path
+        name: screeningID
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [Compliance Risk]
+      summary: One screening
+      description: "Requires `compliance_risk:read`."
+      responses:
+        "200":
+          description: The screening
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ScreeningView" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/screenings/{screeningID}/findings:
+    parameters:
+      - in: path
+        name: screeningID
+        required: true
+        schema: { type: string, format: uuid }
+    put:
+      tags: [Compliance Risk]
+      summary: Record what the portal returned
+      description: |
+        Requires `compliance_risk:screen`. The case outcome, score and hit
+        counts are rolled up from the subjects, with the worst subject deciding
+        the case — except where the officer rated the case worse still, which
+        stands. The portal case id is unique: the same case cannot be recorded
+        against two clients. The record stays open to these fields after it is
+        completed, so a portal review closed later can be brought across.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ScreeningFindings" }
+      responses:
+        "200":
+          description: The updated screening
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ScreeningView" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409":
+          description: That portal case is already recorded against another screening
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+
+  /api/screenings/{screeningID}/complete:
+    parameters:
+      - in: path
+        name: screeningID
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [Compliance Risk]
+      summary: Close the recording step
+      description: |
+        Requires `compliance_risk:screen`. Fixes the outcome and sets the
+        validity window from the screening validity limit in the risk appetite
+        register. The portal's PDF report is the evidence of record, so it must
+        be attached first.
+      responses:
+        "200":
+          description: The completed screening
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ScreeningView" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/screenings/{screeningID}/decision:
+    parameters:
+      - in: path
+        name: screeningID
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [Compliance Risk]
+      summary: Clear, escalate or decline a case
+      description: |
+        Requires `compliance_risk:decide`. Clearing is what lets the client hold
+        a portfolio. A confirmed match can never be cleared, and a case the
+        portal still has under review has to be closed there first. The
+        decision sets the client's compliance risk rating, and with it the
+        overall rating — the worse of the compliance and financial ratings.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision]
+              properties:
+                decision: { type: string, enum: [CLEARED, ESCALATED, DECLINED] }
+                note: { type: string }
+      responses:
+        "200":
+          description: The decided screening
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ScreeningView" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/screenings/{screeningID}/evidence:
+    parameters:
+      - in: path
+        name: screeningID
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [Compliance Risk]
+      summary: File the portal report or a supporting capture
+      description: "Requires `compliance_risk:screen`. Multipart upload."
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary }
+                kind: { type: string, enum: [REPORT, SCREENSHOT], default: REPORT }
+                description: { type: string }
+      responses:
+        "201":
+          description: The filed evidence
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ScreeningEvidence" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/screenings/{screeningID}/evidence/{evidenceID}/download:
+    parameters:
+      - in: path
+        name: screeningID
+        required: true
+        schema: { type: string, format: uuid }
+      - in: path
+        name: evidenceID
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [Compliance Risk]
+      summary: Download a piece of evidence
+      description: "Requires `compliance_risk:read`."
+      responses:
+        "200":
+          description: The file
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/risk/compliance-queue:
+    get:
+      tags: [Compliance Risk]
+      summary: Where every client stands on screening
+      description: |
+        Requires `compliance_risk:read`. `state` narrows to one of NONE,
+        IN_PROGRESS, NEEDS_DECISION, STALE, EXPIRING, EXPIRED, BLOCKED or
+        CURRENT.
+      parameters:
+        - in: query
+          name: state
+          schema: { type: string, example: NEEDS_DECISION }
+      responses:
+        "200":
+          description: The queue
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/ScreeningQueueRow" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/clients/{clientID}/financial-risk:
+    parameters:
+      - in: path
+        name: clientID
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [Financial Risk]
+      summary: Every financial assessment for a client
+      description: "Requires `financial_risk:read`. `status` narrows the list."
+      parameters:
+        - in: query
+          name: status
+          schema: { type: string, enum: [DRAFT, SUBMITTED, REVIEWED, REJECTED] }
+      responses:
+        "200":
+          description: Assessments
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/FinancialRiskView" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [Financial Risk]
+      summary: Open a draft assessment
+      description: |
+        Requires `financial_risk:assess` (the Accountant). The placement is what
+        the capacity ratios are measured against.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                period_from: { type: string, format: date }
+                period_to: { type: string, format: date }
+                placement_amount_ref: { type: number, format: double }
+                currency: { type: string, default: KES }
+      responses:
+        "201":
+          description: The draft
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FinancialRiskView" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/financial-risk/{assessmentID}:
+    parameters:
+      - in: path
+        name: assessmentID
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [Financial Risk]
+      summary: One assessment with its checklist and ratios
+      description: "Requires `financial_risk:read`."
+      responses:
+        "200":
+          description: The assessment
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FinancialRiskView" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/financial-risk/{assessmentID}/figures:
+    parameters:
+      - in: path
+        name: assessmentID
+        required: true
+        schema: { type: string, format: uuid }
+    put:
+      tags: [Financial Risk]
+      summary: Record the figures from the accounts
+      description: |
+        Requires `financial_risk:assess`. The ratios, the two auto-marked checks
+        and the result are recomputed from the figures, each against the limit
+        the risk appetite register currently sets — so moving a limit there
+        moves this.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/FinancialFigures" }
+      responses:
+        "200":
+          description: The recomputed assessment
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FinancialRiskView" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/financial-risk/{assessmentID}/checks:
+    parameters:
+      - in: path
+        name: assessmentID
+        required: true
+        schema: { type: string, format: uuid }
+    put:
+      tags: [Financial Risk]
+      summary: Answer the checklist items
+      description: |
+        Requires `financial_risk:assess`. Only items answered by hand may be
+        set: source of funds and going concern follow the figures and are
+        refused here. A single critical failure makes the file unsatisfactory;
+        a couple of lesser ones qualify it; nothing reads as satisfactory while
+        an item is still blank.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                checks:
+                  type: array
+                  items: { $ref: "#/components/schemas/FinancialCheck" }
+      responses:
+        "200":
+          description: The updated assessment
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FinancialRiskView" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/financial-risk/{assessmentID}/submit:
+    parameters:
+      - in: path
+        name: assessmentID
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [Financial Risk]
+      summary: Send the assessment for review
+      description: |
+        Requires `financial_risk:assess`. Every item must be answered, the
+        critical ones evidenced, and the turnover recorded.
+      responses:
+        "200":
+          description: The submitted assessment
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FinancialRiskView" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/financial-risk/{assessmentID}/review:
+    parameters:
+      - in: path
+        name: assessmentID
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [Financial Risk]
+      summary: The Finance Manager's review
+      description: |
+        Requires `financial_risk:review`. Only a reviewed assessment sets the
+        client's financial risk rating and its validity window. The Accountant
+        who prepared an assessment cannot review it — that check is on the
+        identity, not the permission, so it applies to an administrator too.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision]
+              properties:
+                decision: { type: string, enum: [APPROVE, REJECT] }
+                note: { type: string }
+      responses:
+        "200":
+          description: The reviewed assessment
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FinancialRiskView" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/risk/financial-queue:
+    get:
+      tags: [Financial Risk]
+      summary: Where every client stands on the financial assessment
+      description: |
+        Requires `financial_risk:read`. `state` narrows to one of NONE, DRAFT,
+        AWAITING_REVIEW, REJECTED, EXCEEDED, EXPIRING, EXPIRED, BLOCKED or
+        CURRENT.
+      parameters:
+        - in: query
+          name: state
+          schema: { type: string, example: AWAITING_REVIEW }
+      responses:
+        "200":
+          description: The queue
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/FinancialQueueRow" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/clients/{clientID}/kyc-exceptions:
+    parameters:
+      - in: path
+        name: clientID
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [Compliance Risk]
+      summary: Ask for a KYC override
+      description: |
+        Requires `kyc:exception_request`. A time-boxed override lets a new
+        client below the KYC threshold be activated. A historical client needs
+        none — they are outside the gate — and the request is refused for one.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [justification, risk_accepted]
+              properties:
+                justification: { type: string }
+                risk_accepted: { type: boolean }
+      responses:
+        "201":
+          description: The pending exception
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/KycException" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/kyc-exceptions:
+    get:
+      tags: [Compliance Risk]
+      summary: KYC overrides
+      description: "Requires `clients:read`. Filter by `client_id` or `status`."
+      parameters:
+        - in: query
+          name: client_id
+          schema: { type: string, format: uuid }
+        - in: query
+          name: status
+          schema: { type: string, enum: [PENDING, APPROVED, REJECTED, EXPIRED] }
+      responses:
+        "200":
+          description: Exceptions
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/KycException" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/kyc-exceptions/{exceptionID}/approve:
+    parameters:
+      - in: path
+        name: exceptionID
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [Compliance Risk]
+      summary: Approve an override
+      description: "Requires `kyc:exception_approve`. The requester may not approve their own."
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                note: { type: string }
+      responses:
+        "200":
+          description: The approved exception
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/KycException" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/kyc-exceptions/{exceptionID}/reject:
+    parameters:
+      - in: path
+        name: exceptionID
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [Compliance Risk]
+      summary: Refuse an override
+      description: "Requires `kyc:exception_approve`."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string }
+      responses:
+        "200":
+          description: The rejected exception
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/KycException" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/kyc-exceptions/{exceptionID}/acknowledge:
+    parameters:
+      - in: path
+        name: exceptionID
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [Compliance Risk]
+      summary: Acknowledge an approved override
+      description: |
+        Requires `portfolios:activate`. Whoever admits the client's money
+        acknowledges the risk Compliance accepted, so the override is not
+        approved and used by the same pair of hands.
+      responses:
+        "200":
+          description: The acknowledged exception
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/KycException" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/asset-classes:
+    get:
+      tags: [Portfolios]
+      summary: The firm investment universe
+      description: |
+        Requires `portfolios:read`. Retired classes are left out unless
+        `include_inactive` is set.
+      parameters:
+        - in: query
+          name: include_inactive
+          schema: { type: boolean }
+      responses:
+        "200":
+          description: The universe, with whether its bands can reach 100%
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AssetClassRegister" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [Portfolios]
+      summary: Add an asset class
+      description: |
+        Requires `asset_classes:write`. The bands must admit an allocation that
+        reaches exactly 100%, so a change that would make one impossible is
+        refused.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AssetClassInput" }
+      responses:
+        "201":
+          description: The class
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AssetClass" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/asset-classes/{classID}:
+    parameters:
+      - in: path
+        name: classID
+        required: true
+        schema: { type: string, format: uuid }
+    patch:
+      tags: [Portfolios]
+      summary: Amend an asset class
+      description: |
+        Requires `asset_classes:write`. A class already used by a portfolio or a
+        fund cannot be removed — retire it instead, which hides it from new
+        allocations and leaves existing ones alone.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AssetClassInput" }
+      responses:
+        "200":
+          description: The class
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AssetClass" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/ips:
+    get:
+      tags: [Portfolios]
+      summary: The Investment Policy Statement register
+      description: |
+        Requires `ips:read`. A policy bands either the whole investment
+        universe (`FIRM`) or one fund (`FUND`); the portfolio scope predates
+        both and is kept for the portfolios already built on it. Filter by
+        `scope`, `fund_id` or `portfolio_id`.
+      parameters:
+        - in: query
+          name: scope
+          schema: { type: string, enum: [FIRM, FUND, PORTFOLIO] }
+        - in: query
+          name: fund_id
+          schema: { type: string, format: uuid }
+        - in: query
+          name: portfolio_id
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Policy versions
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/IPSDocument" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [Portfolios]
+      summary: File a policy document as a draft
+      description: |
+        Requires `ips:write`. Multipart upload. The draft starts from the bands
+        of the version it supersedes, so an editor amends what is in force
+        rather than starting blank.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file, title]
+              properties:
+                file: { type: string, format: binary }
+                scope:
+                  type: string
+                  enum: [FIRM, FUND, PORTFOLIO]
+                  default: FIRM
+                  description: |
+                    FIRM bands the whole investment universe; FUND bands one
+                    fund, and needs `fund_id`.
+                fund_id: { type: string, format: uuid }
+                portfolio_id: { type: string, format: uuid }
+                title: { type: string }
+                change_summary: { type: string }
+      responses:
+        "201":
+          description: The draft version
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/IPSDocument" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/ips/mandates:
+    get:
+      tags: [Portfolios]
+      summary: The per-portfolio numeric mandates
+      description: |
+        Requires `portfolios:read`. The simple numeric limits that predate the
+        policy register, still read by the pre-trade checks on a portfolio with
+        no published policy of its own.
+      responses:
+        "200":
+          description: Mandates
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/IPSMandate" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/ips/{ipsID}:
+    parameters:
+      - in: path
+        name: ipsID
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [Portfolios]
+      summary: One policy version with its bands
+      description: "Requires `ips:read`."
+      responses:
+        "200":
+          description: The version
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/IPSDocument" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/ips/{ipsID}/rules:
+    parameters:
+      - in: path
+        name: ipsID
+        required: true
+        schema: { type: string, format: uuid }
+    put:
+      tags: [Portfolios]
+      summary: Set a draft's allocation bands
+      description: |
+        Requires `ips:write`. Each class gets a minimum, a strategic target and
+        a maximum; an allocation outside these is refused, while drifting from
+        the target is only a warning. A published version is never edited.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                rules:
+                  type: array
+                  items: { $ref: "#/components/schemas/IPSRuleInput" }
+      responses:
+        "200":
+          description: The version with its bands
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/IPSDocument" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/ips/{ipsID}/publish:
+    parameters:
+      - in: path
+        name: ipsID
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [Portfolios]
+      summary: Put a policy version in force
+      description: |
+        Requires `ips:publish` (Admin, CEO or Finance Manager), and whoever
+        uploaded the version may not be the one who publishes it. The version it
+        supersedes is retired. No existing portfolio is rewritten: each keeps
+        the version it was built on and is prompted to re-align.
+
+        Publishing a **fund-scoped** policy is what puts its bands in force on
+        that fund: the classes it names are set to its bands, classes it names
+        that the fund did not carry are added, and a class the fund still holds
+        but the policy omits is left in place rather than removed — dropping it
+        would orphan real holdings, and the valuation flags it as outside its
+        band anyway.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                effective_from: { type: string, format: date }
+                change_summary: { type: string }
+      responses:
+        "200":
+          description: The published version
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/IPSDocument" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/ips/{ipsID}/preview:
+    parameters:
+      - in: path
+        name: ipsID
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [Portfolios]
+      summary: Render the policy document inline
+      description: "Requires `ips:read`."
+      responses:
+        "200":
+          description: The document
+          content:
+            application/pdf:
+              schema: { type: string, format: binary }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/ips/{ipsID}/download:
+    parameters:
+      - in: path
+        name: ipsID
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [Portfolios]
+      summary: Download the policy document
+      description: "Requires `ips:read`."
+      responses:
+        "200":
+          description: The document
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/portfolios/{portfolioID}/activate:
+    parameters:
+      - in: path
+        name: portfolioID
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [Portfolios]
+      summary: Admit the client's money
+      description: |
+        Requires `portfolios:activate`. Separate from creating the record
+        because this is the act that admits client money: the eligibility gate
+        is re-run here, and the KYC score, the two risk ratings and the risk
+        appetite version in force are frozen onto the portfolio so a later
+        change never rewrites what was decided.
+      responses:
+        "200":
+          description: The activated portfolio, with the gate's verdict
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PortfolioResult" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/portfolios/{portfolioID}/status:
+    parameters:
+      - in: path
+        name: portfolioID
+        required: true
+        schema: { type: string, format: uuid }
+    patch:
+      tags: [Portfolios]
+      summary: Suspend, reinstate or close a portfolio
+      description: "Requires `portfolios:write`."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { type: string, enum: [ACTIVE, SUSPENDED, CLOSED] }
+                note: { type: string }
+      responses:
+        "200":
+          description: The portfolio
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Portfolio" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/portfolios/{portfolioID}/assignments:
+    parameters:
+      - in: path
+        name: portfolioID
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [Portfolios]
+      summary: Put someone on a portfolio
+      description: "Requires `portfolios:assign`."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [user_id, role]
+              properties:
+                user_id: { type: integer, format: int64 }
+                role: { type: string, example: PORTFOLIO MANAGER }
+      responses:
+        "201":
+          description: The assignment
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PortfolioAssignment" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/portfolios/{portfolioID}/assignments/{userID}:
+    parameters:
+      - in: path
+        name: portfolioID
+        required: true
+        schema: { type: string, format: uuid }
+      - in: path
+        name: userID
+        required: true
+        schema: { type: integer, format: int64 }
+    delete:
+      tags: [Portfolios]
+      summary: Take someone off a portfolio
+      description: "Requires `portfolios:assign`."
+      responses:
+        "204": { description: Removed }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/portfolios/{portfolioID}/allocations:
+    parameters:
+      - in: path
+        name: portfolioID
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [Portfolios]
+      summary: Allocation versions, newest first
+      description: "Requires `portfolios:read`."
+      responses:
+        "200":
+          description: Versions
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/AllocationVersion" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [Portfolios]
+      summary: Save a new allocation version
+      description: |
+        Requires `portfolios:allocate`. Every line is checked against the bands
+        in force — the portfolio's policy version where it has one, the firm
+        universe otherwise — and the lines must add up to 100% unless the
+        allocation is marked partial, which leaves the remainder in the
+        cash-like class and needs a justification and a second person's
+        approval. A legacy capture takes the same checks but keeps every
+        finding as a warning: it records what the firm already holds.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AllocationInput" }
+      responses:
+        "201":
+          description: The active version
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AllocationVersion" }
+        "400":
+          description: The allocation breaks the bands or does not add up
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/portfolios/{portfolioID}/allocations/suggest:
+    parameters:
+      - in: path
+        name: portfolioID
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [Portfolios]
+      summary: Suggest an allocation
+      description: |
+        Requires `portfolios:allocate`. Starts every class at its strategic
+        target, clipped to its band, then spreads what is left over in
+        proportion to the room each class has, so the suggestion lands on
+        exactly 100% and always inside the bands it came from.
+      responses:
+        "200":
+          description: The suggested lines
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  lines:
+                    type: array
+                    items: { $ref: "#/components/schemas/AllocationLine" }
+        "400":
+          description: The bands cannot be balanced to 100%
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/portfolios/{portfolioID}/allocations/{versionID}/approve:
+    parameters:
+      - in: path
+        name: portfolioID
+        required: true
+        schema: { type: string, format: uuid }
+      - in: path
+        name: versionID
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [Portfolios]
+      summary: Sign off a partial allocation
+      description: |
+        Requires `portfolios:partial_approve`. A partial allocation leaves money
+        uninvested, so a second person signs it off.
+      responses:
+        "200":
+          description: The approved version
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AllocationVersion" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/funds:
+    get:
+      tags: [Funds]
+      summary: The fund register
+      description: "Requires `funds:read`. Filter by `status` or `type`."
+      parameters:
+        - in: query
+          name: status
+          schema: { type: string, enum: [DRAFT, ACTIVE, CLOSED] }
+        - in: query
+          name: type
+          schema: { type: string, enum: [PENSION, UMBRELLA, SEGREGATED, DISCRETIONARY] }
+      responses:
+        "200":
+          description: Funds
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/FundView" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [Funds]
+      summary: Open a fund
+      description: |
+        Requires `funds:write`. Its permitted asset classes default to the firm
+        universe, or to the bands of the policy named here, so it can take
+        holdings straight away.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/FundInput" }
+      responses:
+        "201":
+          description: The fund
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Fund" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/funds/{fundID}:
+    parameters:
+      - in: path
+        name: fundID
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [Funds]
+      summary: One fund with its participants and class mix
+      description: "Requires `funds:read`."
+      responses:
+        "200":
+          description: The fund
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FundView" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      tags: [Funds]
+      summary: Amend a fund
+      description: |
+        Requires `funds:write`. The code and base currency are fixed once the
+        fund holds anything.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/FundInput" }
+      responses:
+        "200":
+          description: The fund
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Fund" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/funds/{fundID}/clients:
+    parameters:
+      - in: path
+        name: fundID
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [Funds]
+      summary: Admit a client to the fund
+      description: |
+        Requires `funds:assign_clients`. Joining a fund is placing money, so the
+        eligibility gate applies exactly as it does to a portfolio. Participation
+        percentages are recomputed across every active participant.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [client_id]
+              properties:
+                client_id: { type: string, format: uuid }
+                portfolio_id: { type: string, format: uuid }
+                units: { type: number, format: double }
+                joined_on: { type: string, format: date }
+                notes: { type: string }
+      responses:
+        "201":
+          description: The participation
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FundClient" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/funds/{fundID}/clients/{participationID}:
+    parameters:
+      - in: path
+        name: fundID
+        required: true
+        schema: { type: string, format: uuid }
+      - in: path
+        name: participationID
+        required: true
+        schema: { type: string, format: uuid }
+    delete:
+      tags: [Funds]
+      summary: Close a participation
+      description: |
+        Requires `funds:assign_clients`. The remaining participants' shares are
+        recomputed. `exited_on` defaults to today.
+      parameters:
+        - in: query
+          name: exited_on
+          schema: { type: string, format: date }
+      responses:
+        "204": { description: Exited }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/funds/{fundID}/asset-classes:
+    parameters:
+      - in: path
+        name: fundID
+        required: true
+        schema: { type: string, format: uuid }
+    put:
+      tags: [Funds]
+      summary: Set what the fund may hold
+      description: |
+        Requires `funds:write`. A class the fund already holds cannot be
+        removed from its permitted list.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                lines:
+                  type: array
+                  items: { $ref: "#/components/schemas/IPSRuleInput" }
+      responses:
+        "200":
+          description: The fund with its permitted classes
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FundView" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/funds/{fundID}/valuations:
+    parameters:
+      - in: path
+        name: fundID
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [Funds]
+      summary: Valuations, newest first
+      description: "Requires `funds:read`."
+      responses:
+        "200":
+          description: Valuations
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/FundValuation" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [Funds]
+      summary: Open a draft valuation for a date
+      description: |
+        Requires `funds:holdings_write`. One valuation per fund per date; a
+        finalised one is never reopened.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [valuation_date]
+              properties:
+                valuation_date: { type: string, format: date }
+      responses:
+        "201":
+          description: The draft valuation
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FundValuation" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/funds/{fundID}/valuations/{valuationID}/holdings:
+    parameters:
+      - in: path
+        name: fundID
+        required: true
+        schema: { type: string, format: uuid }
+      - in: path
+        name: valuationID
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [Funds]
+      summary: Record a holding
+      description: |
+        Requires `funds:holdings_write`. The class must be one the fund is
+        permitted to hold, and a holding cannot have matured before the
+        valuation date. A fixed deposit or sukuk must carry the profit rate it
+        earns; a unit trust, equity or property holding earns a return rather
+        than a rate, so it carries neither a rate nor accrued profit. Nothing
+        here bears interest.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/HoldingInput" }
+      responses:
+        "201":
+          description: The holding
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FundHolding" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/funds/{fundID}/valuations/{valuationID}/holdings/import:
+    parameters:
+      - in: path
+        name: fundID
+        required: true
+        schema: { type: string, format: uuid }
+      - in: path
+        name: valuationID
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [Funds]
+      summary: Import a custodian extract
+      description: |
+        Requires `funds:holdings_write`. The report's own column headings are
+        accepted as they are, and "interest rate" and "accrued interest" are
+        taken as aliases of the profit columns on input only. A dry run
+        validates every row and writes nothing.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary }
+                dry_run: { type: boolean, default: false }
+      responses:
+        "200":
+          description: What became of each row
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ImportSummary" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/funds/{fundID}/valuations/{valuationID}/holdings/{holdingID}:
+    parameters:
+      - in: path
+        name: fundID
+        required: true
+        schema: { type: string, format: uuid }
+      - in: path
+        name: valuationID
+        required: true
+        schema: { type: string, format: uuid }
+      - in: path
+        name: holdingID
+        required: true
+        schema: { type: string, format: uuid }
+    delete:
+      tags: [Funds]
+      summary: Remove a holding from a draft valuation
+      description: "Requires `funds:holdings_write`. A finalised valuation is never edited."
+      responses:
+        "204": { description: Removed }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/funds/{fundID}/valuations/{valuationID}/finalise:
+    parameters:
+      - in: path
+        name: fundID
+        required: true
+        schema: { type: string, format: uuid }
+      - in: path
+        name: valuationID
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [Funds]
+      summary: Finalise a valuation
+      description: |
+        Requires `funds:holdings_write`. Fixes the totals, writes the AUM back
+        onto the fund, records any class outside its band as a warning (never a
+        refusal), and feeds the concentration and liquidity limits in the risk
+        appetite register. Returns the holdings report.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                unsettled_creations_liquidations: { type: number, format: double }
+      responses:
+        "200":
+          description: The holdings report
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FundHoldingsReport" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/funds/{fundID}/holdings:
+    parameters:
+      - in: path
+        name: fundID
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [Funds]
+      summary: The holdings report
+      description: |
+        Requires `funds:read`. Grouped region, then asset class, then security,
+        with the subtotals and percentage columns the custodian extract prints.
+        Defaults to the latest valuation.
+      parameters:
+        - in: query
+          name: valuation_date
+          schema: { type: string, format: date }
+      responses:
+        "200":
+          description: The report
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FundHoldingsReport" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/funds/{fundID}/holdings.xlsx:
+    parameters:
+      - in: path
+        name: fundID
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [Funds]
+      summary: The holdings report as an Excel workbook
+      description: |
+        Requires `funds:read`. The same region, asset class and security
+        grouping the report prints, with each block closed by its subtotal.
+        The figures are written as numbers rather than text, so the sheet can
+        be summed and charted rather than only read.
+      parameters:
+        - in: query
+          name: valuation_date
+          schema: { type: string, format: date }
+      responses:
+        "200":
+          description: The workbook
+          content:
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+              schema: { type: string, format: binary }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/funds/{fundID}/holdings.csv:
+    parameters:
+      - in: path
+        name: fundID
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [Funds]
+      summary: The holdings report as CSV
+      description: "Requires `funds:read`."
+      parameters:
+        - in: query
+          name: valuation_date
+          schema: { type: string, format: date }
+      responses:
+        "200":
+          description: The report
+          content:
+            text/csv:
+              schema: { type: string }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
 
 components:
   securitySchemes:
@@ -1452,6 +4230,11 @@ components:
         id: { type: integer, format: int64 }
         name: { type: string, example: RISK }
         description: { type: string }
+        permissions_fixed:
+          type: boolean
+          description: |
+            Present and true for ADMIN and DEFAULT USER, whose grants cannot be
+            edited. Absent for every other role.
         permissions:
           type: array
           items: { $ref: "#/components/schemas/Permission" }
@@ -1466,47 +4249,190 @@ components:
         email: { type: string, format: email }
         provider: { type: string, enum: [LOCAL, MICROSOFT] }
         last_login_at: { type: string, format: date-time, nullable: true }
+        suspended_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: Set while an administrator has the account locked; null otherwise.
         created_at: { type: string, format: date-time, nullable: true }
         updated_at: { type: string, format: date-time, nullable: true }
 
-    CreateClient:
+    InvestmentObjectiveName:
+      type: string
+      description: A box under Section 4's "primary investment objectives", matched ignoring case and punctuation.
+      enum: [Capital Growth, Income Generation, Capital Preservation, Diversification, Short-term Speculation, Other]
+
+    InvestmentHorizon:
+      type: string
+      description: "Section 4: SHORT_TERM is under 1 year, MEDIUM_TERM 1–5 years, LONG_TERM over 5 years. Matched ignoring case and punctuation, so `short-term` is accepted."
+      enum: [SHORT_TERM, MEDIUM_TERM, LONG_TERM]
+
+    RiskTolerance:
+      type: string
+      description: "Section 4. Conservative: low risk, stable returns. Moderate: balanced. Aggressive: significant risk for substantial returns."
+      enum: [Conservative, Moderate, Aggressive]
+
+    OnboardingStatus:
+      type: string
+      description: "Part D decision: ACTIVE is approved, REJECTED is declined. PENDING until decided; SUSPENDED afterwards."
+      enum: [PENDING, ACTIVE, SUSPENDED, REJECTED]
+
+    BeneficialOwnerForm:
       type: object
-      required: [client_type]
-      description: |
-        `full_legal_name` is required for an individual; `company_name` for a
-        corporate.
+      description: One row of the Section 3 directors / beneficial owners table. A director who holds no shares has 0%.
+      required: [full_legal_name]
       properties:
-        client_type: { type: string, enum: [INDIVIDUAL, CORPORATE] }
-        risk_tolerance:
-          type: string
-          enum: [Conservative, Moderate, Aggressive]
-          default: Moderate
-        onboarding_status:
-          type: string
-          enum: [PENDING, ACTIVE, SUSPENDED, REJECTED]
-          default: PENDING
-        full_legal_name: { type: string, example: Amina Yusuf }
+        full_legal_name: { type: string, example: Ali Hassan }
+        nationality: { type: string, example: Kenyan }
+        kra_pin: { type: string }
         id_passport_number: { type: string }
+        residential_address: { type: string }
+        ownership_percentage:
+          type: number
+          format: double
+          minimum: 0
+          maximum: 100
+          description: Across all rows the percentages may not exceed 100.
+
+    ClientForm:
+      type: object
+      description: |
+        The CLIENT ONBOARDING FORM as a request body, one field per blank, in
+        the form's order. Every date is `YYYY-MM-DD`. Every string is optional
+        except the client's name; blanks are stored as empty (identifiers as
+        null, so they never clash on the unique index).
+
+        **Section 1** `client_type`.
+        **Section 2** (INDIVIDUAL) `full_legal_name` … `employer_name`.
+        **Section 3** (CORPORATE, PENSION) `company_name` … `beneficial_owners`.
+        For a pension scheme `company_name` is the scheme's registered name and
+        `registration_number` its RBA registration number.
+        **Both** `kra_pin`, `source_of_funds`, `bank_account`.
+        **Section 4** `objectives` … `prior_investment_experience`.
+        **Part B** `declaration_*`, and for a corporate `authorised_signatory_confirmed`, `company_seal_affixed`.
+        **Part C** `terms_*`.
+        **Part D** `date_received`, `remarks`, `onboarding_status`. The
+        account officer is the signed-in caller.
+
+        A signature needs a name: `declaration_accepted` requires
+        `declaration_signatory_name`, `terms_accepted` requires
+        `terms_signatory_name`. Approval (`onboarding_status: ACTIVE`) requires
+        both accepted, and for a corporate `authorised_signatory_confirmed` too.
+      properties:
+        client_type: { type: string, enum: [INDIVIDUAL, CORPORATE, PENSION] }
+        onboarding_source:
+          allOf: [{ $ref: "#/components/schemas/OnboardingSource" }]
+          default: NEW
+        legacy_file_reference: { type: string, example: HC-0042, description: The hard-copy file number of a pre-existing client. }
+        original_onboarding_date: { type: string, format: date, description: When a pre-existing client was first onboarded on paper. }
+
+        full_legal_name: { type: string, example: Amina Yusuf, description: "Section 2. Required for an individual." }
         date_of_birth: { type: string, format: date }
-        nationality: { type: string }
-        company_name: { type: string, example: ABC Pension Scheme }
-        registration_number: { type: string }
+        nationality: { type: string, example: Kenyan }
+        id_passport_number: { type: string, example: "31234567" }
+        issuing_authority_and_date: { type: string, example: "Registrar of Persons, 2010-03-01" }
+        residential_address: { type: string, description: Residential physical address. }
+        city: { type: string, example: Nairobi }
+        county: { type: string, example: Nairobi }
+        mailing_address: { type: string, description: Only if different from the residential address. }
+        mailing_city: { type: string }
+        mailing_postal_code: { type: string, example: "00100" }
+        mobile_number: { type: string, example: "+254700000000" }
+        email_address: { type: string, format: email }
+        occupation: { type: string, description: Occupation / profession. }
+        employer_name: { type: string, description: If applicable. }
+
+        company_name: { type: string, example: ABC Holdings Ltd, description: "Section 3. Required for a corporate or pension client." }
+        registration_number: { type: string, example: CPR-2019-0041, description: Company registration number, or the RBA registration number of a pension scheme. }
         date_of_incorporation: { type: string, format: date }
-        kra_pin: { type: string, example: A012345678Z }
+        place_of_incorporation: { type: string, example: Nairobi }
+        registered_office_address: { type: string }
+        registered_office_city: { type: string }
+        registered_office_county: { type: string }
+        business_address: { type: string, description: Business physical address, only if different from the registered office. }
+        business_city: { type: string }
+        business_postal_code: { type: string }
+        primary_contact_name: { type: string }
+        primary_contact_designation: { type: string, example: Finance Director }
+        primary_contact_mobile: { type: string }
+        primary_contact_email: { type: string, format: email }
+        nature_of_business: { type: string, description: Nature of business / industry. }
+        beneficial_owners:
+          type: array
+          description: Directors and beneficial owners. On PATCH, replaces the list.
+          items: { $ref: "#/components/schemas/BeneficialOwnerForm" }
+
+        kra_pin: { type: string, example: A012345678Z, description: Sections 2 and 3. Unique across clients. }
+        source_of_funds: { type: string, example: Salary, description: "Sections 2 and 3, e.g. Salary, Business Income, Inheritance." }
+        bank_account:
+          description: "Sections 2 and 3: bank account for disbursements and withdrawals. Recorded as the primary account. POST only."
+          type: object
+          properties:
+            bank_name: { type: string, example: NCBA }
+            account_name: { type: string, example: Amina Yusuf }
+            account_number: { type: string, example: "1234567890" }
+            swift_bic_code: { type: string, example: CBAFKENX, description: For international transfers. }
+
         objectives:
           type: array
-          items: { type: string }
+          description: "Section 4: tick all that apply. On PATCH, replaces the list."
+          items: { $ref: "#/components/schemas/InvestmentObjectiveName" }
+        other_objective: { type: string, description: The text behind "Other (please specify)". }
+        investment_horizon: { $ref: "#/components/schemas/InvestmentHorizon" }
+        risk_tolerance:
+          allOf: [{ $ref: "#/components/schemas/RiskTolerance" }]
+          default: Moderate
+        has_prior_investment_experience: { type: boolean }
+        prior_investment_experience: { type: string, description: If yes, a brief description. }
+
+        declaration_accepted: { type: boolean, description: "Part B: the declaration was signed." }
+        declaration_signatory_name: { type: string, description: Name (print) of the client or authorised signatory. }
+        declaration_signed_on: { type: string, format: date }
+        authorised_signatory_confirmed: { type: boolean, description: Corporate only — the signatory confirms they are duly authorised by the company. }
+        company_seal_affixed: { type: boolean, description: Corporate only. }
+
+        terms_accepted: { type: boolean, description: "Part C: the terms and conditions of service were signed." }
+        terms_signatory_name: { type: string }
+        terms_signed_on: { type: string, format: date }
+
+        date_received: { type: string, format: date, description: "Part D." }
+        remarks: { type: string, description: "Part D." }
+        onboarding_status:
+          allOf: [{ $ref: "#/components/schemas/OnboardingStatus" }]
+          default: PENDING
 
     ClientProfile:
       type: object
+      description: |
+        The onboarding record. Section 4 and Parts B–D live here; Sections 2
+        and 3 are `individual_details` or `corporate_details`. Dates are
+        `YYYY-MM-DD` and round-trip unchanged into PATCH.
       properties:
         client_id: { type: string, format: uuid }
         user_id: { type: integer, format: int64, nullable: true }
-        client_type: { type: string, enum: [INDIVIDUAL, CORPORATE] }
-        onboarding_status: { type: string }
-        risk_tolerance: { type: string }
+        client_type: { type: string, enum: [INDIVIDUAL, CORPORATE, PENSION] }
+        onboarding_source: { $ref: "#/components/schemas/OnboardingSource" }
+        legacy_file_reference: { type: string }
+        original_onboarding_date: { type: string, format: date, nullable: true }
+        risk_tolerance: { $ref: "#/components/schemas/RiskTolerance" }
+        investment_horizon:
+          nullable: true
+          allOf: [{ $ref: "#/components/schemas/InvestmentHorizon" }]
+        has_prior_investment_experience: { type: boolean }
+        prior_investment_experience: { type: string }
+        declaration_accepted: { type: boolean }
+        declaration_signatory_name: { type: string }
+        declaration_signed_on: { type: string, format: date, nullable: true }
+        authorised_signatory_confirmed: { type: boolean }
+        company_seal_affixed: { type: boolean }
+        terms_accepted: { type: boolean }
+        terms_signatory_name: { type: string }
+        terms_signed_on: { type: string, format: date, nullable: true }
         account_officer_id: { type: integer, format: int64 }
         account_officer: { $ref: "#/components/schemas/User" }
+        date_received: { type: string, format: date, nullable: true }
+        remarks: { type: string }
+        onboarding_status: { $ref: "#/components/schemas/OnboardingStatus" }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
         individual_details:
@@ -1536,40 +4462,62 @@ components:
             aum: { type: number, format: double }
             documents_total: { type: integer, format: int64 }
             documents_verified: { type: integer, format: int64 }
+            kyc_score: { type: number, format: double, description: Percent of KYC requirements met. }
+            kyc_status: { $ref: "#/components/schemas/KycStatus" }
+            kyc_missing: { type: integer }
+            kyc_expiring: { type: integer }
+            kyc_expired: { type: integer }
+            kyc_outstanding:
+              type: array
+              items: { type: string }
 
     IndividualDetail:
       type: object
+      description: "Section 2 of the onboarding form."
       properties:
         detail_id: { type: string, format: uuid }
         client_id: { type: string, format: uuid }
         full_legal_name: { type: string }
         date_of_birth: { type: string, format: date, nullable: true }
         nationality: { type: string }
-        kra_pin: { type: string }
-        id_passport_number: { type: string }
+        kra_pin: { type: string, nullable: true }
+        id_passport_number: { type: string, nullable: true }
+        issuing_authority_and_date: { type: string }
         residential_address: { type: string }
         city: { type: string }
         county: { type: string }
+        mailing_address: { type: string }
+        mailing_city: { type: string }
+        mailing_postal_code: { type: string }
         mobile_number: { type: string }
         email_address: { type: string }
         occupation: { type: string }
         employer_name: { type: string }
+        source_of_funds: { type: string }
 
     CorporateDetail:
       type: object
+      description: "Section 3 of the onboarding form; a pension scheme's disclosures live here too."
       properties:
         corporate_id: { type: string, format: uuid }
         client_id: { type: string, format: uuid }
         company_name: { type: string }
-        registration_number: { type: string }
+        registration_number: { type: string, nullable: true }
         date_of_incorporation: { type: string, format: date, nullable: true }
         place_of_incorporation: { type: string }
-        kra_pin: { type: string }
+        kra_pin: { type: string, nullable: true }
         registered_office_address: { type: string }
+        registered_office_city: { type: string }
+        registered_office_county: { type: string }
+        business_address: { type: string }
+        business_city: { type: string }
+        business_postal_code: { type: string }
         primary_contact_name: { type: string }
+        primary_contact_designation: { type: string }
         primary_contact_mobile: { type: string }
         primary_contact_email: { type: string }
         nature_of_business: { type: string }
+        source_of_funds: { type: string }
         beneficial_owners:
           type: array
           items: { $ref: "#/components/schemas/BeneficialOwner" }
@@ -1597,13 +4545,29 @@ components:
         swift_bic_code: { type: string }
         is_primary: { type: boolean }
 
+    KycDocumentType:
+      type: string
+      description: |
+        A Part D checklist entry. Individual: KRA PIN Certificate, National ID
+        / Passport, Other. Corporate or pension: KRA PIN Certificate, CR12,
+        Director / Beneficial Owner ID, Other.
+      enum: [KRA PIN Certificate, National ID / Passport, CR12, Director / Beneficial Owner ID, Other]
+
     KycDocument:
       type: object
+      description: One Part D checklist item and the copy on file — an upload (`document`) or a link (`document_url`).
       properties:
         checklist_id: { type: string, format: uuid }
         client_id: { type: string, format: uuid }
-        document_type: { type: string }
-        document_url: { type: string }
+        document_type: { $ref: "#/components/schemas/KycDocumentType" }
+        description: { type: string, description: Which director's ID, or what an Other document is. }
+        document_url: { type: string, description: A copy held elsewhere; blank for an upload. }
+        document_id: { type: string, format: uuid, nullable: true }
+        document:
+          nullable: true
+          description: The uploaded copy, when there is one.
+          allOf: [{ $ref: "#/components/schemas/Document" }]
+        expires_at: { type: string, format: date, nullable: true, description: When the copy stops being current; null for one that does not expire. }
         is_verified: { type: boolean }
         verified_by: { type: integer, format: int64, nullable: true }
         verified_at: { type: string, format: date-time, nullable: true }
@@ -1612,7 +4576,8 @@ components:
       type: object
       properties:
         client_id: { type: string, format: uuid }
-        objective_name: { type: string }
+        objective_name: { $ref: "#/components/schemas/InvestmentObjectiveName" }
+        details: { type: string, description: The text behind "Other (please specify)"; absent otherwise. }
 
     IPSMandate:
       type: object
@@ -1624,6 +4589,333 @@ components:
         property_max_pct: { type: number, format: double }
         review_date: { type: string, format: date-time }
 
+    CustodianInput:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, example: Stanbic Bank Kenya }
+        contact_name: { type: string }
+        contact_email: { type: string, format: email }
+        contact_phone: { type: string }
+        notes: { type: string }
+
+    Custodian:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        contact_name: { type: string }
+        contact_email: { type: string }
+        contact_phone: { type: string }
+        notes: { type: string }
+        active: { type: boolean }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    CustodianSummary:
+      allOf:
+        - { $ref: "#/components/schemas/Custodian" }
+        - type: object
+          properties:
+            portfolios:
+              type: integer
+              description: Portfolios that name this custodian.
+
+    OnboardingSource:
+      type: string
+      description: NEW — onboarded through the system's form. HARD_COPY — a pre-existing client whose paper file was captured after the fact; not gated on KYC for approval, but monitored.
+      enum: [NEW, HARD_COPY]
+
+    KycStatus:
+      type: string
+      description: COMPLETE — at or above the threshold. INCOMPLETE — below it. EXPIRED — a required document has expired.
+      enum: [COMPLETE, INCOMPLETE, EXPIRED]
+
+    KycRequirement:
+      type: object
+      properties:
+        key: { type: string, example: "document:cr12" }
+        label: { type: string, example: CR12 }
+        kind: { type: string, enum: [FIELD, SIGNATURE, DOCUMENT] }
+        status:
+          type: string
+          enum: [MET, MISSING, EXPIRING, EXPIRED]
+          description: EXPIRING still counts as met, but the document runs out within 30 days.
+        detail: { type: string, description: For a document, the file name of the copy that meets it. }
+        expires_at: { type: string, format: date, nullable: true }
+        checklist_id: { type: string, format: uuid, description: The checklist item that meets a document requirement. }
+
+    KycAssessment:
+      type: object
+      description: A client's file scored against the requirements the onboarding form and the Part D checklist set out.
+      properties:
+        client_id: { type: string, format: uuid }
+        client_name: { type: string }
+        client_type: { type: string }
+        onboarding_source: { $ref: "#/components/schemas/OnboardingSource" }
+        onboarding_status: { $ref: "#/components/schemas/OnboardingStatus" }
+        account_officer_id: { type: integer, format: int64 }
+        score: { type: number, format: double, example: 94.4 }
+        threshold: { type: number, format: double, example: 98 }
+        meets_threshold: { type: boolean }
+        status: { $ref: "#/components/schemas/KycStatus" }
+        met: { type: integer }
+        total: { type: integer }
+        missing: { type: integer }
+        expiring: { type: integer }
+        expired: { type: integer }
+        outstanding:
+          type: array
+          description: Labels of everything not met, documents first.
+          items: { type: string }
+        requirements:
+          type: array
+          items: { $ref: "#/components/schemas/KycRequirement" }
+        assessed_on: { type: string, format: date }
+
+    ClientKyc:
+      allOf:
+        - $ref: "#/components/schemas/KycAssessment"
+        - type: object
+          properties:
+            alerts:
+              type: array
+              items: { $ref: "#/components/schemas/KycAlert" }
+
+    KycAlert:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        client_id: { type: string, format: uuid }
+        requirement_key: { type: string }
+        requirement_label: { type: string }
+        kind: { type: string, enum: [MISSING, EXPIRING, EXPIRED] }
+        message: { type: string, example: "Legacy Files Ltd: CR12 expired on 2026-01-01" }
+        account_officer_id: { type: integer, format: int64 }
+        notified_at: { type: string, format: date-time, nullable: true, description: When the account officer was emailed. }
+        resolved_at: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    KycMonitorRow:
+      type: object
+      properties:
+        client_id: { type: string, format: uuid }
+        client_name: { type: string }
+        client_type: { type: string }
+        onboarding_source: { $ref: "#/components/schemas/OnboardingSource" }
+        onboarding_status: { $ref: "#/components/schemas/OnboardingStatus" }
+        legacy_file_reference: { type: string }
+        account_officer_name: { type: string }
+        score: { type: number, format: double }
+        status: { $ref: "#/components/schemas/KycStatus" }
+        met: { type: integer }
+        total: { type: integer }
+        missing: { type: integer }
+        expiring: { type: integer }
+        expired: { type: integer }
+        outstanding:
+          type: array
+          items: { type: string }
+        open_alerts: { type: integer }
+        last_alert_at: { type: string, format: date-time, nullable: true }
+
+    KycSweepSummary:
+      type: object
+      properties:
+        ran_at: { type: string, format: date-time }
+        clients_checked: { type: integer }
+        alerts_raised: { type: integer }
+        alerts_resolved: { type: integer }
+        emails_sent: { type: integer, description: Counted only when SMTP is configured; otherwise the message is logged. }
+
+    Document:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        owner_type: { type: string, enum: [ORDER, PROPERTY] }
+        owner_id: { type: string, format: uuid }
+        category: { type: string, example: Facility agreement }
+        description: { type: string }
+        version: { type: string, example: v2, description: Re-issue label; blank when not used. }
+        expires_at:
+          type: string
+          format: date
+          nullable: true
+          description: When the paper stops being current — a title, insurance or rates certificate. Null when it does not expire.
+        file_name: { type: string }
+        content_type: { type: string }
+        size_bytes: { type: integer, format: int64 }
+        sha256: { type: string, description: Of the stored bytes. }
+        uploaded_by_id: { type: integer, format: int64 }
+        uploaded_by_name: { type: string }
+        created_at: { type: string, format: date-time }
+
+    Property:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        location: { type: string }
+        acquisition_value: { type: number, format: double }
+        current_value: { type: number, format: double, description: Moved by each valuation. }
+        next_valuation: { type: string, format: date, nullable: true }
+        created_by: { type: integer, format: int64 }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    PropertyRow:
+      allOf:
+        - $ref: "#/components/schemas/Property"
+        - type: object
+          properties:
+            active_leases: { type: integer, format: int64 }
+            tenants:
+              type: array
+              items: { type: string }
+              description: Tenants under an active lease today.
+            rent_ytd:
+              type: number
+              format: double
+              description: Rent received against this year's invoices on the property.
+
+    PropertySummary:
+      type: object
+      properties:
+        properties: { type: integer, format: int64 }
+        investment_balance: { type: number, format: double, description: Current value of every property. }
+        acquisition_value: { type: number, format: double }
+        tenants: { type: integer, format: int64 }
+        active_leases: { type: integer, format: int64 }
+        annual_rent_roll: { type: number, format: double, description: Annual rent under every active lease. }
+        rent_billed_ytd: { type: number, format: double }
+        rent_collected_ytd: { type: number, format: double, description: Received against this year's rent invoices. }
+        rent_outstanding: { type: number, format: double, description: Owing on every open rent invoice. }
+        expenses_ytd: { type: number, format: double }
+        net_rental_income_ytd: { type: number, format: double, description: Rent billed less costs, this year. }
+
+    Tenant:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        contact_name: { type: string }
+        contact_email: { type: string }
+        contact_phone: { type: string }
+        notes: { type: string }
+        created_by: { type: integer, format: int64 }
+        created_at: { type: string, format: date-time }
+
+    TenantRow:
+      allOf:
+        - $ref: "#/components/schemas/Tenant"
+        - type: object
+          properties:
+            leases: { type: integer, format: int64 }
+            active_leases: { type: integer, format: int64 }
+
+    LeaseRow:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        property_id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        start_date: { type: string, format: date }
+        end_date: { type: string, format: date }
+        annual_rent: { type: number, format: double }
+        frequency: { type: string, enum: [MONTHLY, QUARTERLY, SEMI_ANNUAL, ANNUAL] }
+        created_by: { type: integer, format: int64 }
+        created_at: { type: string, format: date-time }
+        property_name: { type: string }
+        tenant_name: { type: string }
+        rent_per_period: { type: number, format: double, description: Annual rent divided by the bills a year. }
+        status:
+          type: string
+          enum: [UPCOMING, ACTIVE, EXPIRED]
+          description: Read off the dates against today; both ends inclusive.
+
+    RentInvoiceRow:
+      allOf:
+        - $ref: "#/components/schemas/Invoice"
+        - type: object
+          properties:
+            property_name: { type: string }
+            tenant_name: { type: string }
+            outstanding: { type: number, format: double }
+            overdue: { type: boolean, description: Past due with a balance owing. }
+
+    Invoice:
+      type: object
+      description: An accounts-receivable item. Balance is amount − paid.
+      properties:
+        id: { type: string, format: uuid }
+        number: { type: string }
+        customer: { type: string }
+        client_id: { type: string, format: uuid, nullable: true }
+        lease_id: { type: string, format: uuid, nullable: true, description: Set on a rent invoice. }
+        property_id: { type: string, format: uuid, nullable: true, description: Set on a rent invoice. }
+        period: { type: string, description: The period a recurring invoice covers. }
+        kind: { type: string, example: Rent }
+        issue_date: { type: string, format: date }
+        due_date: { type: string, format: date }
+        income_account: { type: string }
+        currency: { type: string }
+        amount: { type: number, format: double }
+        paid: { type: number, format: double }
+        status: { type: string, enum: [OPEN, PART_PAID, PAID] }
+        description: { type: string }
+        created_by: { type: integer, format: int64 }
+        created_at: { type: string, format: date-time }
+
+    PropertyExpenseRow:
+      type: object
+      description: An accounts-payable bill entered against a property.
+      properties:
+        id: { type: string, format: uuid }
+        number: { type: string }
+        supplier: { type: string }
+        category: { type: string }
+        property_id: { type: string, format: uuid, nullable: true }
+        issue_date: { type: string, format: date }
+        due_date: { type: string, format: date }
+        expense_account: { type: string }
+        currency: { type: string }
+        amount: { type: number, format: double }
+        paid: { type: number, format: double }
+        status: { type: string, enum: [OPEN, PART_PAID, PAID] }
+        description: { type: string }
+        created_by: { type: integer, format: int64 }
+        created_at: { type: string, format: date-time }
+        property_name: { type: string }
+        outstanding: { type: number, format: double }
+
+    ValuationRow:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        property_id: { type: string, format: uuid }
+        valuation_date: { type: string, format: date }
+        valuer: { type: string }
+        previous_value: { type: number, format: double, description: The property's value before this valuation. }
+        current_value: { type: number, format: double }
+        next_valuation: { type: string, format: date, nullable: true }
+        created_by: { type: integer, format: int64 }
+        created_at: { type: string, format: date-time }
+        property_name: { type: string }
+        variance_percent:
+          type: number
+          format: double
+          nullable: true
+          description: Change from the previous value; null on a first valuation.
+
+    PropertyDocumentRow:
+      allOf:
+        - $ref: "#/components/schemas/Document"
+        - type: object
+          properties:
+            property_name: { type: string }
+            status: { type: string, enum: [CURRENT, EXPIRED] }
+
     Portfolio:
       type: object
       properties:
@@ -1632,11 +4924,50 @@ components:
         manager_id: { type: integer, format: int64 }
         name: { type: string }
         mandate_type: { type: string }
-        custodian: { type: string }
+        custodian_id: { type: string, format: uuid, nullable: true }
+        custodian: { type: string, description: The custodian's name, kept alongside the id for reports. }
         aum: { type: number, format: double }
         cash_balance: { type: number, format: double }
         created_at: { type: string, format: date-time }
         ips: { $ref: "#/components/schemas/IPSMandate" }
+
+        placement_amount: { type: number, format: double }
+        currency: { type: string, default: KES }
+        fx_rate_at_creation: { type: number, format: double }
+        status:
+          type: string
+          enum: [DRAFT, PENDING_ACTIVATION, ACTIVE, SUSPENDED, CLOSED]
+        is_legacy:
+          type: boolean
+          description: A historical portfolio, captured as it stands and outside the KYC gate.
+        legacy_reference: { type: string }
+        inception_date: { type: string, format: date, nullable: true }
+        fund_id: { type: string, format: uuid, nullable: true }
+        units: { type: number, format: double }
+        ips_document_id: { type: string, format: uuid, nullable: true }
+        kyc_score_at_creation:
+          type: number
+          format: double
+          description: |
+            What the gate saw when the portfolio was activated. These are frozen
+            on purpose: a later change to the register, the screening or the
+            client file never rewrites what was decided.
+        kyc_exception_id: { type: string, format: uuid, nullable: true }
+        screening_record_id: { type: string, format: uuid, nullable: true }
+        financial_risk_id: { type: string, format: uuid, nullable: true }
+        compliance_risk_at_creation: { type: string }
+        financial_risk_at_creation: { type: string }
+        overall_risk_at_creation: { type: string }
+        risk_appetite_version_id: { type: string, format: uuid }
+        current_allocation_version:
+          type: integer
+          description: The version number of the allocation in force; 0 where none is set.
+        activated_by: { type: integer, format: int64, nullable: true }
+        activated_at: { type: string, format: date-time, nullable: true }
+        created_by: { type: integer, format: int64 }
+        assignments:
+          type: array
+          items: { $ref: "#/components/schemas/PortfolioAssignment" }
 
     PortfolioSummary:
       allOf:
@@ -1726,11 +5057,53 @@ components:
         pending_approvals: { type: integer, format: int64 }
         allocation:
           type: array
+          description: Value placed in each asset class by approved orders.
           items:
             type: object
             properties:
               asset_class: { type: string }
               amount: { type: number, format: double }
+              percent:
+                type: number
+                format: double
+                description: Share of `total_aum`, to two places — not of the invested amount.
+        custodian_count:
+          type: integer
+          format: int64
+          description: Active entries in the custodian register.
+        aum_by_custodian:
+          type: array
+          description: |
+            Ledger AUM of every portfolio each custodian holds, largest first.
+            Portfolios naming no custodian appear under "Unassigned" with a blank
+            `custodian_id`.
+          items:
+            type: object
+            properties:
+              custodian_id: { type: string, description: Blank for unassigned portfolios. }
+              custodian: { type: string }
+              portfolios: { type: integer, format: int64 }
+              aum: { type: number, format: double }
+              percent: { type: number, format: double, description: Share of `total_aum`, to two places. }
+        profit_trend:
+          type: object
+          description: |
+            Profit earned on client assets over the trailing twelve months,
+            current month included, from posted PROFIT transactions in the base
+            currency. Reversals are excluded so a reversed pair nets to nil.
+            Months with no profit are present at zero.
+          properties:
+            basis: { type: string, description: What the series is made of, in words. }
+            from: { type: string, example: "2025-10", description: First month, YYYY-MM. }
+            to: { type: string, example: "2026-09", description: Last (current) month, YYYY-MM. }
+            total: { type: number, format: double }
+            points:
+              type: array
+              items:
+                type: object
+                properties:
+                  period: { type: string, example: "2026-09" }
+                  amount: { type: number, format: double }
 
     ReconciliationResult:
       type: object
@@ -2147,3 +5520,947 @@ components:
         detail: { type: string, example: "Dr 1000 / Cr 2100 KES 50000000.00" }
         source: { type: string, enum: [API, Batch] }
         created_at: { type: string, format: date-time }
+
+    RiskAppetiteLimit:
+      type: object
+      description: |
+        One limit of the Risk Appetite Statement, held as data rather than as a
+        constant in code. `code` is what a gate reads it by.
+      properties:
+        id: { type: string, format: uuid }
+        version_id: { type: string, format: uuid }
+        category: { type: string, example: CLIENT_ONBOARDING }
+        code: { type: string, example: KYC_COMPLETENESS_MIN }
+        name: { type: string, example: KYC completeness to activate a portfolio }
+        appetite_level: { type: string, example: Low }
+        kind: { type: string, enum: [QUANTITATIVE, QUALITATIVE] }
+        operator: { type: string, enum: [LTE, GTE, EQ] }
+        value: { type: number, format: double, nullable: true }
+        unit: { type: string, enum: [PERCENT, RATIO, CURRENCY, COUNT, HOURS, DAYS] }
+        basis: { type: string, example: Score against the KYC checklist }
+        early_warning_value: { type: number, format: double, nullable: true }
+        owner_role: { type: string, example: COMPLIANCE }
+        monitoring_frequency: { type: string, example: Continuous }
+        enforced:
+          type: boolean
+          description: True where the platform blocks on the limit rather than only watching it.
+        guard_min:
+          type: number
+          format: double
+          nullable: true
+          description: How far the limit may be moved without rewriting the statement.
+        guard_max: { type: number, format: double, nullable: true }
+        source_clause: { type: string, example: "6.1" }
+        notes: { type: string }
+        used_by:
+          type: string
+          description: What reads this limit, shown beside the field.
+
+    RiskAppetiteVersion:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        version: { type: integer }
+        status: { type: string, enum: [DRAFT, PUBLISHED, SUPERSEDED] }
+        overall_appetite: { type: string, example: Moderate }
+        effective_from: { type: string, format: date, nullable: true }
+        change_summary: { type: string }
+        board_approval_ref: { type: string, example: BRD/2026/014 }
+        board_approved_on: { type: string, format: date, nullable: true }
+        supersedes_id: { type: string, format: uuid, nullable: true }
+        published_at: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
+
+    RiskAppetiteView:
+      allOf:
+        - $ref: "#/components/schemas/RiskAppetiteVersion"
+        - type: object
+          properties:
+            categories:
+              type: array
+              items:
+                type: object
+                properties:
+                  category: { type: string }
+                  appetite_level: { type: string }
+                  limits:
+                    type: array
+                    items: { $ref: "#/components/schemas/RiskAppetiteLimit" }
+
+    RiskLimitStatus:
+      allOf:
+        - $ref: "#/components/schemas/RiskAppetiteLimit"
+        - type: object
+          properties:
+            measured_value: { type: number, format: double, nullable: true }
+            measured_on: { type: string, format: date }
+            status: { type: string, enum: [WITHIN, EARLY_WARNING, BREACH] }
+
+    RiskMeasurement:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        limit_code: { type: string }
+        as_of: { type: string, format: date }
+        measured_value: { type: number, format: double }
+        status: { type: string, enum: [WITHIN, EARLY_WARNING, BREACH] }
+        source: { type: string, enum: [SYSTEM, MANUAL] }
+        captured_by: { type: integer, format: int64, nullable: true }
+        note: { type: string }
+        created_at: { type: string, format: date-time }
+
+    LimitUpdate:
+      type: object
+      description: |
+        What an editor may change on a limit. Operator, unit and basis are fixed
+        per code, because the code that reads a limit relies on them.
+      properties:
+        value: { type: number, format: double, nullable: true }
+        early_warning_value: { type: number, format: double, nullable: true }
+        appetite_level: { type: string }
+        monitoring_frequency: { type: string }
+        owner_role: { type: string }
+        notes:
+          type: string
+          description: Required when raising a zero-tolerance limit.
+
+    ScreeningSubject:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        screening_record_id: { type: string, format: uuid }
+        subject_type: { type: string, enum: [CLIENT, DIRECTOR] }
+        owner_id: { type: string, format: uuid, nullable: true }
+        display_name: { type: string }
+        portal_entity_id: { type: string }
+        outcome: { type: string, enum: [GREEN, GREY, AMBER, RED] }
+        score: { type: integer }
+        hits_sanctions: { type: integer }
+        hits_pep: { type: integer }
+        hits_adverse_media: { type: integer }
+        hits_watchlist: { type: integer }
+        note: { type: string }
+
+    ScreeningEvidence:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        screening_record_id: { type: string, format: uuid }
+        kind: { type: string, enum: [REPORT, SCREENSHOT] }
+        document_id: { type: string, format: uuid }
+        label: { type: string }
+        uploaded_by: { type: integer, format: int64 }
+        created_at: { type: string, format: date-time }
+
+    ScreeningRecord:
+      type: object
+      description: |
+        One compliance screening: the case as it was run in the provider portal
+        and recorded here. The fields are the portal's own, so the API
+        integration fills the same record without a migration.
+      properties:
+        id: { type: string, format: uuid }
+        client_id: { type: string, format: uuid }
+        provider: { type: string, enum: [PORTAL, ZIGRAM_API] }
+        status: { type: string, enum: [IN_PROGRESS, COMPLETED, FAILED] }
+        portal_case_id: { type: string, example: PS.00035898104 }
+        portal_entity_id: { type: string }
+        screened_on: { type: string, format: date, nullable: true }
+        outcome: { type: string, enum: [GREEN, GREY, AMBER, RED] }
+        score: { type: integer }
+        provider_review_state: { type: string, enum: [OPEN, NEEDS_REVIEW, CLOSED] }
+        summary: { type: string }
+        flags:
+          type: string
+          description: Comma-separated and derived, e.g. "PEP,ASSOCIATE_HIT,PORTAL_REVIEW_OPEN".
+        hits_sanctions: { type: integer }
+        hits_pep: { type: integer }
+        hits_adverse_media: { type: integer }
+        hits_watchlist: { type: integer }
+        stale:
+          type: boolean
+          description: True once the directors changed after the case was run.
+        valid_until: { type: string, format: date, nullable: true }
+        decision: { type: string, enum: [CLEARED, ESCALATED, DECLINED] }
+        decided_at: { type: string, format: date-time, nullable: true }
+        decision_note: { type: string }
+        risk_appetite_version_id: { type: string, format: uuid }
+        subjects:
+          type: array
+          items: { $ref: "#/components/schemas/ScreeningSubject" }
+        evidence:
+          type: array
+          items: { $ref: "#/components/schemas/ScreeningEvidence" }
+
+    ScreeningSubjectSheet:
+      type: object
+      description: One row of what to key into the provider portal.
+      properties:
+        subject_id: { type: string, format: uuid }
+        subject_type: { type: string }
+        entity_name: { type: string }
+        entity_type: { type: string, enum: [Organization, Individual] }
+        country: { type: string }
+        nationality: { type: string }
+        identification_number: { type: string }
+        registration_number: { type: string }
+        tax_identification_number: { type: string }
+        date_of_birth: { type: string, format: date }
+        date_of_incorporation: { type: string, format: date }
+        client_reference: { type: string }
+
+    ScreeningView:
+      allOf:
+        - $ref: "#/components/schemas/ScreeningRecord"
+        - type: object
+          properties:
+            client_name: { type: string }
+            subject_sheet:
+              type: array
+              items: { $ref: "#/components/schemas/ScreeningSubjectSheet" }
+            portal_url: { type: string }
+
+    ScreeningFindings:
+      type: object
+      description: The portal's outcome as the officer records it.
+      properties:
+        portal_project_id: { type: integer, nullable: true }
+        portal_case_id: { type: string, example: PS.00035898104 }
+        portal_entity_id: { type: string }
+        screened_on: { type: string, format: date }
+        case_status:
+          type: string
+          description: Red, Amber, Green or Grey, as the portal spells it.
+        case_score: { type: integer, nullable: true }
+        composite_application_status:
+          type: string
+          description: The portal's review state, e.g. "Needs Review" or "Closed".
+        summary: { type: string }
+        subjects:
+          type: array
+          items:
+            type: object
+            required: [subject_id, status]
+            properties:
+              subject_id: { type: string, format: uuid }
+              portal_entity_id: { type: string }
+              status: { type: string, example: Amber }
+              score: { type: integer }
+              hits_sanctions: { type: integer }
+              hits_pep: { type: integer }
+              hits_adverse_media: { type: integer }
+              hits_watchlist: { type: integer }
+              note: { type: string }
+
+    ScreeningQueueRow:
+      type: object
+      properties:
+        client_id: { type: string, format: uuid }
+        client_name: { type: string }
+        client_type: { type: string, enum: [INDIVIDUAL, CORPORATE] }
+        onboarding_source: { type: string, enum: [NEW, HARD_COPY] }
+        onboarding_status: { type: string }
+        screening_id: { type: string, format: uuid }
+        status: { type: string }
+        outcome: { type: string }
+        score: { type: integer }
+        decision: { type: string }
+        provider_review_state: { type: string }
+        valid_until: { type: string, format: date }
+        stale: { type: boolean }
+        state:
+          type: string
+          enum: [NONE, IN_PROGRESS, NEEDS_DECISION, STALE, EXPIRING, EXPIRED, BLOCKED, CURRENT]
+        compliance_risk_rating:
+          type: string
+          enum: [UNASSESSED, LOW, MEDIUM, HIGH, PROHIBITED]
+        placement_total: { type: number, format: double }
+
+    FinancialCheck:
+      type: object
+      properties:
+        key: { type: string, example: audited_financials }
+        label: { type: string }
+        critical:
+          type: boolean
+          description: A single critical failure makes the file unsatisfactory.
+        auto:
+          type: boolean
+          description: Decided from the figures rather than by hand, and refused if set by hand.
+        status: { type: string, enum: ["", PASS, FAIL, NA] }
+        note: { type: string }
+        evidence_document_id: { type: string, format: uuid }
+
+    FinancialRatios:
+      type: object
+      description: Each ratio with the limit the risk appetite register currently sets.
+      properties:
+        placement_to_turnover: { type: number, format: double }
+        placement_to_turnover_max: { type: number, format: double }
+        placement_to_liquid_assets: { type: number, format: double }
+        placement_to_liquid_assets_max: { type: number, format: double }
+        debt_to_equity: { type: number, format: double }
+        debt_to_equity_max: { type: number, format: double }
+        current_ratio: { type: number, format: double }
+        current_ratio_min: { type: number, format: double }
+        turnover_trend_pct: { type: number, format: double }
+        assessed_capacity:
+          type: number
+          format: double
+          description: The most this client can place on these accounts.
+
+    FinancialFigures:
+      type: object
+      properties:
+        turnover: { type: number, format: double, nullable: true }
+        prior_year_turnover: { type: number, format: double, nullable: true }
+        net_assets: { type: number, format: double, nullable: true }
+        liquid_assets: { type: number, format: double, nullable: true }
+        total_debt: { type: number, format: double, nullable: true }
+        equity: { type: number, format: double, nullable: true }
+        current_assets: { type: number, format: double, nullable: true }
+        current_liabilities: { type: number, format: double, nullable: true }
+        placement_amount_ref: { type: number, format: double, nullable: true }
+
+    FinancialRiskAssessment:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        client_id: { type: string, format: uuid }
+        period_from: { type: string, format: date, nullable: true }
+        period_to: { type: string, format: date, nullable: true }
+        placement_amount_ref: { type: number, format: double }
+        currency: { type: string, default: KES }
+        turnover: { type: number, format: double }
+        prior_year_turnover: { type: number, format: double }
+        net_assets: { type: number, format: double }
+        liquid_assets: { type: number, format: double }
+        total_debt: { type: number, format: double }
+        equity: { type: number, format: double }
+        current_assets: { type: number, format: double }
+        current_liabilities: { type: number, format: double }
+        result: { type: string, enum: [SATISFACTORY, QUALIFIED, UNSATISFACTORY] }
+        rating: { type: string, enum: [UNASSESSED, LOW, MEDIUM, HIGH] }
+        status: { type: string, enum: [DRAFT, SUBMITTED, REVIEWED, REJECTED] }
+        prepared_by: { type: integer, format: int64 }
+        reviewed_by: { type: integer, format: int64, nullable: true }
+        review_note: { type: string }
+        valid_until: { type: string, format: date, nullable: true }
+        exceeded:
+          type: boolean
+          description: True once a placement outgrew the capacity this assessment allowed.
+        risk_appetite_version_id: { type: string, format: uuid }
+
+    FinancialRiskView:
+      allOf:
+        - $ref: "#/components/schemas/FinancialRiskAssessment"
+        - type: object
+          properties:
+            client_name: { type: string }
+            checks:
+              type: array
+              items: { $ref: "#/components/schemas/FinancialCheck" }
+            ratios: { $ref: "#/components/schemas/FinancialRatios" }
+            reasons:
+              type: array
+              items: { type: string }
+
+    FinancialQueueRow:
+      type: object
+      properties:
+        client_id: { type: string, format: uuid }
+        client_name: { type: string }
+        client_type: { type: string }
+        onboarding_source: { type: string }
+        assessment_id: { type: string, format: uuid }
+        status: { type: string }
+        result: { type: string }
+        financial_risk_rating: { type: string }
+        valid_until: { type: string, format: date }
+        assessed_capacity: { type: number, format: double }
+        placement_total: { type: number, format: double }
+        exceeded: { type: boolean }
+        state:
+          type: string
+          enum: [NONE, DRAFT, AWAITING_REVIEW, REJECTED, EXCEEDED, EXPIRING, EXPIRED, BLOCKED, CURRENT]
+
+    Eligibility:
+      type: object
+      description: |
+        The portfolio gate's verdict. `advisory` is true for a historical
+        client, whose rows are shown for information with nothing enforced.
+      properties:
+        client_id: { type: string, format: uuid }
+        client_name: { type: string }
+        client_type: { type: string }
+        onboarding_source: { type: string, enum: [NEW, HARD_COPY] }
+        onboarding_status: { type: string }
+        eligible: { type: boolean }
+        state: { type: string, example: NEEDS_COMPLIANCE_SCREENING }
+        reason: { type: string }
+        code:
+          type: string
+          enum:
+            [
+              KYC_BELOW_THRESHOLD,
+              COMPLIANCE_SCREENING_REQUIRED,
+              COMPLIANCE_BLOCKED,
+              FINANCIAL_ASSESSMENT_REQUIRED,
+              FINANCIAL_BLOCKED,
+              CLIENT_NOT_ACTIVE,
+              CLIENT_PROHIBITED,
+            ]
+        advisory: { type: boolean }
+        kyc:
+          type: object
+          properties:
+            score: { type: number, format: double }
+            threshold: { type: number, format: double }
+            status: { type: string }
+            outstanding:
+              type: array
+              items: { type: string }
+            met: { type: boolean }
+        compliance:
+          type: object
+          properties:
+            screening_id: { type: string, format: uuid }
+            outcome: { type: string }
+            score: { type: integer }
+            decision: { type: string }
+            provider_review_state: { type: string }
+            valid_until: { type: string, format: date }
+            stale: { type: boolean }
+            rating: { type: string }
+            state: { type: string }
+            met: { type: boolean }
+        financial:
+          type: object
+          properties:
+            assessment_id: { type: string, format: uuid }
+            result: { type: string }
+            rating: { type: string }
+            valid_until: { type: string, format: date }
+            assessed_capacity: { type: number, format: double }
+            placement: { type: number, format: double }
+            exceeded: { type: boolean }
+            required: { type: boolean }
+            state: { type: string }
+            met: { type: boolean }
+        overall_risk_rating:
+          type: string
+          description: The worse of the compliance and financial ratings, never an average.
+        kyc_exception: { $ref: "#/components/schemas/KycException" }
+        risk_appetite_version_id: { type: string, format: uuid }
+
+    KycException:
+      type: object
+      description: |
+        A time-boxed override letting a new client below the KYC threshold be
+        activated. A historical client needs none: they are outside the gate.
+      properties:
+        id: { type: string, format: uuid }
+        client_id: { type: string, format: uuid }
+        kind: { type: string, example: KYC_OVERRIDE }
+        kyc_score_at_request: { type: number, format: double }
+        justification: { type: string }
+        risk_accepted: { type: boolean }
+        status: { type: string, enum: [PENDING, APPROVED, REJECTED, EXPIRED] }
+        requested_by: { type: integer, format: int64 }
+        requested_at: { type: string, format: date-time }
+        approved_by: { type: integer, format: int64, nullable: true }
+        approved_at: { type: string, format: date-time, nullable: true }
+        acknowledged_by: { type: integer, format: int64, nullable: true }
+        acknowledged_at: { type: string, format: date-time, nullable: true }
+        expires_at: { type: string, format: date, nullable: true }
+        rejection_reason: { type: string }
+
+    AssetClass:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        code: { type: string, example: WAKALA_FD }
+        name: { type: string, example: Wakala fixed deposits }
+        description: { type: string }
+        shariah_note: { type: string }
+        min_allocation_pct: { type: number, format: double }
+        max_allocation_pct: { type: number, format: double }
+        strategic_target_pct: { type: number, format: double }
+        is_cash_like:
+          type: boolean
+          description: Takes the remainder of a partial allocation.
+        active: { type: boolean }
+        sort_order: { type: integer }
+
+    AssetClassFeasibility:
+      type: object
+      description: Whether the bands admit an allocation that reaches exactly 100%.
+      properties:
+        sum_min: { type: number, format: double }
+        sum_target: { type: number, format: double }
+        sum_max: { type: number, format: double }
+        feasible: { type: boolean }
+        warning: { type: string }
+        error: { type: string }
+
+    AssetClassRegister:
+      type: object
+      properties:
+        asset_classes:
+          type: array
+          items: { $ref: "#/components/schemas/AssetClass" }
+        feasibility: { $ref: "#/components/schemas/AssetClassFeasibility" }
+
+    AssetClassInput:
+      type: object
+      properties:
+        code: { type: string }
+        name: { type: string }
+        description: { type: string }
+        shariah_note: { type: string }
+        min_allocation_pct: { type: number, format: double }
+        max_allocation_pct: { type: number, format: double }
+        strategic_target_pct: { type: number, format: double }
+        is_cash_like: { type: boolean }
+        active: { type: boolean }
+        sort_order: { type: integer }
+
+    IPSAllocationRule:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        ips_document_id: { type: string, format: uuid }
+        asset_class_id: { type: string, format: uuid }
+        asset_class: { $ref: "#/components/schemas/AssetClass" }
+        min_allocation_pct: { type: number, format: double }
+        max_allocation_pct: { type: number, format: double }
+        strategic_target_pct: { type: number, format: double }
+
+    IPSRuleInput:
+      type: object
+      required: [asset_class_code]
+      properties:
+        asset_class_code: { type: string }
+        min_allocation_pct: { type: number, format: double }
+        max_allocation_pct: { type: number, format: double }
+        strategic_target_pct: { type: number, format: double }
+
+    IPSDocument:
+      type: object
+      description: One version of an Investment Policy Statement, with its bands.
+      properties:
+        id: { type: string, format: uuid }
+        scope:
+          type: string
+          enum: [FIRM, FUND, PORTFOLIO]
+          description: FIRM bands the whole investment universe; FUND bands one fund.
+        portfolio_id: { type: string, format: uuid, nullable: true }
+        fund_id: { type: string, format: uuid, nullable: true }
+        title: { type: string }
+        version: { type: integer }
+        status: { type: string, enum: [DRAFT, PUBLISHED, RETIRED] }
+        effective_from: { type: string, format: date, nullable: true }
+        change_summary: { type: string }
+        document_id: { type: string, format: uuid, nullable: true }
+        preview_document_id: { type: string, format: uuid, nullable: true }
+        sha256: { type: string }
+        uploaded_by: { type: integer, format: int64 }
+        published_by: { type: integer, format: int64, nullable: true }
+        supersedes_id: { type: string, format: uuid, nullable: true }
+        rules:
+          type: array
+          items: { $ref: "#/components/schemas/IPSAllocationRule" }
+
+    AllocationLine:
+      type: object
+      properties:
+        asset_class_code: { type: string }
+        pct: { type: number, format: double }
+
+    AllocationInput:
+      type: object
+      properties:
+        lines:
+          type: array
+          items: { $ref: "#/components/schemas/AllocationLine" }
+        is_partial:
+          type: boolean
+          description: Leaves the remainder in the cash-like class, and needs a second person's approval.
+        justification:
+          type: string
+          description: At least 20 characters, required for a partial allocation.
+        effective_from: { type: string, format: date }
+
+    PortfolioAllocation:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        allocation_version_id: { type: string, format: uuid }
+        asset_class_id: { type: string, format: uuid }
+        asset_class: { $ref: "#/components/schemas/AssetClass" }
+        target_pct: { type: number, format: double }
+        amount: { type: number, format: double }
+        rule_min:
+          type: number
+          format: double
+          description: The band this line was judged against, copied in so history stands.
+        rule_max: { type: number, format: double }
+        rule_target: { type: number, format: double }
+        created_at: { type: string, format: date-time }
+
+    AllocationVersion:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        portfolio_id: { type: string, format: uuid }
+        version: { type: integer }
+        status: { type: string }
+        is_partial: { type: boolean }
+        justification: { type: string }
+        total_pct: { type: number, format: double }
+        warnings:
+          type: string
+          description: Breaches recorded rather than refused, as on a legacy capture.
+        effective_from: { type: string, format: date, nullable: true }
+        created_by: { type: integer, format: int64 }
+        approved_by: { type: integer, format: int64, nullable: true }
+        approved_at: { type: string, format: date-time, nullable: true }
+        lines:
+          type: array
+          items: { $ref: "#/components/schemas/PortfolioAllocation" }
+
+    PortfolioAssignment:
+      type: object
+      description: Keyed by portfolio and user together; it carries no id of its own.
+      properties:
+        portfolio_id: { type: string, format: uuid }
+        user_id: { type: integer, format: int64 }
+        user: { $ref: "#/components/schemas/User" }
+        role: { type: string }
+        assigned_by: { type: integer, format: int64 }
+        assigned_at: { type: string, format: date-time }
+
+    PortfolioResult:
+      allOf:
+        - $ref: "#/components/schemas/Portfolio"
+        - type: object
+          properties:
+            client_name: { type: string }
+            eligibility: { $ref: "#/components/schemas/Eligibility" }
+            allocation: { $ref: "#/components/schemas/AllocationVersion" }
+            warnings:
+              type: array
+              items: { type: string }
+
+    FundInput:
+      type: object
+      properties:
+        code: { type: string, example: TAUF }
+        name: { type: string, example: Taifa Umbrella Fund }
+        fund_type: { type: string, enum: [PENSION, UMBRELLA, SEGREGATED, DISCRETIONARY] }
+        base_currency: { type: string, default: KES }
+        inception_date: { type: string, format: date }
+        custodian_id: { type: string, format: uuid }
+        custodian: { type: string }
+        manager_id: { type: integer, format: int64, nullable: true }
+        ips_document_id: { type: string, format: uuid }
+        shariah_compliant: { type: boolean, default: true }
+        benchmark: { type: string }
+        status: { type: string, enum: [DRAFT, ACTIVE, CLOSED] }
+
+    Fund:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        code: { type: string }
+        name: { type: string }
+        fund_type: { type: string }
+        base_currency: { type: string }
+        status: { type: string, enum: [DRAFT, ACTIVE, CLOSED] }
+        inception_date: { type: string, format: date, nullable: true }
+        custodian_id: { type: string, format: uuid, nullable: true }
+        custodian: { type: string }
+        manager_id: { type: integer, format: int64, nullable: true }
+        ips_document_id: { type: string, format: uuid, nullable: true }
+        shariah_compliant: { type: boolean }
+        benchmark: { type: string }
+        aum:
+          type: number
+          format: double
+          description: Carried from the last final valuation.
+        last_valuation_on: { type: string, format: date, nullable: true }
+
+    FundClient:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        fund_id: { type: string, format: uuid }
+        client_id: { type: string, format: uuid }
+        client_name: { type: string }
+        portfolio_id: { type: string, format: uuid, nullable: true }
+        units: { type: number, format: double }
+        participation_pct:
+          type: number
+          format: double
+          description: Recomputed whenever a participant joins or exits.
+        joined_on: { type: string, format: date, nullable: true }
+        exited_on:
+          type: string
+          format: date
+          nullable: true
+          description: A participation is open until this is set; there is no status field.
+        notes: { type: string }
+        assigned_by: { type: integer, format: int64 }
+
+    FundClassMixRow:
+      type: object
+      description: What the fund holds in a class, against the band it is permitted.
+      properties:
+        asset_class_id: { type: string, format: uuid }
+        asset_class_code: { type: string }
+        asset_class_name: { type: string }
+        market_value: { type: number, format: double }
+        pct: { type: number, format: double }
+        min_allocation_pct: { type: number, format: double }
+        max_allocation_pct: { type: number, format: double }
+        strategic_target_pct: { type: number, format: double }
+        within_band: { type: boolean }
+
+    FundValuation:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        fund_id: { type: string, format: uuid }
+        valuation_date: { type: string, format: date }
+        status: { type: string, enum: [DRAFT, FINAL] }
+        total_market_value: { type: number, format: double }
+        total_book_value: { type: number, format: double }
+        total_accrued_profit: { type: number, format: double }
+        unsettled_creations_liquidations: { type: number, format: double }
+        total_assets: { type: number, format: double }
+        source: { type: string, enum: [MANUAL, IMPORT, CUSTODIAN] }
+        warnings:
+          type: string
+          description: Class bands breached at finalisation, newline separated.
+        finalised_at: { type: string, format: date-time, nullable: true }
+
+    FundView:
+      allOf:
+        - $ref: "#/components/schemas/Fund"
+        - type: object
+          properties:
+            participant_count: { type: integer }
+            class_mix:
+              type: array
+              description: |
+                Always present. A fund that has never been valued still has a
+                mix: every class it may hold, at nothing.
+              items: { $ref: "#/components/schemas/FundClassMixRow" }
+            last_valuation: { $ref: "#/components/schemas/FundValuation" }
+            participants:
+              type: array
+              items: { $ref: "#/components/schemas/FundClient" }
+
+    HoldingInput:
+      type: object
+      required: [security_code, security_name, instrument_type, asset_class_code]
+      properties:
+        security_code: { type: string, example: FDGA215B }
+        security_name: { type: string }
+        instrument_type:
+          type: string
+          enum: [CA, FD, UT, SK, EQ, PR]
+          description: Cash, fixed deposit, unit trust, sukuk, equity, property.
+        asset_class_code:
+          type: string
+          description: A code from the investment universe, e.g. WAKALA_FD.
+          example: WAKALA_FD
+        client_id:
+          type: string
+          format: uuid
+          description: |
+            The participating client this line is held for, where the fund
+            attributes holdings by client rather than pooling them. Must be a
+            client the fund carries. Blank on a pooled fund.
+        region: { type: string, enum: [DOMESTIC, GLOBAL], default: DOMESTIC }
+        maturity_date: { type: string, format: date }
+        profit_rate_pct:
+          type: number
+          format: double
+          description: |
+            What the holding earns. Required for a fixed deposit or sukuk, and
+            refused for an instrument that earns a return rather than a rate.
+            Never called interest.
+        holding:
+          type: number
+          format: double
+          description: The nominal placed, or the number of units held.
+        market_price:
+          type: number
+          format: double
+          description: Quoted per 100 of nominal for a deposit or sukuk, per unit otherwise.
+        market_value:
+          type: number
+          format: double
+          description: |
+            Derived when left out: nominal at the quoted price per 100 for a
+            deposit or sukuk, units at the price otherwise.
+        book_value:
+          type: number
+          format: double
+          description: |
+            Derived when left out: the nominal itself for a deposit or sukuk,
+            units at average cost otherwise.
+        accrued_profit:
+          type: number
+          format: double
+          description: |
+            Derived when left out, as market value less book value, and only
+            for an instrument that earns a rate — the same difference on a unit
+            trust, equity or property holding is an unrealised gain, not profit.
+        average_cost: { type: number, format: double }
+        currency: { type: string, default: KES }
+        exchange_rate:
+          type: number
+          format: double
+          nullable: true
+          description: Taken from the published rate table when left out.
+        counterparty:
+          type: string
+          description: Feeds the single-counterparty concentration limit.
+        notes: { type: string }
+
+    FundHolding:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        fund_valuation_id: { type: string, format: uuid }
+        fund_id: { type: string, format: uuid }
+        security_code: { type: string }
+        security_name: { type: string }
+        instrument_type: { type: string, enum: [CA, FD, UT, SK, EQ, PR] }
+        asset_class_id: { type: string, format: uuid }
+        client_id: { type: string, format: uuid, nullable: true }
+        client_name: { type: string }
+        region: { type: string, enum: [DOMESTIC, GLOBAL] }
+        maturity_date: { type: string, format: date, nullable: true }
+        profit_rate_pct: { type: number, format: double }
+        holding: { type: number, format: double }
+        market_price: { type: number, format: double }
+        market_value: { type: number, format: double }
+        book_value: { type: number, format: double }
+        accrued_profit: { type: number, format: double }
+        average_cost: { type: number, format: double }
+        currency: { type: string }
+        exchange_rate: { type: number, format: double }
+        counterparty: { type: string }
+        notes: { type: string }
+
+    HoldingRow:
+      allOf:
+        - $ref: "#/components/schemas/FundHolding"
+        - type: object
+          properties:
+            asset_class_code: { type: string }
+            asset_class_name: { type: string }
+            market_value_base: { type: number, format: double }
+            pct_of_market_value:
+              type: number
+              format: double
+              description: Share of the whole fund.
+            pct_by_class:
+              type: number
+              format: double
+              description: Share of its own asset class.
+
+    FundHoldingsReport:
+      type: object
+      description: The holdings report, in the shape the custodian extract prints.
+      properties:
+        fund_id: { type: string, format: uuid }
+        fund_code: { type: string }
+        fund_name: { type: string }
+        currency: { type: string }
+        valuation_id: { type: string, format: uuid }
+        valuation_date: { type: string, format: date }
+        status: { type: string, enum: [DRAFT, FINAL] }
+        regions:
+          type: array
+          items:
+            type: object
+            properties:
+              region: { type: string, enum: [DOMESTIC, GLOBAL] }
+              market_value: { type: number, format: double }
+              book_value: { type: number, format: double }
+              accrued_profit: { type: number, format: double }
+              pct_of_total: { type: number, format: double }
+              classes:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    asset_class_code: { type: string }
+                    asset_class_name: { type: string }
+                    market_value: { type: number, format: double }
+                    book_value: { type: number, format: double }
+                    accrued_profit: { type: number, format: double }
+                    pct_of_total: { type: number, format: double }
+                    holdings:
+                      type: array
+                      items: { $ref: "#/components/schemas/HoldingRow" }
+        total_market_value: { type: number, format: double }
+        total_book_value: { type: number, format: double }
+        total_accrued_profit: { type: number, format: double }
+        unsettled_creations_liquidations: { type: number, format: double }
+        total_assets: { type: number, format: double }
+        warnings:
+          type: array
+          items: { type: string }
+        generated_at: { type: string }
+
+    ImportSummary:
+      type: object
+      properties:
+        dry_run: { type: boolean }
+        created: { type: integer }
+        errors: { type: integer }
+        rows:
+          type: array
+          items:
+            type: object
+            properties:
+              row: { type: integer }
+              status: { type: string, enum: [CREATED, ERROR] }
+              security_code: { type: string }
+              messages:
+                type: array
+                items: { type: string }
+
+    ExchangeRateView:
+      type: object
+      properties:
+        currency: { type: string, example: USD }
+        label: { type: string, example: US Dollar }
+        kes_per_unit:
+          type: number
+          format: double
+          description: Shillings per one unit of this currency.
+        rate_date: { type: string, format: date }
+        age_days: { type: integer }
+        stale: { type: boolean }
+
+    ExchangeRateSet:
+      type: object
+      properties:
+        base: { type: string, example: KES }
+        source: { type: string, example: Central Bank of Kenya }
+        source_url: { type: string }
+        rate_date:
+          type: string
+          format: date
+          description: The newest date any tracked currency carries.
+        fetched_at: { type: string, format: date-time, nullable: true }
+        stale: { type: boolean }
+        rates:
+          type: array
+          items: { $ref: "#/components/schemas/ExchangeRateView" }

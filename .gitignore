@@ -4,3 +4,6 @@
 tmp/
 *.exe
 *.exe~
+
+# Local document store (DOCUMENT_STORE_DIR default)
+data/

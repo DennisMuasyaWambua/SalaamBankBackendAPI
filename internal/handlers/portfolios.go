@@ -50,8 +50,10 @@ func CreatePortfolioHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, portfolio)
 }
 
-// ListIPSHandler GET /api/ips
-func ListIPSHandler(w http.ResponseWriter, r *http.Request) {
+// ListIPSMandatesHandler GET /api/ips/mandates — the numeric mandates that
+// predate the IPS document register. Kept read-only for the screens that
+// still show them.
+func ListIPSMandatesHandler(w http.ResponseWriter, r *http.Request) {
 	mandates, err := services.ListIPSMandates()
 	if err != nil {
 		writeError(w, err)

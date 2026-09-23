@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"net/http"
+	"strings"
 
 	"fundmanagementbackend/internal/services"
 
@@ -14,6 +15,7 @@ func ListClientsHandler(w http.ResponseWriter, r *http.Request) {
 	clients, err := services.ListClients(services.ClientFilters{
 		ClientType: r.URL.Query().Get("type"),
 		Status:     r.URL.Query().Get("status"),
+		Source:     r.URL.Query().Get("source"),
 	})
 	if err != nil {
 		writeError(w, err)
@@ -33,7 +35,7 @@ func GetClientHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, client)
 }
 
-// CreateClientHandler onboards a client. POST /api/clients
+// CreateClientHandler onboards a client from the onboarding form. POST /api/clients
 func CreateClientHandler(w http.ResponseWriter, r *http.Request) {
 	actor, err := currentUser(r)
 	if err != nil {
@@ -41,7 +43,7 @@ func CreateClientHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var input services.CreateClientInput
+	var input services.ClientInput
 	if err := decode(r, &input); err != nil {
 		writeError(w, err)
 		return
@@ -55,10 +57,10 @@ func CreateClientHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, client)
 }
 
-// UpdateClientHandler amends risk tolerance or onboarding status.
-// PATCH /api/clients/{clientID}
+// UpdateClientHandler amends any part of the onboarding form; fields left
+// out keep their value. PATCH /api/clients/{clientID}
 func UpdateClientHandler(w http.ResponseWriter, r *http.Request) {
-	var input services.UpdateClientInput
+	var input services.ClientInput
 	if err := decode(r, &input); err != nil {
 		writeError(w, err)
 		return
@@ -88,20 +90,87 @@ func AddBankAccountHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, account)
 }
 
-// AddDocumentHandler POST /api/clients/{clientID}/documents
+// ListClientDocumentsHandler GET /api/clients/{clientID}/documents
+func ListClientDocumentsHandler(w http.ResponseWriter, r *http.Request) {
+	documents, err := services.ListKycDocuments(chi.URLParam(r, "clientID"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, documents)
+}
+
+// AddDocumentHandler adds a Part D checklist item. POST /api/clients/{clientID}/documents
+//
+// A multipart body uploads the copy itself: a "file" part plus
+// "document_type" and, for a director's ID or an "Other" document, a
+// "description". A JSON body records a copy held elsewhere by link.
 func AddDocumentHandler(w http.ResponseWriter, r *http.Request) {
+	clientID := chi.URLParam(r, "clientID")
+
+	if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") {
+		actor, err := currentUser(r)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		upload, file, ok := readUpload(w, r)
+		if !ok {
+			return
+		}
+		defer file.Close()
+		if upload.Category == "" {
+			upload.Category = r.FormValue("document_type")
+		}
+
+		document, err := services.UploadKycDocument(r.Context(), actor, clientID, upload)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusCreated, document)
+		return
+	}
+
 	var input services.DocumentInput
 	if err := decode(r, &input); err != nil {
 		writeError(w, err)
 		return
 	}
 
-	document, err := services.AddDocument(chi.URLParam(r, "clientID"), input)
+	document, err := services.AddDocument(clientID, input)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, document)
+}
+
+// DownloadClientDocumentHandler GET /api/clients/{clientID}/documents/{checklistID}/download
+func DownloadClientDocumentHandler(w http.ResponseWriter, r *http.Request) {
+	document, reader, err := services.OpenKycDocument(r.Context(),
+		chi.URLParam(r, "clientID"), chi.URLParam(r, "checklistID"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	sendDocument(w, document, reader)
+}
+
+// DeleteClientDocumentHandler DELETE /api/clients/{clientID}/documents/{checklistID}
+func DeleteClientDocumentHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	err = services.DeleteKycDocument(r.Context(), actor,
+		chi.URLParam(r, "clientID"), chi.URLParam(r, "checklistID"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusNoContent, nil)
 }
 
 // VerifyDocumentHandler signs off a KYC checklist item.
@@ -125,14 +194,15 @@ func VerifyDocumentHandler(w http.ResponseWriter, r *http.Request) {
 // SetObjectivesHandler PUT /api/clients/{clientID}/objectives
 func SetObjectivesHandler(w http.ResponseWriter, r *http.Request) {
 	var input struct {
-		Objectives []string `json:"objectives"`
+		Objectives     []string `json:"objectives"`
+		OtherObjective string   `json:"other_objective"`
 	}
 	if err := decode(r, &input); err != nil {
 		writeError(w, err)
 		return
 	}
 
-	objectives, err := services.SetObjectives(chi.URLParam(r, "clientID"), input.Objectives)
+	objectives, err := services.SetObjectives(chi.URLParam(r, "clientID"), input.Objectives, input.OtherObjective)
 	if err != nil {
 		writeError(w, err)
 		return

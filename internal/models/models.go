@@ -6,11 +6,17 @@ import (
 
 // Role model representing system roles (e.g., Admin, Portfolio Manager, Shariah Auditor)
 type Role struct {
-	ID          int64      `gorm:"primaryKey;autoIncrement" json:"id"`
-	Name        string     `gorm:"size:100;unique;not null" json:"name"`
-	Description string     `gorm:"type:text" json:"description"`
-	CreatedAt   *time.Time `json:"created_at"`
-	UpdatedAt   *time.Time `json:"updated_at"`
+	ID          int64  `gorm:"primaryKey;autoIncrement" json:"id"`
+	Name        string `gorm:"size:100;unique;not null" json:"name"`
+	Description string `gorm:"type:text" json:"description"`
+	// Set once the role has received its default grants. From then on the
+	// grants belong to the administrators and a boot leaves them alone.
+	PermissionsSeededAt *time.Time `json:"-"`
+	// True for the roles whose grants cannot be edited: ADMIN always holds
+	// everything and DEFAULT USER nothing. Computed, never stored.
+	PermissionsFixed bool       `gorm:"-" json:"permissions_fixed,omitempty"`
+	CreatedAt        *time.Time `json:"created_at"`
+	UpdatedAt        *time.Time `json:"updated_at"`
 
 	// Relations
 	Users       []User       `gorm:"foreignKey:RoleID" json:"users,omitempty"`
@@ -49,8 +55,11 @@ type User struct {
 	// Bearer tokens issued before this instant are refused, so a reset or
 	// change signs out every other session that knew the old password.
 	PasswordChangedAt *time.Time `json:"-"`
-	CreatedAt         *time.Time `json:"created_at"`
-	UpdatedAt         *time.Time `json:"updated_at"`
+	// Set while an administrator has the account locked. A suspended user
+	// cannot sign in, and any bearer token they already hold is refused.
+	SuspendedAt *time.Time `json:"suspended_at"`
+	CreatedAt   *time.Time `json:"created_at"`
+	UpdatedAt   *time.Time `json:"updated_at"`
 
 	// Relations
 	ManagedClients []ClientProfile `gorm:"foreignKey:AccountOfficerID" json:"managed_clients,omitempty"`
@@ -79,6 +88,11 @@ func (u *User) HasPermission(name string) bool {
 	return false
 }
 
+// IsSuspended reports whether an administrator has locked the account.
+func (u *User) IsSuspended() bool {
+	return u.SuspendedAt != nil
+}
+
 // PermissionNames lists the permissions granted by the user's role.
 func (u *User) PermissionNames() []string {
 	names := make([]string, 0, len(u.Role.Permissions))
@@ -88,18 +102,71 @@ func (u *User) PermissionNames() []string {
 	return names
 }
 
-// ClientProfile master table for Individual and Corporate onboarding/KYC
+// ClientProfile is the master onboarding record, one per client. It carries
+// the parts of the CLIENT ONBOARDING FORM that every client completes
+// (Section 4, and Parts B to D); the identity disclosures of Sections 2 and 3
+// hang off it on the individual or corporate detail row.
 type ClientProfile struct {
-	ClientID         string    `gorm:"type:char(36);primaryKey" json:"client_id"`
-	UserID           *int64    `gorm:"unique" json:"user_id"` // Nullable: Links client to portal login user
-	PortalUser       *User     `gorm:"foreignKey:UserID" json:"portal_user,omitempty"`
-	ClientType       string    `gorm:"size:20;not null" json:"client_type"` // 'INDIVIDUAL' or 'CORPORATE'
-	OnboardingStatus string    `gorm:"size:20;default:'PENDING'" json:"onboarding_status"`
-	RiskTolerance    string    `gorm:"size:50" json:"risk_tolerance"` // 'Conservative', 'Moderate', 'Aggressive'
-	AccountOfficerID int64     `json:"account_officer_id"`            // Internal staff managing the client
-	AccountOfficer   User      `gorm:"foreignKey:AccountOfficerID" json:"account_officer,omitempty"`
-	CreatedAt        time.Time `json:"created_at"`
-	UpdatedAt        time.Time `json:"updated_at"`
+	ClientID   string `gorm:"type:char(36);primaryKey" json:"client_id"`
+	UserID     *int64 `gorm:"unique" json:"user_id"` // Nullable: Links client to portal login user
+	PortalUser *User  `gorm:"foreignKey:UserID" json:"portal_user,omitempty"`
+	ClientType string `gorm:"size:20;not null" json:"client_type"` // Section 1: 'INDIVIDUAL', 'CORPORATE' or 'PENSION'
+
+	// How the client came onto the system: onboarded through this form (NEW),
+	// or an existing client whose hard-copy file was captured after the fact
+	// (HARD_COPY). A hard-copy client was approved on paper long before the
+	// system existed, so the KYC threshold that gates a new approval does not
+	// bar them; KYC monitoring flags whatever their file is missing instead.
+	OnboardingSource       string  `gorm:"size:20;not null;default:'NEW'" json:"onboarding_source"`
+	LegacyFileReference    string  `gorm:"size:100" json:"legacy_file_reference"` // the hard-copy file number
+	OriginalOnboardingDate *string `gorm:"type:date" json:"original_onboarding_date"`
+
+	// The two risk assessments each carry their own rating; the overall is
+	// the worse of the two. Compliance owns one, Finance the other.
+	ComplianceRiskRating string     `gorm:"size:20;default:'UNASSESSED'" json:"compliance_risk_rating"`
+	ComplianceRiskReason string     `gorm:"type:text" json:"compliance_risk_reason"`
+	ComplianceRiskSetBy  *int64     `json:"compliance_risk_set_by"`
+	ComplianceRiskAt     *time.Time `json:"compliance_risk_at"`
+	FinancialRiskRating  string     `gorm:"size:20;default:'UNASSESSED'" json:"financial_risk_rating"`
+	FinancialRiskReason  string     `gorm:"type:text" json:"financial_risk_reason"`
+	FinancialRiskSetBy   *int64     `json:"financial_risk_set_by"`
+	FinancialRiskAt      *time.Time `json:"financial_risk_at"`
+	OverallRiskRating    string     `gorm:"size:20;default:'UNASSESSED';index" json:"overall_risk_rating"`
+	LastScreeningID      *string    `gorm:"type:char(36)" json:"last_screening_id"`
+	LastFinancialRiskID  *string    `gorm:"type:char(36)" json:"last_financial_risk_id"`
+	ScreeningConsentAt   *time.Time `json:"screening_consent_at"`
+
+	// Section 4: investment objectives and risk profile. The objectives
+	// themselves are the InvestmentGoals rows.
+	RiskTolerance                string `gorm:"size:50" json:"risk_tolerance"`     // 'Conservative', 'Moderate', 'Aggressive'
+	InvestmentHorizon            string `gorm:"size:20" json:"investment_horizon"` // 'SHORT_TERM', 'MEDIUM_TERM', 'LONG_TERM'
+	HasPriorInvestmentExperience bool   `json:"has_prior_investment_experience"`
+	PriorInvestmentExperience    string `gorm:"type:text" json:"prior_investment_experience"`
+
+	// Part B: declaration by the individual client or, for a corporate, its
+	// authorised signatory. The two corporate flags stay false on an individual.
+	DeclarationAccepted          bool    `json:"declaration_accepted"`
+	DeclarationSignatoryName     string  `gorm:"size:255" json:"declaration_signatory_name"`
+	DeclarationSignedOn          *string `gorm:"type:date" json:"declaration_signed_on"`
+	AuthorisedSignatoryConfirmed bool    `json:"authorised_signatory_confirmed"`
+	CompanySealAffixed           bool    `json:"company_seal_affixed"`
+
+	// Part C: terms and conditions of service.
+	TermsAccepted      bool    `json:"terms_accepted"`
+	TermsSignatoryName string  `gorm:"size:255" json:"terms_signatory_name"`
+	TermsSignedOn      *string `gorm:"type:date" json:"terms_signed_on"`
+
+	// Part D: bank use only. The account officer is the staff member who
+	// captured the form; OnboardingStatus carries the approved (ACTIVE) or
+	// declined (REJECTED) decision.
+	AccountOfficerID int64   `json:"account_officer_id"`
+	AccountOfficer   User    `gorm:"foreignKey:AccountOfficerID" json:"account_officer,omitempty"`
+	DateReceived     *string `gorm:"type:date" json:"date_received"`
+	Remarks          string  `gorm:"type:text" json:"remarks"`
+	OnboardingStatus string  `gorm:"size:20;default:'PENDING'" json:"onboarding_status"` // 'PENDING', 'ACTIVE', 'SUSPENDED', 'REJECTED'
+
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 
 	// Sub-relations
 	IndividualDetails *ClientIndividualDetail     `gorm:"foreignKey:ClientID" json:"individual_details,omitempty"`
@@ -109,7 +176,10 @@ type ClientProfile struct {
 	InvestmentGoals   []ClientInvestmentObjective `gorm:"foreignKey:ClientID" json:"investment_goals,omitempty"`
 }
 
-// ClientIndividualDetail for individual client disclosures
+// ClientIndividualDetail is Section 2 of the onboarding form. The KRA PIN and
+// ID number are pointers so a client onboarded before either is known stores
+// NULL rather than "", which would collide with every other blank on the
+// unique index.
 type ClientIndividualDetail struct {
 	DetailID      string `gorm:"type:char(36);primaryKey" json:"detail_id"`
 	ClientID      string `gorm:"type:char(36);unique;not null" json:"client_id"`
@@ -117,38 +187,58 @@ type ClientIndividualDetail struct {
 	// Pointer so an unknown date is stored as NULL; a date column rejects "".
 	DateOfBirth             *string `gorm:"type:date" json:"date_of_birth"`
 	Nationality             string  `gorm:"size:100" json:"nationality"`
-	KRAPIN                  string  `gorm:"column:kra_pin;size:50;unique" json:"kra_pin"`
-	IDPassportNumber        string  `gorm:"size:50;unique" json:"id_passport_number"`
+	KRAPIN                  *string `gorm:"column:kra_pin;size:50;unique" json:"kra_pin"`
+	IDPassportNumber        *string `gorm:"size:50;unique" json:"id_passport_number"`
 	IssuingAuthorityAndDate string  `gorm:"size:255" json:"issuing_authority_and_date"`
 	ResidentialAddress      string  `gorm:"type:text" json:"residential_address"`
 	City                    string  `gorm:"size:100" json:"city"`
 	County                  string  `gorm:"size:100" json:"county"`
+	MailingAddress          string  `gorm:"type:text" json:"mailing_address"` // only when it differs from the residential address
+	MailingCity             string  `gorm:"size:100" json:"mailing_city"`
+	MailingPostalCode       string  `gorm:"size:20" json:"mailing_postal_code"`
 	MobileNumber            string  `gorm:"size:50" json:"mobile_number"`
 	EmailAddress            string  `gorm:"size:255" json:"email_address"`
 	Occupation              string  `gorm:"size:150" json:"occupation"`
 	EmployerName            string  `gorm:"size:150" json:"employer_name"`
+	SourceOfFunds           string  `gorm:"size:255" json:"source_of_funds"` // e.g. Salary, Business Income, Inheritance
 }
 
-// ClientCorporateDetail for corporate client disclosures
+// ClientCorporateDetail is Section 3 of the onboarding form. A PENSION client
+// keeps its disclosures here too: CompanyName is the scheme's registered name
+// and RegistrationNumber its RBA registration number. The registration number
+// and KRA PIN are nullable for the same reason as on the individual row.
 type ClientCorporateDetail struct {
-	CorporateID             string  `gorm:"type:char(36);primaryKey" json:"corporate_id"`
-	ClientID                string  `gorm:"type:char(36);unique;not null" json:"client_id"`
-	CompanyName             string  `gorm:"size:255;not null" json:"company_name"`
-	RegistrationNumber      string  `gorm:"size:100;unique" json:"registration_number"`
-	DateOfIncorporation     *string `gorm:"type:date" json:"date_of_incorporation"`
-	PlaceOfIncorporation    string  `gorm:"size:100" json:"place_of_incorporation"`
-	KRAPIN                  string  `gorm:"column:kra_pin;size:50;unique" json:"kra_pin"`
-	RegisteredOfficeAddress string  `gorm:"type:text" json:"registered_office_address"`
-	PrimaryContactName      string  `gorm:"size:255" json:"primary_contact_name"`
-	PrimaryContactMobile    string  `gorm:"size:50" json:"primary_contact_mobile"`
-	PrimaryContactEmail     string  `gorm:"size:255" json:"primary_contact_email"`
-	NatureOfBusiness        string  `gorm:"size:255" json:"nature_of_business"`
+	CorporateID               string  `gorm:"type:char(36);primaryKey" json:"corporate_id"`
+	ClientID                  string  `gorm:"type:char(36);unique;not null" json:"client_id"`
+	CompanyName               string  `gorm:"size:255;not null" json:"company_name"`
+	RegistrationNumber        *string `gorm:"size:100;unique" json:"registration_number"`
+	DateOfIncorporation       *string `gorm:"type:date" json:"date_of_incorporation"`
+	PlaceOfIncorporation      string  `gorm:"size:100" json:"place_of_incorporation"`
+	KRAPIN                    *string `gorm:"column:kra_pin;size:50;unique" json:"kra_pin"`
+	RegisteredOfficeAddress   string  `gorm:"type:text" json:"registered_office_address"`
+	RegisteredOfficeCity      string  `gorm:"size:100" json:"registered_office_city"`
+	RegisteredOfficeCounty    string  `gorm:"size:100" json:"registered_office_county"`
+	BusinessAddress           string  `gorm:"type:text" json:"business_address"` // only when it differs from the registered office
+	BusinessCity              string  `gorm:"size:100" json:"business_city"`
+	BusinessPostalCode        string  `gorm:"size:20" json:"business_postal_code"`
+	PrimaryContactName        string  `gorm:"size:255" json:"primary_contact_name"`
+	PrimaryContactDesignation string  `gorm:"size:150" json:"primary_contact_designation"`
+	PrimaryContactMobile      string  `gorm:"size:50" json:"primary_contact_mobile"`
+	PrimaryContactEmail       string  `gorm:"size:255" json:"primary_contact_email"`
+	NatureOfBusiness          string  `gorm:"size:255" json:"nature_of_business"`
+	SourceOfFunds             string  `gorm:"size:255" json:"source_of_funds"`
+	// A short reference the screening provider can carry, and when the
+	// directors last changed — a screening older than that no longer covers
+	// the same people.
+	ScreeningRef       string     `gorm:"size:12" json:"screening_ref"`
+	DirectorsChangedAt *time.Time `json:"directors_changed_at"`
 
 	// Relations
 	BeneficialOwners []CorporateBeneficialOwner `gorm:"foreignKey:CorporateID" json:"beneficial_owners,omitempty"`
 }
 
-// CorporateBeneficialOwner for directors and owners
+// CorporateBeneficialOwner is one director or beneficial owner listed under
+// Section 3. A director who holds no shares has an ownership percentage of 0.
 type CorporateBeneficialOwner struct {
 	OwnerID             string  `gorm:"type:char(36);primaryKey" json:"owner_id"`
 	CorporateID         string  `gorm:"type:char(36);not null" json:"corporate_id"`
@@ -158,35 +248,82 @@ type CorporateBeneficialOwner struct {
 	IDPassportNumber    string  `gorm:"size:50" json:"id_passport_number"`
 	ResidentialAddress  string  `gorm:"type:text" json:"residential_address"`
 	OwnershipPercentage float64 `gorm:"type:decimal(5,2)" json:"ownership_percentage"`
+	// Screening: a short provider reference, the date of birth a search needs,
+	// and whether the last screening found them politically exposed.
+	ScreeningRef string  `gorm:"size:12" json:"screening_ref"`
+	DateOfBirth  *string `gorm:"type:date" json:"date_of_birth"`
+	IsPEP        bool    `json:"is_pep"`
 }
 
-// ClientBankAccount for fund transfers/disbursements
+// ClientBankAccount is the "Bank Account Details for Fund Transfers" block of
+// Sections 2 and 3: where disbursements and withdrawals are paid to.
 type ClientBankAccount struct {
 	BankAccountID string `gorm:"type:char(36);primaryKey" json:"bank_account_id"`
 	ClientID      string `gorm:"type:char(36);not null" json:"client_id"`
 	BankName      string `gorm:"size:150;not null" json:"bank_name"`
 	AccountName   string `gorm:"size:255;not null" json:"account_name"`
 	AccountNumber string `gorm:"size:100;not null" json:"account_number"`
-	SwiftBICCode  string `gorm:"column:swift_bic_code;size:50" json:"swift_bic_code"`
+	SwiftBICCode  string `gorm:"column:swift_bic_code;size:50" json:"swift_bic_code"` // for international transfers
 	IsPrimary     bool   `gorm:"default:true" json:"is_primary"`
 }
 
-// KycDocumentChecklist tracks compliance checklist items
+// KycDocumentChecklist is one item of the Part D documents checklist: which
+// document it is, the copy on file, and who verified it. The copy is either
+// an upload in the document store (DocumentID) or, for a copy held elsewhere,
+// a link (DocumentURL).
 type KycDocumentChecklist struct {
-	ChecklistID  string     `gorm:"type:char(36);primaryKey" json:"checklist_id"`
-	ClientID     string     `gorm:"type:char(36);not null" json:"client_id"`
-	DocumentType string     `gorm:"size:100;not null" json:"document_type"` // e.g., 'National ID', 'KRA PIN'
-	DocumentURL  string     `gorm:"size:500" json:"document_url"`
-	IsVerified   bool       `gorm:"default:false" json:"is_verified"`
-	VerifiedBy   *int64     `json:"verified_by"`
-	VerifiedAt   *time.Time `json:"verified_at"`
+	ChecklistID  string `gorm:"type:char(36);primaryKey" json:"checklist_id"`
+	ClientID     string `gorm:"type:char(36);not null;index" json:"client_id"`
+	DocumentType string `gorm:"size:100;not null" json:"document_type"` // e.g. 'KRA PIN Certificate', 'CR12'
+	// What distinguishes this copy, such as which director's ID it is.
+	Description string    `gorm:"size:255" json:"description"`
+	DocumentURL string    `gorm:"size:500" json:"document_url"`
+	DocumentID  *string   `gorm:"type:char(36);index" json:"document_id"`
+	Document    *Document `gorm:"foreignKey:DocumentID" json:"document,omitempty"`
+	// When the document stops being current — an ID or passport's expiry, the
+	// date a CR12 is considered stale. NULL for one that does not expire, such
+	// as a KRA PIN certificate. KYC monitoring reads this.
+	ExpiresAt  *string    `gorm:"type:date" json:"expires_at"`
+	IsVerified bool       `gorm:"default:false" json:"is_verified"`
+	VerifiedBy *int64     `json:"verified_by"`
+	VerifiedAt *time.Time `json:"verified_at"`
 }
 
-// ClientInvestmentObjective handles multi-select risk goals
+// KYC alert kinds, in the order a document passes through them.
+const (
+	KycAlertMissing  = "MISSING"
+	KycAlertExpiring = "EXPIRING"
+	KycAlertExpired  = "EXPIRED"
+)
+
+// KycAlert is one open finding of KYC monitoring: a required document a
+// client's file is missing, or one that is about to expire or has. One open
+// alert exists per client, requirement and kind; the sweep resolves it once
+// the requirement is met again, and records when the account officer was
+// told.
+type KycAlert struct {
+	ID               string     `gorm:"type:char(36);primaryKey" json:"id"`
+	ClientID         string     `gorm:"type:char(36);not null;index" json:"client_id"`
+	RequirementKey   string     `gorm:"size:150;not null" json:"requirement_key"`
+	RequirementLabel string     `gorm:"size:255" json:"requirement_label"`
+	Kind             string     `gorm:"size:20;not null" json:"kind"` // MISSING, EXPIRING, EXPIRED
+	Message          string     `gorm:"type:text" json:"message"`
+	AccountOfficerID int64      `json:"account_officer_id"`
+	NotifiedAt       *time.Time `json:"notified_at"` // when the account officer was emailed
+	ResolvedAt       *time.Time `json:"resolved_at"`
+	CreatedAt        time.Time  `json:"created_at"`
+	UpdatedAt        time.Time  `json:"updated_at"`
+}
+
+// ClientInvestmentObjective is one ticked box under Section 4's "primary
+// investment objectives". Details carries the free text behind "Other (please
+// specify)" and is blank for the named objectives.
 type ClientInvestmentObjective struct {
 	ClientID      string `gorm:"type:char(36);primaryKey" json:"client_id"`
 	ObjectiveName string `gorm:"size:100;primaryKey" json:"objective_name"`
+	Details       string `gorm:"size:255" json:"details,omitempty"`
 }
+
 type Order struct {
 	ID           string  `gorm:"type:char(36);primaryKey" json:"id"`
 	PortfolioID  string  `gorm:"type:char(36);not null;index" json:"portfolio_id"`
@@ -218,20 +355,72 @@ type ApprovalRequest struct {
 	ApprovedAt  *time.Time `json:"approved_at"`
 }
 
+// Custodian is an institution that holds a portfolio's assets in safekeeping.
+// The register is the only source of custodian names a portfolio may carry;
+// reconciliation later matches each portfolio's position against the statement
+// its custodian sends, so the name has to be one and the same everywhere.
+type Custodian struct {
+	ID           string `gorm:"type:char(36);primaryKey" json:"id"`
+	Name         string `gorm:"size:150;unique;not null" json:"name"`
+	ContactName  string `gorm:"size:150" json:"contact_name"`
+	ContactEmail string `gorm:"size:255" json:"contact_email"`
+	ContactPhone string `gorm:"size:50" json:"contact_phone"`
+	Notes        string `gorm:"type:text" json:"notes"`
+	// A custodian no longer used for new portfolios is deactivated, never
+	// deleted: existing portfolios and every past reconciliation still name it.
+	Active    bool      `gorm:"not null;default:true" json:"active"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
 type Portfolio struct {
-	ID          string    `gorm:"type:char(36);primaryKey" json:"id"`
-	ClientID    string    `gorm:"type:char(36);not null;index" json:"client_id"`
-	ManagerID   int64     `gorm:"not null" json:"manager_id"` // Internal PM
-	Name        string    `gorm:"size:255;not null" json:"name"`
-	MandateType string    `gorm:"size:100" json:"mandate_type"` // e.g., 'Balanced Shariah'
-	Custodian   string    `gorm:"size:100" json:"custodian"`
-	AUM         float64   `gorm:"type:decimal(15,2);default:0.00" json:"aum"`
-	CashBalance float64   `gorm:"type:decimal(15,2);default:0.00" json:"cash_balance"`
-	CreatedAt   time.Time `json:"created_at"`
+	ID          string `gorm:"type:char(36);primaryKey" json:"id"`
+	ClientID    string `gorm:"type:char(36);not null;index" json:"client_id"`
+	ManagerID   int64  `gorm:"not null" json:"manager_id"` // Internal PM
+	Name        string `gorm:"size:255;not null" json:"name"`
+	MandateType string `gorm:"size:100" json:"mandate_type"` // e.g., 'Balanced Shariah'
+	// CustodianID points at the register; Custodian carries the name so the
+	// reports and reconciliation that read it keep working, and so a
+	// portfolio created before the register existed still shows what it had.
+	CustodianID *string `gorm:"type:char(36);index" json:"custodian_id"`
+	Custodian   string  `gorm:"size:150" json:"custodian"`
+	AUM         float64 `gorm:"type:decimal(15,2);default:0.00" json:"aum"`
+	CashBalance float64 `gorm:"type:decimal(15,2);default:0.00" json:"cash_balance"`
+
+	// What the client placed, and the state of the mandate.
+	PlacementAmount  float64 `gorm:"type:decimal(18,2)" json:"placement_amount"`
+	Currency         string  `gorm:"size:3;default:'KES'" json:"currency"`
+	FXRateAtCreation float64 `gorm:"type:decimal(12,6);default:1" json:"fx_rate_at_creation"`
+	Status           string  `gorm:"size:25;not null;default:'ACTIVE';index" json:"status"`
+	// A portfolio captured from a hard-copy file: never gated, flagged, and
+	// its allocation stored as it stands.
+	IsLegacy        bool    `gorm:"index" json:"is_legacy"`
+	LegacyReference string  `gorm:"size:100" json:"legacy_reference"`
+	InceptionDate   *string `gorm:"type:date" json:"inception_date"`
+	// The fund it is invested through, when it is not held directly.
+	FundID *string `gorm:"type:char(36);index" json:"fund_id"`
+	Units  float64 `gorm:"type:decimal(20,6)" json:"units"`
+	// The policy it was built on and the state of the client's file at
+	// activation, frozen so a later change never rewrites the decision.
+	IPSDocumentID            *string    `gorm:"type:char(36)" json:"ips_document_id"`
+	KycScoreAtCreation       float64    `gorm:"type:decimal(5,1)" json:"kyc_score_at_creation"`
+	KycExceptionID           *string    `gorm:"type:char(36)" json:"kyc_exception_id"`
+	ScreeningRecordID        *string    `gorm:"type:char(36)" json:"screening_record_id"`
+	FinancialRiskID          *string    `gorm:"type:char(36)" json:"financial_risk_id"`
+	ComplianceRiskAtCreation string     `gorm:"size:20" json:"compliance_risk_at_creation"`
+	FinancialRiskAtCreation  string     `gorm:"size:20" json:"financial_risk_at_creation"`
+	OverallRiskAtCreation    string     `gorm:"size:20" json:"overall_risk_at_creation"`
+	RiskAppetiteVersion      string     `gorm:"type:char(36)" json:"risk_appetite_version_id"`
+	CurrentAllocationVersion int        `json:"current_allocation_version"`
+	ActivatedBy              *int64     `json:"activated_by"`
+	ActivatedAt              *time.Time `json:"activated_at"`
+	CreatedBy                int64      `json:"created_by"`
+	CreatedAt                time.Time  `json:"created_at"`
 
 	// Relations
-	IPS    IPSMandate `gorm:"foreignKey:PortfolioID" json:"ips"`
-	Orders []Order    `gorm:"foreignKey:PortfolioID" json:"orders,omitempty"`
+	IPS         IPSMandate            `gorm:"foreignKey:PortfolioID" json:"ips"`
+	Orders      []Order               `gorm:"foreignKey:PortfolioID" json:"orders,omitempty"`
+	Assignments []PortfolioAssignment `gorm:"foreignKey:PortfolioID" json:"assignments,omitempty"`
 }
 
 type IPSMandate struct {
@@ -241,6 +430,48 @@ type IPSMandate struct {
 	SukukMaxPct    float64   `gorm:"type:decimal(5,2)" json:"sukuk_max_pct"`
 	PropertyMaxPct float64   `gorm:"type:decimal(5,2)" json:"property_max_pct"`
 	ReviewDate     time.Time `gorm:"type:date" json:"review_date"`
+}
+
+/* ---- Documents ---------------------------------------------------------
+   Physical files — facility agreements, security documents, board
+   resolutions — live in the document store (internal/storage); this table is
+   the index. A row names the business record the file belongs to through
+   OwnerType and OwnerID, so the same table serves orders today and anything
+   else later. */
+
+const (
+	DocumentOwnerOrder     = "ORDER"
+	DocumentOwnerProperty  = "PROPERTY"
+	DocumentOwnerClient    = "CLIENT"    // KYC copies: ID, KRA PIN certificate, CR12
+	DocumentOwnerScreening = "SCREENING" // compliance screening evidence and reports
+	DocumentOwnerIPS       = "IPS"       // Investment Policy Statement versions
+	DocumentOwnerBooks     = "BOOKS"     // financial risk assessment evidence
+	DocumentOwnerPolicy    = "POLICY"    // the signed Risk Appetite Statement
+)
+
+type Document struct {
+	ID          string `gorm:"type:char(36);primaryKey" json:"id"`
+	OwnerType   string `gorm:"size:30;not null;index:idx_documents_owner" json:"owner_type"`
+	OwnerID     string `gorm:"type:char(36);not null;index:idx_documents_owner" json:"owner_id"`
+	Category    string `gorm:"size:100;not null" json:"category"` // e.g. 'Facility agreement'
+	Description string `gorm:"type:text" json:"description"`
+	// A label such as "v2" for paperwork that is re-issued, and the date a
+	// title, insurance or rates certificate stops being current. Both are
+	// optional; an order's paperwork rarely carries either.
+	Version     string  `gorm:"size:30" json:"version"`
+	ExpiresAt   *string `gorm:"type:date" json:"expires_at"`
+	FileName    string  `gorm:"size:255;not null" json:"file_name"`
+	ContentType string  `gorm:"size:100;not null" json:"content_type"`
+	SizeBytes   int64   `gorm:"not null" json:"size_bytes"`
+	// SHA-256 of the stored bytes, so a download can be shown to be the file
+	// that was uploaded.
+	SHA256 string `gorm:"size:64;not null" json:"sha256"`
+	// Where the bytes sit in the store. Never exposed: the download endpoint
+	// is the only way to the file.
+	StorageKey     string    `gorm:"size:500;not null;unique" json:"-"`
+	UploadedByID   int64     `gorm:"not null" json:"uploaded_by_id"`
+	UploadedByName string    `gorm:"size:255" json:"uploaded_by_name"`
+	CreatedAt      time.Time `json:"created_at"`
 }
 
 /* ---- Accounting -------------------------------------------------------
@@ -370,10 +601,17 @@ const (
 // each payment clears the receivable into cash. Paid never exceeds Amount, so
 // the outstanding balance is Amount − Paid.
 type Invoice struct {
-	ID            string    `gorm:"type:char(36);primaryKey" json:"id"`
-	Number        string    `gorm:"size:40;not null;uniqueIndex" json:"number"`
-	Customer      string    `gorm:"size:200;not null" json:"customer"`
-	ClientID      *string   `gorm:"type:char(36);index" json:"client_id"`
+	ID       string  `gorm:"type:char(36);primaryKey" json:"id"`
+	Number   string  `gorm:"size:40;not null;uniqueIndex" json:"number"`
+	Customer string  `gorm:"size:200;not null" json:"customer"`
+	ClientID *string `gorm:"type:char(36);index" json:"client_id"`
+	// Set on a rent invoice: the lease it bills and the property the lease is
+	// on. Rent is collected through the same receivable as any other invoice;
+	// these links are what let the property module show it per lease.
+	LeaseID    *string `gorm:"type:char(36);index" json:"lease_id"`
+	PropertyID *string `gorm:"type:char(36);index" json:"property_id"`
+	// The period a recurring invoice covers, e.g. "2026-09" or "Q3 2026".
+	Period        string    `gorm:"size:40" json:"period"`
 	Kind          string    `gorm:"size:60" json:"kind"`
 	IssueDate     string    `gorm:"type:date;not null;index" json:"issue_date"`
 	DueDate       string    `gorm:"type:date;index" json:"due_date"`
@@ -391,10 +629,13 @@ type Invoice struct {
 // owes. Entering it accrues the expense against payables; each payment clears
 // the payable out of cash.
 type Bill struct {
-	ID             string    `gorm:"type:char(36);primaryKey" json:"id"`
-	Number         string    `gorm:"size:40;not null;uniqueIndex" json:"number"`
-	Supplier       string    `gorm:"size:200;not null" json:"supplier"`
-	Category       string    `gorm:"size:80" json:"category"`
+	ID       string `gorm:"type:char(36);primaryKey" json:"id"`
+	Number   string `gorm:"size:40;not null;uniqueIndex" json:"number"`
+	Supplier string `gorm:"size:200;not null" json:"supplier"`
+	Category string `gorm:"size:80" json:"category"`
+	// Set when the cost belongs to an investment property, so the property
+	// module can show it against the asset.
+	PropertyID     *string   `gorm:"type:char(36);index" json:"property_id"`
 	IssueDate      string    `gorm:"type:date;not null;index" json:"issue_date"`
 	DueDate        string    `gorm:"type:date;index" json:"due_date"`
 	ExpenseAccount string    `gorm:"size:20;not null" json:"expense_account"`
@@ -405,6 +646,80 @@ type Bill struct {
 	Description    string    `gorm:"type:text" json:"description"`
 	CreatedBy      int64     `json:"created_by"`
 	CreatedAt      time.Time `json:"created_at"`
+}
+
+/* ---- Investment property --------------------------------------------
+   A property is an asset the fund holds directly. Tenants lease it, rent is
+   billed through the receivables ledger and costs through payables, so the
+   module keeps no ledger of its own: these tables hold the asset, the parties
+   and the contracts, and link to the invoices, bills and documents the rest
+   of the system already keeps. Amounts are in the base currency, like every
+   other balance. */
+
+type Property struct {
+	ID               string  `gorm:"type:char(36);primaryKey" json:"id"`
+	Name             string  `gorm:"size:200;not null;uniqueIndex" json:"name"`
+	Location         string  `gorm:"size:200" json:"location"`
+	AcquisitionValue float64 `gorm:"type:decimal(18,2);not null;default:0" json:"acquisition_value"`
+	// Kept in step with the latest valuation; the valuation history is the
+	// record of how it got here.
+	CurrentValue float64 `gorm:"type:decimal(18,2);not null;default:0" json:"current_value"`
+	// Nullable: a date column rejects "".
+	NextValuation *string   `gorm:"type:date" json:"next_valuation"`
+	CreatedBy     int64     `json:"created_by"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
+}
+
+// Tenant is a party that leases property from the fund. It is kept apart
+// from the client register: a tenant owes the fund rent, a client entrusts
+// it with money, and the two are rarely the same party.
+type Tenant struct {
+	ID           string    `gorm:"type:char(36);primaryKey" json:"id"`
+	Name         string    `gorm:"size:200;not null;uniqueIndex" json:"name"`
+	ContactName  string    `gorm:"size:150" json:"contact_name"`
+	ContactEmail string    `gorm:"size:255" json:"contact_email"`
+	ContactPhone string    `gorm:"size:50" json:"contact_phone"`
+	Notes        string    `gorm:"type:text" json:"notes"`
+	CreatedBy    int64     `json:"created_by"`
+	CreatedAt    time.Time `json:"created_at"`
+}
+
+// How often a lease bills its rent.
+const (
+	RentMonthly    = "MONTHLY"
+	RentQuarterly  = "QUARTERLY"
+	RentSemiAnnual = "SEMI_ANNUAL"
+	RentAnnual     = "ANNUAL"
+)
+
+// Lease is one tenant's contract on one property. Whether it is active,
+// upcoming or expired is read off the dates rather than stored.
+type Lease struct {
+	ID         string    `gorm:"type:char(36);primaryKey" json:"id"`
+	PropertyID string    `gorm:"type:char(36);not null;index" json:"property_id"`
+	TenantID   string    `gorm:"type:char(36);not null;index" json:"tenant_id"`
+	StartDate  string    `gorm:"type:date;not null" json:"start_date"`
+	EndDate    string    `gorm:"type:date;not null" json:"end_date"`
+	AnnualRent float64   `gorm:"type:decimal(18,2);not null" json:"annual_rent"`
+	Frequency  string    `gorm:"size:20;not null" json:"frequency"`
+	CreatedBy  int64     `json:"created_by"`
+	CreatedAt  time.Time `json:"created_at"`
+}
+
+// PropertyValuation is one revaluation. Recording it moves the property's
+// current value; the previous value is copied here so the history stands
+// even after the next valuation moves it again.
+type PropertyValuation struct {
+	ID            string    `gorm:"type:char(36);primaryKey" json:"id"`
+	PropertyID    string    `gorm:"type:char(36);not null;index" json:"property_id"`
+	ValuationDate string    `gorm:"type:date;not null" json:"valuation_date"`
+	Valuer        string    `gorm:"size:200" json:"valuer"`
+	PreviousValue float64   `gorm:"type:decimal(18,2);not null" json:"previous_value"`
+	CurrentValue  float64   `gorm:"type:decimal(18,2);not null" json:"current_value"`
+	NextValuation *string   `gorm:"type:date" json:"next_valuation"`
+	CreatedBy     int64     `json:"created_by"`
+	CreatedAt     time.Time `json:"created_at"`
 }
 
 // AuditLog is the append-only record behind the audit trail screen. Nothing

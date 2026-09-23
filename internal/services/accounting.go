@@ -6,7 +6,6 @@ package services
 import (
 	"errors"
 	"fmt"
-	"log/slog"
 	"math"
 	"strings"
 	"time"
@@ -33,9 +32,11 @@ const (
 	AccPayables          = "2200"
 	AccShareCapital      = "3000"
 	AccRetainedEarnings  = "3100"
+	AccRentalIncome      = "4000"
 	AccProfitIncome      = "4100"
 	AccFeeIncome         = "4400"
 	AccOperatingExpenses = "5000"
+	AccPropertyExpenses  = "5100"
 )
 
 // baseCurrency is the reporting currency. Every journal entry is written in it;
@@ -44,40 +45,11 @@ const baseCurrency = "KES"
 
 const dateLayout = "2006-01-02"
 
-// defaultChartOfAccounts is seeded on boot. Adding a code here is enough to
-// make it available to the posting rules and the statements.
-var defaultChartOfAccounts = []models.LedgerAccount{
-	{Code: AccCash, Name: "Cash — Operating Bank", Type: models.AccountAsset, SubLedger: "Cash", Currency: "MULTI"},
-	{Code: AccProfitReceivable, Name: "Profit Receivable", Type: models.AccountAsset, SubLedger: "Income", Currency: "MULTI"},
-	{Code: AccReceivables, Name: "Accounts Receivable", Type: models.AccountAsset, SubLedger: "Receivables", Currency: "MULTI"},
-	{Code: AccSukuk, Name: "Sukuk Investments", Type: models.AccountAsset, SubLedger: "Investment", Currency: "MULTI"},
-	{Code: AccProperty, Name: "Investment Property", Type: models.AccountAsset, SubLedger: "Investment", Currency: "MULTI"},
-	{Code: AccFixedDeposits, Name: "Wakala Fixed Deposits", Type: models.AccountAsset, SubLedger: "Investment", Currency: "MULTI"},
-	{Code: AccPrivateFinancing, Name: "Private Financing", Type: models.AccountAsset, SubLedger: "Investment", Currency: "MULTI"},
-	{Code: AccSpecialFunds, Name: "Special Funds", Type: models.AccountAsset, SubLedger: "Investment", Currency: "MULTI"},
-	{Code: AccOtherInvestments, Name: "Other Investments", Type: models.AccountAsset, SubLedger: "Investment", Currency: "MULTI"},
-	{Code: AccClientFunds, Name: "Client Funds", Type: models.AccountLiability, SubLedger: "Client Money", Currency: "MULTI"},
-	{Code: AccPayables, Name: "Payables & Accruals", Type: models.AccountLiability, SubLedger: "Payables", Currency: "MULTI"},
-	{Code: AccShareCapital, Name: "Share Capital", Type: models.AccountEquity, SubLedger: "Equity", Currency: baseCurrency},
-	{Code: AccRetainedEarnings, Name: "Retained Earnings", Type: models.AccountEquity, SubLedger: "Equity", Currency: baseCurrency},
-	{Code: AccProfitIncome, Name: "Profit Income", Type: models.AccountIncome, SubLedger: "Income", Currency: "MULTI"},
-	{Code: AccFeeIncome, Name: "Management Fee Income", Type: models.AccountIncome, SubLedger: "Fees", Currency: "MULTI"},
-	{Code: AccOperatingExpenses, Name: "Operating Expenses", Type: models.AccountExpense, SubLedger: "Expense", Currency: baseCurrency},
-}
-
-// SeedChartOfAccounts creates any missing account. Existing rows are left
-// alone so an operator's edits to a name or sub-ledger survive a restart.
-func SeedChartOfAccounts() {
-	for _, account := range defaultChartOfAccounts {
-		account.IsActive = true
-		account.CreatedAt = time.Now()
-		if err := DB.Where("code = ?", account.Code).FirstOrCreate(&account).Error; err != nil {
-			slog.Error("Failed to seed ledger account", "code", account.Code, "error", err)
-			return
-		}
-	}
-	slog.Info("Chart of accounts seeded successfully")
-}
+// The chart of accounts is not pre-seeded — each deployment defines its own
+// through the Chart of Accounts screen. The constants above are the codes the
+// posting rules address; the accounts they name must be created (with those
+// exact codes) before anything can post. requireAccount enforces this and
+// returns a message that points the operator at the setup step.
 
 // postingRule is the debit/credit pair a transaction type posts to. An empty
 // side is resolved at capture time — an investment's debit depends on the
@@ -511,7 +483,8 @@ func requireAccount(code string) error {
 		return err
 	}
 	if count == 0 {
-		return BadRequest("Unknown or inactive ledger account: " + code)
+		return BadRequest("Ledger account " + code +
+			" is not set up. Add it to the chart of accounts before posting.")
 	}
 	return nil
 }

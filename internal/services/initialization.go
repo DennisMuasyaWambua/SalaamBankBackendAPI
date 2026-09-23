@@ -48,9 +48,37 @@ func SynchronizeDatabase() {
 		&models.CorporateBeneficialOwner{},
 		&models.ClientBankAccount{},
 		&models.KycDocumentChecklist{},
+		&models.KycAlert{},
+		&models.KycException{},
+		&models.ClientConsent{},
 		&models.ClientInvestmentObjective{},
+		// Risk appetite, the two risk assessments, and the funds module.
+		&models.RiskAppetiteVersion{},
+		&models.RiskAppetiteLimit{},
+		&models.RiskAppetiteMeasurement{},
+		&models.ScreeningRecord{},
+		&models.ScreeningSubject{},
+		&models.ScreeningEvidence{},
+		&models.FinancialRiskAssessment{},
+		&models.AssetClass{},
+		&models.IPSDocument{},
+		&models.IPSAllocationRule{},
+		&models.Fund{},
+		&models.FundClient{},
+		&models.FundAssetClass{},
+		&models.FundValuation{},
+		&models.FundHolding{},
+		&models.PortfolioAssignment{},
+		&models.PortfolioAllocationVersion{},
+		&models.PortfolioAllocation{},
+		&models.Custodian{},
 		&models.Portfolio{},
 		&models.IPSMandate{},
+		&models.Document{},
+		&models.Property{},
+		&models.Tenant{},
+		&models.Lease{},
+		&models.PropertyValuation{},
 		&models.Order{},
 		&models.ApprovalRequest{},
 		&models.LedgerAccount{},
@@ -64,7 +92,60 @@ func SynchronizeDatabase() {
 	if err != nil {
 		slog.Error("Failed to synchronize database", "error", err)
 	}
+	tidyClientIdentifiers()
+	backfillPortfolioStatus()
 	slog.Info("Migrations applied successfully!")
+}
+
+// tidyClientIdentifiers finishes what AutoMigrate leaves alone on the client
+// detail tables. The KRA PIN, ID number and registration number sit under a
+// unique index, and a client onboarded before one was known used to be stored
+// as "" — so the second such client was refused as a duplicate. Those blanks
+// become NULL, which the index ignores. The tables also carry a kr_api_n
+// column from before the PIN column was named explicitly; nothing reads or
+// writes it, and its own unique index would trip the same way, so it goes.
+func tidyClientIdentifiers() {
+	tables := map[string][]string{
+		"client_individual_details": {"kra_pin", "id_passport_number"},
+		"client_corporate_details":  {"kra_pin", "registration_number"},
+	}
+	for table, columns := range tables {
+		for _, column := range columns {
+			if err := DB.Exec("UPDATE " + table + " SET " + column + " = NULL WHERE " + column + " = ''").Error; err != nil {
+				slog.Error("Failed to null blank client identifiers", "table", table, "column", column, "error", err)
+			}
+		}
+		if DB.Migrator().HasColumn(table, "kr_api_n") {
+			if err := DB.Exec("ALTER TABLE " + table + " DROP COLUMN kr_api_n").Error; err != nil {
+				slog.Error("Failed to drop stale kr_api_n column", "table", table, "error", err)
+			}
+		}
+	}
+}
+
+// backfillPortfolioStatus gives portfolios that predate the gate a status and
+// a placement, so the register and the wizard read them the same way as new
+// ones. A portfolio created before there was a gate is taken as active.
+func backfillPortfolioStatus() {
+	if err := DB.Exec(`UPDATE portfolios SET status = ? WHERE status IS NULL OR status = ''`,
+		PortfolioActive).Error; err != nil {
+		slog.Error("Failed to backfill portfolio status", "error", err)
+	}
+	if err := DB.Exec(`UPDATE portfolios SET placement_amount = aum
+		WHERE (placement_amount IS NULL OR placement_amount = 0) AND aum > 0`).Error; err != nil {
+		slog.Error("Failed to backfill portfolio placement", "error", err)
+	}
+	if err := DB.Exec(`UPDATE portfolios SET currency = 'KES' WHERE currency IS NULL OR currency = ''`).Error; err != nil {
+		slog.Error("Failed to backfill portfolio currency", "error", err)
+	}
+	// Clients carry an unassessed rating until a screening or an assessment
+	// says otherwise.
+	for _, column := range []string{"compliance_risk_rating", "financial_risk_rating", "overall_risk_rating"} {
+		if err := DB.Exec(`UPDATE client_profiles SET `+column+` = ? WHERE `+column+` IS NULL OR `+column+` = ''`,
+			RatingUnassessed).Error; err != nil {
+			slog.Error("Failed to backfill client rating", "column", column, "error", err)
+		}
+	}
 }
 
 func SeedRolesAndUser() {
@@ -77,6 +158,9 @@ func SeedRolesAndUser() {
 		{Name: "DIRECTOR"},
 		{Name: "DEFAULT USER"},
 		{Name: "CEO"},
+		{Name: RolePortfolioManager},
+		{Name: RolePortfolioUser},
+		{Name: RoleOnboardingClerk},
 	}
 
 	for _, role := range roles {

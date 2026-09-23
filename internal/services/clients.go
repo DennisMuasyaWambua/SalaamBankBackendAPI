@@ -2,19 +2,69 @@ package services
 
 import (
 	"errors"
+	"fmt"
+	"net/mail"
 	"strings"
 	"time"
+	"unicode"
 
 	"fundmanagementbackend/internal/models"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+// Client types the register accepts (form Section 1). A pension scheme is an
+// institution like a company — it has a registered name, a registration
+// number and a PIN — so it keeps its disclosures on the corporate detail row
+// rather than a third table that would repeat the same columns.
+const (
+	ClientTypeIndividual = "INDIVIDUAL"
+	ClientTypeCorporate  = "CORPORATE"
+	ClientTypePension    = "PENSION"
+)
+
+// The tick-box choices of Section 4, spelled as the form prints them, and the
+// bank-use decision of Part D. Input is matched against these ignoring case,
+// spacing and punctuation, so "short term" and "SHORT_TERM" both land on
+// HorizonShortTerm.
+const (
+	ObjectiveCapitalGrowth        = "Capital Growth"
+	ObjectiveIncomeGeneration     = "Income Generation"
+	ObjectiveCapitalPreservation  = "Capital Preservation"
+	ObjectiveDiversification      = "Diversification"
+	ObjectiveShortTermSpeculation = "Short-term Speculation"
+	ObjectiveOther                = "Other"
+
+	HorizonShortTerm  = "SHORT_TERM"  // less than 1 year
+	HorizonMediumTerm = "MEDIUM_TERM" // 1 to 5 years
+	HorizonLongTerm   = "LONG_TERM"   // more than 5 years
+
+	RiskConservative = "Conservative"
+	RiskModerate     = "Moderate"
+	RiskAggressive   = "Aggressive"
+
+	StatusPending   = "PENDING"
+	StatusActive    = "ACTIVE" // approved
+	StatusSuspended = "SUSPENDED"
+	StatusRejected  = "REJECTED" // declined
 )
 
 var (
-	validClientTypes = map[string]bool{"INDIVIDUAL": true, "CORPORATE": true}
-	validRiskLevels  = map[string]bool{"Conservative": true, "Moderate": true, "Aggressive": true}
-	validStatuses    = map[string]bool{"PENDING": true, "ACTIVE": true, "SUSPENDED": true, "REJECTED": true}
+	validClientTypes = map[string]bool{
+		ClientTypeIndividual: true,
+		ClientTypeCorporate:  true,
+		ClientTypePension:    true,
+	}
+	investmentObjectives = []string{
+		ObjectiveCapitalGrowth, ObjectiveIncomeGeneration, ObjectiveCapitalPreservation,
+		ObjectiveDiversification, ObjectiveShortTermSpeculation, ObjectiveOther,
+	}
+	investmentHorizons = []string{HorizonShortTerm, HorizonMediumTerm, HorizonLongTerm}
+	riskLevels         = []string{RiskConservative, RiskModerate, RiskAggressive}
+	onboardingStatuses = []string{StatusPending, StatusActive, StatusSuspended, StatusRejected}
 )
 
 // ClientSummary is a client profile plus the figures the clients register shows
@@ -26,11 +76,19 @@ type ClientSummary struct {
 	AUM               float64 `json:"aum"`
 	DocumentsTotal    int64   `json:"documents_total"`
 	DocumentsVerified int64   `json:"documents_verified"`
+	// KYC completeness, scored the same way the approval gate scores it.
+	KycScore       float64  `json:"kyc_score"`
+	KycStatus      string   `json:"kyc_status"`
+	KycMissing     int      `json:"kyc_missing"`
+	KycExpiring    int      `json:"kyc_expiring"`
+	KycExpired     int      `json:"kyc_expired"`
+	KycOutstanding []string `json:"kyc_outstanding"`
 }
 
 type ClientFilters struct {
 	ClientType string
 	Status     string
+	Source     string // NEW or HARD_COPY
 }
 
 type portfolioRollup struct {
@@ -48,15 +106,18 @@ type documentRollup struct {
 // ListClients returns every client profile with its derived portfolio and KYC
 // figures, aggregated in two grouped queries rather than per row.
 func ListClients(filters ClientFilters) ([]ClientSummary, error) {
-	query := DB.Preload("IndividualDetails").
-		Preload("CorporateDetails").
-		Preload("AccountOfficer")
+	// Everything the KYC assessment reads is loaded, so the register can show
+	// each client's completeness without a query per row.
+	query := clientQuery(DB)
 
 	if filters.ClientType != "" {
 		query = query.Where("client_type = ?", strings.ToUpper(filters.ClientType))
 	}
 	if filters.Status != "" {
 		query = query.Where("onboarding_status = ?", strings.ToUpper(filters.Status))
+	}
+	if filters.Source != "" {
+		query = query.Where("onboarding_source = ?", strings.ToUpper(filters.Source))
 	}
 
 	var profiles []models.ClientProfile
@@ -89,10 +150,13 @@ func ListClients(filters ClientFilters) ([]ClientSummary, error) {
 		documentsByClient[row.ClientID] = row
 	}
 
+	today := time.Now()
 	summaries := make([]ClientSummary, 0, len(profiles))
 	for _, profile := range profiles {
+		normaliseClientDates(&profile)
 		portfolios := portfoliosByClient[profile.ClientID]
 		documents := documentsByClient[profile.ClientID]
+		kyc := AssessKyc(&profile, today)
 
 		summaries = append(summaries, ClientSummary{
 			ClientProfile:     profile,
@@ -101,205 +165,164 @@ func ListClients(filters ClientFilters) ([]ClientSummary, error) {
 			AUM:               portfolios.AUM,
 			DocumentsTotal:    documents.Total,
 			DocumentsVerified: documents.Verified,
+			KycScore:          kyc.Score,
+			KycStatus:         kyc.Status,
+			KycMissing:        kyc.Missing,
+			KycExpiring:       kyc.Expiring,
+			KycExpired:        kyc.Expired,
+			KycOutstanding:    kyc.Outstanding,
 		})
 	}
 
 	return summaries, nil
 }
 
-// GetClient returns one profile with every related record the ERD hangs off it.
-func GetClient(clientID string) (*models.ClientProfile, error) {
-	var profile models.ClientProfile
-	err := DB.Preload("IndividualDetails").
+// clientQuery preloads every record that hangs off a profile — what GetClient
+// returns and what the KYC assessment reads.
+func clientQuery(db *gorm.DB) *gorm.DB {
+	return db.Preload("IndividualDetails").
 		Preload("CorporateDetails.BeneficialOwners").
 		Preload("BankAccounts").
-		Preload("Documents").
+		Preload("Documents.Document").
 		Preload("InvestmentGoals").
 		Preload("AccountOfficer").
-		Preload("PortalUser").
-		Where("client_id = ?", clientID).
-		First(&profile).Error
+		Preload("PortalUser")
+}
 
+// loadClient reads one fully loaded profile through db, which may be a
+// transaction so the approval gate can score what is about to be committed.
+func loadClient(db *gorm.DB, clientID string) (*models.ClientProfile, error) {
+	var profile models.ClientProfile
+	err := clientQuery(db).Where("client_id = ?", clientID).First(&profile).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, NotFound("Client not found")
 		}
 		return nil, err
 	}
+	normaliseClientDates(&profile)
 	return &profile, nil
 }
 
-type CreateClientInput struct {
-	ClientType       string `json:"client_type"`
-	RiskTolerance    string `json:"risk_tolerance"`
-	OnboardingStatus string `json:"onboarding_status"`
-
-	// Individual disclosures
-	FullLegalName    string `json:"full_legal_name"`
-	IDPassportNumber string `json:"id_passport_number"`
-	DateOfBirth      string `json:"date_of_birth"`
-	Nationality      string `json:"nationality"`
-
-	// Corporate disclosures
-	CompanyName         string `json:"company_name"`
-	RegistrationNumber  string `json:"registration_number"`
-	DateOfIncorporation string `json:"date_of_incorporation"`
-
-	KRAPIN     string   `json:"kra_pin"`
-	Objectives []string `json:"objectives"`
+// GetClient returns one profile with every related record the ERD hangs off it.
+func GetClient(clientID string) (*models.ClientProfile, error) {
+	return loadClient(DB, clientID)
 }
 
-// optionalDate turns a possibly blank YYYY-MM-DD string into a nullable value,
-// since a date column cannot take an empty string.
-func optionalDate(value string) (*string, error) {
-	value = strings.TrimSpace(value)
-	if value == "" {
-		return nil, nil
+// normaliseClientDates trims the timestamp the driver hands back for each
+// date column on the form to the plain date the API documents, so a value
+// read back can be sent again unchanged.
+func normaliseClientDates(profile *models.ClientProfile) {
+	dates := []**string{&profile.DeclarationSignedOn, &profile.TermsSignedOn, &profile.DateReceived, &profile.OriginalOnboardingDate}
+	if profile.IndividualDetails != nil {
+		dates = append(dates, &profile.IndividualDetails.DateOfBirth)
 	}
-	if _, err := time.Parse("2006-01-02", value); err != nil {
-		return nil, BadRequest("Dates must be formatted YYYY-MM-DD")
+	if profile.CorporateDetails != nil {
+		dates = append(dates, &profile.CorporateDetails.DateOfIncorporation)
 	}
-	return &value, nil
+	for _, date := range dates {
+		if *date != nil {
+			trimmed := normaliseDate(**date)
+			*date = &trimmed
+		}
+	}
+	for i := range profile.Documents {
+		normaliseKycDocumentDates(&profile.Documents[i])
+	}
 }
 
-// CreateClient writes the master profile and its type-specific detail row in
-// one transaction, so a client can never exist without its disclosures.
-func CreateClient(actor *models.User, input CreateClientInput) (*models.ClientProfile, error) {
-	clientType := strings.ToUpper(strings.TrimSpace(input.ClientType))
-	if !validClientTypes[clientType] {
-		return nil, BadRequest("Client type must be INDIVIDUAL or CORPORATE")
-	}
+// ClientInput is the CLIENT ONBOARDING FORM as a request body, one field per
+// blank on the form, grouped here in the form's own order. The same shape
+// creates a client (POST) and amends one (PATCH): on an amendment a field left
+// out keeps its value on file, so a caller sends only what changed. Fields of
+// the section that does not apply to the client's type are ignored.
+type ClientInput struct {
+	// Section 1: client type — INDIVIDUAL, CORPORATE or PENSION.
+	ClientType string `json:"client_type"`
 
-	risk := strings.TrimSpace(input.RiskTolerance)
-	if risk == "" {
-		risk = "Moderate"
-	}
-	if !validRiskLevels[risk] {
-		return nil, BadRequest("Risk tolerance must be Conservative, Moderate or Aggressive")
-	}
+	// How the client is coming onto the system: NEW (the default) for a
+	// client onboarded through this form, HARD_COPY for an existing client
+	// whose paper file is being captured. A hard-copy client can carry the
+	// file number and the date they were first onboarded.
+	OnboardingSource       string `json:"onboarding_source"`
+	LegacyFileReference    string `json:"legacy_file_reference"`
+	OriginalOnboardingDate string `json:"original_onboarding_date"`
 
-	status := strings.ToUpper(strings.TrimSpace(input.OnboardingStatus))
-	if status == "" {
-		status = "PENDING"
-	}
-	if !validStatuses[status] {
-		return nil, BadRequest("Onboarding status is not recognised")
-	}
+	// Section 2: individual client details.
+	FullLegalName           string `json:"full_legal_name"`
+	DateOfBirth             string `json:"date_of_birth"`
+	Nationality             string `json:"nationality"`
+	IDPassportNumber        string `json:"id_passport_number"`
+	IssuingAuthorityAndDate string `json:"issuing_authority_and_date"`
+	ResidentialAddress      string `json:"residential_address"`
+	City                    string `json:"city"`
+	County                  string `json:"county"`
+	MailingAddress          string `json:"mailing_address"` // if different from the residential address
+	MailingCity             string `json:"mailing_city"`
+	MailingPostalCode       string `json:"mailing_postal_code"`
+	MobileNumber            string `json:"mobile_number"`
+	EmailAddress            string `json:"email_address"`
+	Occupation              string `json:"occupation"`
+	EmployerName            string `json:"employer_name"`
 
-	if clientType == "INDIVIDUAL" && strings.TrimSpace(input.FullLegalName) == "" {
-		return nil, BadRequest("Full legal name is required for an individual client")
-	}
-	if clientType == "CORPORATE" && strings.TrimSpace(input.CompanyName) == "" {
-		return nil, BadRequest("Company name is required for a corporate client")
-	}
+	// Section 3: corporate client details. For a pension scheme CompanyName is
+	// the scheme's registered name and RegistrationNumber its RBA number.
+	CompanyName               string                 `json:"company_name"`
+	RegistrationNumber        string                 `json:"registration_number"`
+	DateOfIncorporation       string                 `json:"date_of_incorporation"`
+	PlaceOfIncorporation      string                 `json:"place_of_incorporation"`
+	RegisteredOfficeAddress   string                 `json:"registered_office_address"`
+	RegisteredOfficeCity      string                 `json:"registered_office_city"`
+	RegisteredOfficeCounty    string                 `json:"registered_office_county"`
+	BusinessAddress           string                 `json:"business_address"` // if different from the registered office
+	BusinessCity              string                 `json:"business_city"`
+	BusinessPostalCode        string                 `json:"business_postal_code"`
+	PrimaryContactName        string                 `json:"primary_contact_name"`
+	PrimaryContactDesignation string                 `json:"primary_contact_designation"`
+	PrimaryContactMobile      string                 `json:"primary_contact_mobile"`
+	PrimaryContactEmail       string                 `json:"primary_contact_email"`
+	NatureOfBusiness          string                 `json:"nature_of_business"`
+	BeneficialOwners          []BeneficialOwnerInput `json:"beneficial_owners"` // directors and beneficial owners; on PATCH replaces the list
 
-	dateOfBirth, err := optionalDate(input.DateOfBirth)
-	if err != nil {
-		return nil, err
-	}
-	dateOfIncorporation, err := optionalDate(input.DateOfIncorporation)
-	if err != nil {
-		return nil, err
-	}
+	// Blanks that appear in both Section 2 and Section 3.
+	KRAPIN        string            `json:"kra_pin"`
+	SourceOfFunds string            `json:"source_of_funds"`
+	BankAccount   *BankAccountInput `json:"bank_account"` // for disbursements and withdrawals; POST only
 
-	profile := models.ClientProfile{
-		ClientID:         uuid.NewString(),
-		ClientType:       clientType,
-		RiskTolerance:    risk,
-		OnboardingStatus: status,
-		AccountOfficerID: actor.ID,
-	}
+	// Section 4: investment objectives and risk profile.
+	Objectives                   []string `json:"objectives"`      // tick all that apply; on PATCH replaces the list
+	OtherObjective               string   `json:"other_objective"` // the text behind "Other (please specify)"
+	InvestmentHorizon            string   `json:"investment_horizon"`
+	RiskTolerance                string   `json:"risk_tolerance"`
+	HasPriorInvestmentExperience *bool    `json:"has_prior_investment_experience"`
+	PriorInvestmentExperience    string   `json:"prior_investment_experience"`
 
-	err = DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Create(&profile).Error; err != nil {
-			return err
-		}
+	// Part B: declaration. The two corporate flags are ignored for an individual.
+	DeclarationAccepted          *bool  `json:"declaration_accepted"`
+	DeclarationSignatoryName     string `json:"declaration_signatory_name"`
+	DeclarationSignedOn          string `json:"declaration_signed_on"`
+	AuthorisedSignatoryConfirmed *bool  `json:"authorised_signatory_confirmed"`
+	CompanySealAffixed           *bool  `json:"company_seal_affixed"`
 
-		if clientType == "INDIVIDUAL" {
-			detail := models.ClientIndividualDetail{
-				DetailID:         uuid.NewString(),
-				ClientID:         profile.ClientID,
-				FullLegalName:    strings.TrimSpace(input.FullLegalName),
-				IDPassportNumber: strings.TrimSpace(input.IDPassportNumber),
-				DateOfBirth:      dateOfBirth,
-				Nationality:      strings.TrimSpace(input.Nationality),
-				KRAPIN:           strings.TrimSpace(input.KRAPIN),
-			}
-			if err := tx.Create(&detail).Error; err != nil {
-				return err
-			}
-		} else {
-			detail := models.ClientCorporateDetail{
-				CorporateID:         uuid.NewString(),
-				ClientID:            profile.ClientID,
-				CompanyName:         strings.TrimSpace(input.CompanyName),
-				RegistrationNumber:  strings.TrimSpace(input.RegistrationNumber),
-				DateOfIncorporation: dateOfIncorporation,
-				KRAPIN:              strings.TrimSpace(input.KRAPIN),
-			}
-			if err := tx.Create(&detail).Error; err != nil {
-				return err
-			}
-		}
+	// Part C: terms and conditions of service.
+	TermsAccepted      *bool  `json:"terms_accepted"`
+	TermsSignatoryName string `json:"terms_signatory_name"`
+	TermsSignedOn      string `json:"terms_signed_on"`
 
-		for _, objective := range input.Objectives {
-			objective = strings.TrimSpace(objective)
-			if objective == "" {
-				continue
-			}
-			goal := models.ClientInvestmentObjective{
-				ClientID:      profile.ClientID,
-				ObjectiveName: objective,
-			}
-			if err := tx.Create(&goal).Error; err != nil {
-				return err
-			}
-		}
-
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	return GetClient(profile.ClientID)
+	// Part D: bank use only. The account officer is the signed-in caller.
+	DateReceived     string `json:"date_received"`
+	Remarks          string `json:"remarks"`
+	OnboardingStatus string `json:"onboarding_status"` // ACTIVE approves, REJECTED declines
 }
 
-type UpdateClientInput struct {
-	RiskTolerance    string `json:"risk_tolerance"`
-	OnboardingStatus string `json:"onboarding_status"`
-}
-
-func UpdateClient(clientID string, input UpdateClientInput) (*models.ClientProfile, error) {
-	profile, err := GetClient(clientID)
-	if err != nil {
-		return nil, err
-	}
-
-	updates := map[string]any{}
-	if risk := strings.TrimSpace(input.RiskTolerance); risk != "" {
-		if !validRiskLevels[risk] {
-			return nil, BadRequest("Risk tolerance is not recognised")
-		}
-		updates["risk_tolerance"] = risk
-	}
-	if status := strings.ToUpper(strings.TrimSpace(input.OnboardingStatus)); status != "" {
-		if !validStatuses[status] {
-			return nil, BadRequest("Onboarding status is not recognised")
-		}
-		updates["onboarding_status"] = status
-	}
-	if len(updates) == 0 {
-		return profile, nil
-	}
-
-	if err := DB.Model(&models.ClientProfile{}).
-		Where("client_id = ?", clientID).
-		Updates(updates).Error; err != nil {
-		return nil, err
-	}
-
-	return GetClient(clientID)
+// BeneficialOwnerInput is one row of the directors / beneficial owners table.
+type BeneficialOwnerInput struct {
+	FullLegalName       string  `json:"full_legal_name"`
+	Nationality         string  `json:"nationality"`
+	KRAPIN              string  `json:"kra_pin"`
+	IDPassportNumber    string  `json:"id_passport_number"`
+	ResidentialAddress  string  `json:"residential_address"`
+	OwnershipPercentage float64 `json:"ownership_percentage"`
 }
 
 type BankAccountInput struct {
@@ -310,15 +333,246 @@ type BankAccountInput struct {
 	IsPrimary     bool   `json:"is_primary"`
 }
 
-func AddBankAccount(clientID string, input BankAccountInput) (*models.ClientBankAccount, error) {
-	if _, err := GetClient(clientID); err != nil {
+// foldChoice reduces a tick-box label to its letters and digits so the form's
+// own spelling, an enum constant and a hand-typed value all compare equal.
+func foldChoice(value string) string {
+	var folded strings.Builder
+	for _, r := range strings.ToLower(value) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			folded.WriteRune(r)
+		}
+	}
+	return folded.String()
+}
+
+// matchChoice returns the canonical spelling of value among choices.
+func matchChoice(value string, choices []string) (string, bool) {
+	key := foldChoice(value)
+	if key == "" {
+		return "", false
+	}
+	for _, choice := range choices {
+		if foldChoice(choice) == key {
+			return choice, true
+		}
+	}
+	return "", false
+}
+
+// The set* helpers apply one form blank onto its column. Each leaves the
+// column alone when the blank was not filled in, which is what lets a PATCH
+// carry only the fields that changed.
+
+func setText(dst *string, value string) {
+	if value = strings.TrimSpace(value); value != "" {
+		*dst = value
+	}
+}
+
+// setIdentifier is setText for the nullable identifiers under a unique index.
+func setIdentifier(dst **string, value string) {
+	if value = strings.TrimSpace(value); value != "" {
+		*dst = &value
+	}
+}
+
+func setDate(dst **string, value, label string) error {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return nil
+	}
+	if _, err := time.Parse("2006-01-02", value); err != nil {
+		return BadRequest(label + " must be formatted YYYY-MM-DD")
+	}
+	*dst = &value
+	return nil
+}
+
+// optionalDate turns a possibly blank YYYY-MM-DD string into a nullable value,
+// since a date column cannot take an empty string.
+func optionalDate(value string) (*string, error) {
+	var date *string
+	if err := setDate(&date, value, "Dates"); err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(input.BankName) == "" || strings.TrimSpace(input.AccountNumber) == "" {
-		return nil, BadRequest("Bank name and account number are required")
-	}
+	return date, nil
+}
 
-	account := models.ClientBankAccount{
+func setEmail(dst *string, value, label string) error {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return nil
+	}
+	if _, err := mail.ParseAddress(value); err != nil {
+		return BadRequest(label + " is not a valid email address")
+	}
+	*dst = value
+	return nil
+}
+
+func setChoice(dst *string, value string, choices []string, label string) error {
+	if strings.TrimSpace(value) == "" {
+		return nil
+	}
+	match, ok := matchChoice(value, choices)
+	if !ok {
+		return BadRequest(fmt.Sprintf("%s must be one of: %s", label, strings.Join(choices, ", ")))
+	}
+	*dst = match
+	return nil
+}
+
+func setFlag(dst *bool, value *bool) {
+	if value != nil {
+		*dst = *value
+	}
+}
+
+// applyIndividualDetails writes Section 2 onto the individual detail row.
+func applyIndividualDetails(detail *models.ClientIndividualDetail, input ClientInput) error {
+	setText(&detail.FullLegalName, input.FullLegalName)
+	if err := setDate(&detail.DateOfBirth, input.DateOfBirth, "Date of birth"); err != nil {
+		return err
+	}
+	setText(&detail.Nationality, input.Nationality)
+	setIdentifier(&detail.KRAPIN, input.KRAPIN)
+	setIdentifier(&detail.IDPassportNumber, input.IDPassportNumber)
+	setText(&detail.IssuingAuthorityAndDate, input.IssuingAuthorityAndDate)
+	setText(&detail.ResidentialAddress, input.ResidentialAddress)
+	setText(&detail.City, input.City)
+	setText(&detail.County, input.County)
+	setText(&detail.MailingAddress, input.MailingAddress)
+	setText(&detail.MailingCity, input.MailingCity)
+	setText(&detail.MailingPostalCode, input.MailingPostalCode)
+	setText(&detail.MobileNumber, input.MobileNumber)
+	if err := setEmail(&detail.EmailAddress, input.EmailAddress, "Email address"); err != nil {
+		return err
+	}
+	setText(&detail.Occupation, input.Occupation)
+	setText(&detail.EmployerName, input.EmployerName)
+	setText(&detail.SourceOfFunds, input.SourceOfFunds)
+
+	if detail.FullLegalName == "" {
+		return BadRequest("Full legal name is required for an individual client")
+	}
+	return nil
+}
+
+// applyCorporateDetails writes Section 3 onto the corporate detail row, which
+// a pension scheme shares.
+func applyCorporateDetails(detail *models.ClientCorporateDetail, input ClientInput, clientType string) error {
+	setText(&detail.CompanyName, input.CompanyName)
+	setIdentifier(&detail.RegistrationNumber, input.RegistrationNumber)
+	if err := setDate(&detail.DateOfIncorporation, input.DateOfIncorporation, "Date of incorporation"); err != nil {
+		return err
+	}
+	setText(&detail.PlaceOfIncorporation, input.PlaceOfIncorporation)
+	setIdentifier(&detail.KRAPIN, input.KRAPIN)
+	setText(&detail.RegisteredOfficeAddress, input.RegisteredOfficeAddress)
+	setText(&detail.RegisteredOfficeCity, input.RegisteredOfficeCity)
+	setText(&detail.RegisteredOfficeCounty, input.RegisteredOfficeCounty)
+	setText(&detail.BusinessAddress, input.BusinessAddress)
+	setText(&detail.BusinessCity, input.BusinessCity)
+	setText(&detail.BusinessPostalCode, input.BusinessPostalCode)
+	setText(&detail.PrimaryContactName, input.PrimaryContactName)
+	setText(&detail.PrimaryContactDesignation, input.PrimaryContactDesignation)
+	setText(&detail.PrimaryContactMobile, input.PrimaryContactMobile)
+	if err := setEmail(&detail.PrimaryContactEmail, input.PrimaryContactEmail, "Primary contact email address"); err != nil {
+		return err
+	}
+	setText(&detail.NatureOfBusiness, input.NatureOfBusiness)
+	setText(&detail.SourceOfFunds, input.SourceOfFunds)
+
+	if detail.CompanyName == "" {
+		if clientType == ClientTypePension {
+			return BadRequest("Scheme name is required for a pension client")
+		}
+		return BadRequest("Company name is required for a corporate client")
+	}
+	return nil
+}
+
+// buildBeneficialOwners turns the directors / beneficial owners table into
+// rows. Ownership is a share of the company, so no row may exceed 100% and
+// the rows together may not either; a director with no shares is 0%.
+func buildBeneficialOwners(corporateID string, inputs []BeneficialOwnerInput) ([]models.CorporateBeneficialOwner, error) {
+	owners := make([]models.CorporateBeneficialOwner, 0, len(inputs))
+	var total float64
+	for i, input := range inputs {
+		name := strings.TrimSpace(input.FullLegalName)
+		if name == "" {
+			return nil, BadRequest(fmt.Sprintf("Director/beneficial owner %d needs a full legal name", i+1))
+		}
+		if input.OwnershipPercentage < 0 || input.OwnershipPercentage > 100 {
+			return nil, BadRequest(fmt.Sprintf("Ownership percentage for %s must be between 0 and 100", name))
+		}
+		total += input.OwnershipPercentage
+		owners = append(owners, models.CorporateBeneficialOwner{
+			OwnerID:             uuid.NewString(),
+			CorporateID:         corporateID,
+			FullLegalName:       name,
+			Nationality:         strings.TrimSpace(input.Nationality),
+			KRAPIN:              strings.TrimSpace(input.KRAPIN),
+			IDPassportNumber:    strings.TrimSpace(input.IDPassportNumber),
+			ResidentialAddress:  strings.TrimSpace(input.ResidentialAddress),
+			OwnershipPercentage: input.OwnershipPercentage,
+		})
+	}
+	if total > 100.005 {
+		return nil, BadRequest("Ownership percentages of the directors/beneficial owners add up to more than 100%")
+	}
+	return owners, nil
+}
+
+// buildObjectives turns the ticked objectives into rows. "Other" carries the
+// text that specifies it; giving that text without ticking the box counts as
+// ticking it, and ticking it without the text is refused.
+func buildObjectives(clientID string, names []string, other string) ([]models.ClientInvestmentObjective, error) {
+	other = strings.TrimSpace(other)
+	seen := map[string]bool{}
+	rows := make([]models.ClientInvestmentObjective, 0, len(names)+1)
+	for _, name := range names {
+		if strings.TrimSpace(name) == "" {
+			continue
+		}
+		match, ok := matchChoice(name, investmentObjectives)
+		if !ok {
+			return nil, BadRequest(fmt.Sprintf("Investment objective %q is not on the form; choose from: %s",
+				name, strings.Join(investmentObjectives, ", ")))
+		}
+		if seen[match] {
+			continue
+		}
+		seen[match] = true
+		rows = append(rows, models.ClientInvestmentObjective{ClientID: clientID, ObjectiveName: match})
+	}
+	if other != "" && !seen[ObjectiveOther] {
+		rows = append(rows, models.ClientInvestmentObjective{ClientID: clientID, ObjectiveName: ObjectiveOther})
+	}
+	for i := range rows {
+		if rows[i].ObjectiveName != ObjectiveOther {
+			continue
+		}
+		if other == "" {
+			return nil, BadRequest("Please specify the other investment objective")
+		}
+		rows[i].Details = other
+	}
+	return rows, nil
+}
+
+// bankAccountFilledIn reports whether any blank of the bank details block was
+// completed, so an empty block sent by a form is the same as none.
+func bankAccountFilledIn(input BankAccountInput) bool {
+	return strings.TrimSpace(input.BankName) != "" || strings.TrimSpace(input.AccountName) != "" ||
+		strings.TrimSpace(input.AccountNumber) != "" || strings.TrimSpace(input.SwiftBICCode) != ""
+}
+
+func buildBankAccount(clientID string, input BankAccountInput) (*models.ClientBankAccount, error) {
+	if strings.TrimSpace(input.BankName) == "" || strings.TrimSpace(input.AccountNumber) == "" {
+		return nil, BadRequest("Bank name and account number are required for the bank account")
+	}
+	return &models.ClientBankAccount{
 		BankAccountID: uuid.NewString(),
 		ClientID:      clientID,
 		BankName:      strings.TrimSpace(input.BankName),
@@ -326,31 +580,413 @@ func AddBankAccount(clientID string, input BankAccountInput) (*models.ClientBank
 		AccountNumber: strings.TrimSpace(input.AccountNumber),
 		SwiftBICCode:  strings.TrimSpace(input.SwiftBICCode),
 		IsPrimary:     input.IsPrimary,
+	}, nil
+}
+
+// applyOnboardingProfile writes the parts every client completes — Section 4
+// (bar the objectives), the Part B declaration, the Part C terms and the Part
+// D bank-use block — onto the profile, then checks the signatures hold
+// together: a signature needs a name, and approval needs both signatures.
+func applyOnboardingProfile(profile *models.ClientProfile, input ClientInput) error {
+	corporate := profile.ClientType != ClientTypeIndividual
+
+	if err := setChoice(&profile.OnboardingSource, input.OnboardingSource, onboardingSources, "Onboarding source"); err != nil {
+		return err
 	}
-	if err := DB.Create(&account).Error; err != nil {
+	setText(&profile.LegacyFileReference, input.LegacyFileReference)
+	if err := setDate(&profile.OriginalOnboardingDate, input.OriginalOnboardingDate, "Original onboarding date"); err != nil {
+		return err
+	}
+
+	if err := setChoice(&profile.RiskTolerance, input.RiskTolerance, riskLevels, "Risk tolerance"); err != nil {
+		return err
+	}
+	if err := setChoice(&profile.InvestmentHorizon, input.InvestmentHorizon, investmentHorizons, "Investment horizon"); err != nil {
+		return err
+	}
+	setFlag(&profile.HasPriorInvestmentExperience, input.HasPriorInvestmentExperience)
+	setText(&profile.PriorInvestmentExperience, input.PriorInvestmentExperience)
+
+	setFlag(&profile.DeclarationAccepted, input.DeclarationAccepted)
+	setText(&profile.DeclarationSignatoryName, input.DeclarationSignatoryName)
+	if err := setDate(&profile.DeclarationSignedOn, input.DeclarationSignedOn, "Declaration date"); err != nil {
+		return err
+	}
+	if corporate {
+		setFlag(&profile.AuthorisedSignatoryConfirmed, input.AuthorisedSignatoryConfirmed)
+		setFlag(&profile.CompanySealAffixed, input.CompanySealAffixed)
+	}
+
+	setFlag(&profile.TermsAccepted, input.TermsAccepted)
+	setText(&profile.TermsSignatoryName, input.TermsSignatoryName)
+	// Part C is where the client consents to their data being processed and
+	// screened, so signing it is what lets a screening be run at all.
+	if profile.TermsAccepted && profile.ScreeningConsentAt == nil {
+		now := time.Now()
+		profile.ScreeningConsentAt = &now
+	}
+	if err := setDate(&profile.TermsSignedOn, input.TermsSignedOn, "Terms and conditions date"); err != nil {
+		return err
+	}
+
+	if err := setDate(&profile.DateReceived, input.DateReceived, "Date received"); err != nil {
+		return err
+	}
+	setText(&profile.Remarks, input.Remarks)
+	if err := setChoice(&profile.OnboardingStatus, input.OnboardingStatus, onboardingStatuses, "Onboarding status"); err != nil {
+		return err
+	}
+
+	if profile.DeclarationAccepted && profile.DeclarationSignatoryName == "" {
+		return BadRequest("Name of the person signing the declaration is required")
+	}
+	if profile.TermsAccepted && profile.TermsSignatoryName == "" {
+		return BadRequest("Name of the person accepting the terms and conditions is required")
+	}
+
+	// Part D approval follows Parts B and C. The check is on the status being
+	// set, not the one on file, so amending some other field of a client
+	// approved before signatures were recorded is not refused.
+	if requested, _ := matchChoice(input.OnboardingStatus, onboardingStatuses); requested == StatusActive {
+		if !profile.DeclarationAccepted || !profile.TermsAccepted {
+			return BadRequest("A client can only be approved (ACTIVE) once the declaration and the terms and conditions have been accepted")
+		}
+		if corporate && !profile.AuthorisedSignatoryConfirmed {
+			return BadRequest("A corporate client can only be approved (ACTIVE) once its signatory has confirmed they are authorised by the company")
+		}
+	}
+	return nil
+}
+
+// approving reports whether the input sets the decision to approved.
+func approving(input ClientInput) bool {
+	requested, _ := matchChoice(input.OnboardingStatus, onboardingStatuses)
+	return requested == StatusActive
+}
+
+// enforceOnboardingGate refuses to approve a new client whose file is not yet
+// good enough to take on. Two things have to hold, and both are Know Your
+// Investor: the KYC file scores at or above the threshold, and the compliance
+// screening has been run and cleared.
+//
+// It runs inside the transaction that writes the approval, on what that
+// transaction is about to commit, so the decision and the file it was made on
+// are one and the same. A hard-copy client — approved on paper before the
+// system existed — is not gated; monitoring flags their gaps.
+func enforceOnboardingGate(tx *gorm.DB, clientID string) error {
+	profile, err := loadClient(tx, clientID)
+	if err != nil {
+		return err
+	}
+	if profile.OnboardingSource == OnboardingSourceHardCopy {
+		return nil
+	}
+	if assessment := AssessKyc(profile, time.Now()); !assessment.MeetsThreshold {
+		return kycGateError(assessment)
+	}
+	return enforceScreeningGate(profile)
+}
+
+// enforceScreeningGate refuses to approve a client who has not been screened
+// and cleared. A client is screened before they are taken on, not after:
+// sanctions, PEP and adverse-media exposure is part of knowing the investor,
+// and an unscreened client is one the firm cannot say it knows.
+//
+// The case itself is run in the provider portal; this reads what the officer
+// recorded, through the same summary the portfolio gate uses, so the two can
+// never disagree about what "cleared" means.
+func enforceScreeningGate(profile *models.ClientProfile) error {
+	summary := &Eligibility{}
+	if err := fillComplianceSummary(summary, profile, time.Now()); err != nil {
+		return err
+	}
+	return screeningGateError(summary.Compliance)
+}
+
+// screeningGateError is the refusal an unscreened client draws, or nil when
+// the screening on file is good enough to take them on.
+func screeningGateError(summary ComplianceSummary) error {
+	switch {
+	case summary.Met:
+		return nil
+	case summary.State == "NONE":
+		return BadRequest("This client has not been screened. Run the sanctions, PEP and adverse-media " +
+			"case in the screening portal, record it here and clear it, then approve.")
+	case summary.Outcome == models.OutcomeRed || summary.Decision == models.DecisionDeclined:
+		return BadRequest("Compliance screening returned RED — this client cannot be approved, and there is no override")
+	default:
+		return BadRequest(complianceReason(summary) + "; a client is approved only once their screening is cleared")
+	}
+}
+
+// onboardingConflict turns a unique-index violation into a 409 naming the
+// identifier that clashed, and passes every other error through.
+func onboardingConflict(err error) error {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "23505" {
+		return err
+	}
+	switch {
+	case strings.Contains(pgErr.ConstraintName, "kra_pin"):
+		return Conflict("A client with this KRA PIN already exists")
+	case strings.Contains(pgErr.ConstraintName, "id_passport_number"):
+		return Conflict("A client with this ID/passport number already exists")
+	case strings.Contains(pgErr.ConstraintName, "registration_number"):
+		return Conflict("A client with this registration number already exists")
+	}
+	return Conflict("A client with these details already exists")
+}
+
+// CreateClient writes the onboarding form in one transaction — the master
+// profile, its type-specific disclosures, directors, objectives and bank
+// account — so a client can never exist without its disclosures.
+func CreateClient(actor *models.User, input ClientInput) (*models.ClientProfile, error) {
+	clientType := strings.ToUpper(strings.TrimSpace(input.ClientType))
+	if !validClientTypes[clientType] {
+		return nil, BadRequest("Client type must be INDIVIDUAL, CORPORATE or PENSION")
+	}
+
+	profile := models.ClientProfile{
+		ClientID:         uuid.NewString(),
+		ClientType:       clientType,
+		OnboardingSource: OnboardingSourceNew,
+		RiskTolerance:    RiskModerate,
+		OnboardingStatus: StatusPending,
+		AccountOfficerID: actor.ID,
+	}
+	if err := applyOnboardingProfile(&profile, input); err != nil {
 		return nil, err
 	}
-	return &account, nil
+
+	var (
+		individual *models.ClientIndividualDetail
+		corporate  *models.ClientCorporateDetail
+		owners     []models.CorporateBeneficialOwner
+		err        error
+	)
+	if clientType == ClientTypeIndividual {
+		individual = &models.ClientIndividualDetail{DetailID: uuid.NewString(), ClientID: profile.ClientID}
+		if err := applyIndividualDetails(individual, input); err != nil {
+			return nil, err
+		}
+	} else {
+		corporate = &models.ClientCorporateDetail{CorporateID: uuid.NewString(), ClientID: profile.ClientID}
+		if err := applyCorporateDetails(corporate, input, clientType); err != nil {
+			return nil, err
+		}
+		if owners, err = buildBeneficialOwners(corporate.CorporateID, input.BeneficialOwners); err != nil {
+			return nil, err
+		}
+	}
+
+	objectives, err := buildObjectives(profile.ClientID, input.Objectives, input.OtherObjective)
+	if err != nil {
+		return nil, err
+	}
+
+	var bankAccount *models.ClientBankAccount
+	if input.BankAccount != nil && bankAccountFilledIn(*input.BankAccount) {
+		if bankAccount, err = buildBankAccount(profile.ClientID, *input.BankAccount); err != nil {
+			return nil, err
+		}
+		bankAccount.IsPrimary = true // the account on the form is the one disbursements go to
+	}
+
+	err = DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Omit(clause.Associations).Create(&profile).Error; err != nil {
+			return err
+		}
+		if individual != nil {
+			if err := tx.Create(individual).Error; err != nil {
+				return err
+			}
+		}
+		if corporate != nil {
+			if err := tx.Omit(clause.Associations).Create(corporate).Error; err != nil {
+				return err
+			}
+			if len(owners) > 0 {
+				if err := tx.Create(&owners).Error; err != nil {
+					return err
+				}
+			}
+		}
+		if len(objectives) > 0 {
+			if err := tx.Create(&objectives).Error; err != nil {
+				return err
+			}
+		}
+		if bankAccount != nil {
+			if err := tx.Create(bankAccount).Error; err != nil {
+				return err
+			}
+		}
+		if approving(input) {
+			return enforceOnboardingGate(tx, profile.ClientID)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, onboardingConflict(err)
+	}
+
+	return GetClient(profile.ClientID)
 }
 
-type DocumentInput struct {
-	DocumentType string `json:"document_type"`
-	DocumentURL  string `json:"document_url"`
+// UpdateClient amends any part of the form after onboarding. Fields left out
+// keep their value; the beneficial owners and objectives lists are replaced
+// when sent. The client type is fixed, and bank accounts have their own route.
+func UpdateClient(clientID string, input ClientInput) (*models.ClientProfile, error) {
+	var profile models.ClientProfile
+	if err := DB.Where("client_id = ?", clientID).First(&profile).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, NotFound("Client not found")
+		}
+		return nil, err
+	}
+	if requested := strings.ToUpper(strings.TrimSpace(input.ClientType)); requested != "" && requested != profile.ClientType {
+		return nil, BadRequest("Client type cannot be changed after onboarding")
+	}
+	if err := applyOnboardingProfile(&profile, input); err != nil {
+		return nil, err
+	}
+
+	// Objectives are validated before anything is written, so a mistyped box
+	// cannot leave the profile amended and the objectives untouched.
+	var objectives []models.ClientInvestmentObjective
+	replaceObjectives := input.Objectives != nil || strings.TrimSpace(input.OtherObjective) != ""
+	if replaceObjectives {
+		var err error
+		if objectives, err = buildObjectives(clientID, input.Objectives, input.OtherObjective); err != nil {
+			return nil, err
+		}
+	}
+
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Omit(clause.Associations).Save(&profile).Error; err != nil {
+			return err
+		}
+		if replaceObjectives {
+			if err := tx.Where("client_id = ?", clientID).
+				Delete(&models.ClientInvestmentObjective{}).Error; err != nil {
+				return err
+			}
+			if len(objectives) > 0 {
+				if err := tx.Create(&objectives).Error; err != nil {
+					return err
+				}
+			}
+		}
+
+		if profile.ClientType == ClientTypeIndividual {
+			var detail models.ClientIndividualDetail
+			err := tx.Where("client_id = ?", clientID).First(&detail).Error
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				detail = models.ClientIndividualDetail{DetailID: uuid.NewString(), ClientID: clientID}
+			} else if err != nil {
+				return err
+			}
+			if err := applyIndividualDetails(&detail, input); err != nil {
+				return err
+			}
+			if err := tx.Save(&detail).Error; err != nil {
+				return err
+			}
+			if approving(input) {
+				return enforceOnboardingGate(tx, clientID)
+			}
+			return nil
+		}
+
+		var detail models.ClientCorporateDetail
+		err := tx.Where("client_id = ?", clientID).First(&detail).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			detail = models.ClientCorporateDetail{CorporateID: uuid.NewString(), ClientID: clientID}
+		} else if err != nil {
+			return err
+		}
+		if err := applyCorporateDetails(&detail, input, profile.ClientType); err != nil {
+			return err
+		}
+		if err := tx.Omit(clause.Associations).Save(&detail).Error; err != nil {
+			return err
+		}
+		if input.BeneficialOwners != nil {
+			owners, err := buildBeneficialOwners(detail.CorporateID, input.BeneficialOwners)
+			if err != nil {
+				return err
+			}
+			if err := tx.Where("corporate_id = ?", detail.CorporateID).
+				Delete(&models.CorporateBeneficialOwner{}).Error; err != nil {
+				return err
+			}
+			if len(owners) > 0 {
+				if err := tx.Create(&owners).Error; err != nil {
+					return err
+				}
+			}
+		}
+		if approving(input) {
+			return enforceOnboardingGate(tx, clientID)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, onboardingConflict(err)
+	}
+
+	return GetClient(clientID)
 }
 
-func AddDocument(clientID string, input DocumentInput) (*models.KycDocumentChecklist, error) {
+func AddBankAccount(clientID string, input BankAccountInput) (*models.ClientBankAccount, error) {
 	if _, err := GetClient(clientID); err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(input.DocumentType) == "" {
-		return nil, BadRequest("Document type is required")
+	account, err := buildBankAccount(clientID, input)
+	if err != nil {
+		return nil, err
+	}
+	if err := DB.Create(account).Error; err != nil {
+		return nil, err
+	}
+	return account, nil
+}
+
+// DocumentInput records a checklist document whose copy is held elsewhere,
+// by link. A copy to be kept in the document store is uploaded instead — see
+// UploadKycDocument.
+type DocumentInput struct {
+	DocumentType string `json:"document_type"`
+	Description  string `json:"description"`
+	DocumentURL  string `json:"document_url"`
+	ExpiresAt    string `json:"expires_at"` // YYYY-MM-DD; blank for a document that does not expire
+}
+
+func AddDocument(clientID string, input DocumentInput) (*models.KycDocumentChecklist, error) {
+	profile, err := getClientProfile(clientID)
+	if err != nil {
+		return nil, err
+	}
+	documentType, err := matchKycDocumentType(profile.ClientType, input.DocumentType)
+	if err != nil {
+		return nil, err
+	}
+	description := strings.TrimSpace(input.Description)
+	if documentType == KycDocOther && description == "" {
+		return nil, BadRequest("Say what the document is when the type is Other")
+	}
+	expiresAt, err := optionalDate(input.ExpiresAt)
+	if err != nil {
+		return nil, err
 	}
 
 	document := models.KycDocumentChecklist{
 		ChecklistID:  uuid.NewString(),
 		ClientID:     clientID,
-		DocumentType: strings.TrimSpace(input.DocumentType),
+		DocumentType: documentType,
+		Description:  description,
 		DocumentURL:  strings.TrimSpace(input.DocumentURL),
+		ExpiresAt:    expiresAt,
 	}
 	if err := DB.Create(&document).Error; err != nil {
 		return nil, err
@@ -384,38 +1020,36 @@ func VerifyDocument(actor *models.User, clientID, checklistID string) (*models.K
 	return &document, nil
 }
 
-// SetObjectives replaces the client's investment objectives.
-func SetObjectives(clientID string, names []string) ([]models.ClientInvestmentObjective, error) {
+// SetObjectives replaces the client's ticked investment objectives; other is
+// the text behind "Other (please specify)".
+func SetObjectives(clientID string, names []string, other string) ([]models.ClientInvestmentObjective, error) {
 	if _, err := GetClient(clientID); err != nil {
 		return nil, err
 	}
+	objectives, err := buildObjectives(clientID, names, other)
+	if err != nil {
+		return nil, err
+	}
 
-	err := DB.Transaction(func(tx *gorm.DB) error {
+	err = DB.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Where("client_id = ?", clientID).
 			Delete(&models.ClientInvestmentObjective{}).Error; err != nil {
 			return err
 		}
-		for _, name := range names {
-			name = strings.TrimSpace(name)
-			if name == "" {
-				continue
-			}
-			goal := models.ClientInvestmentObjective{ClientID: clientID, ObjectiveName: name}
-			if err := tx.Create(&goal).Error; err != nil {
-				return err
-			}
+		if len(objectives) == 0 {
+			return nil
 		}
-		return nil
+		return tx.Create(&objectives).Error
 	})
 	if err != nil {
 		return nil, err
 	}
 
-	var objectives []models.ClientInvestmentObjective
-	if err := DB.Where("client_id = ?", clientID).Find(&objectives).Error; err != nil {
+	var saved []models.ClientInvestmentObjective
+	if err := DB.Where("client_id = ?", clientID).Order("objective_name").Find(&saved).Error; err != nil {
 		return nil, err
 	}
-	return objectives, nil
+	return saved, nil
 }
 
 func clientDisplayName(profile models.ClientProfile) string {

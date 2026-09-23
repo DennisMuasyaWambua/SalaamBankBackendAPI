@@ -133,6 +133,14 @@ func Authenticate(next http.Handler) http.Handler {
 			return
 		}
 
+		// Checked per request for the same reason permissions are: a suspension
+		// has to bite on the very next call, not when the token expires.
+		if user.IsSuspended() {
+			slog.Warn("Suspended account refused", "user", user.Email)
+			writeJSON(w, http.StatusUnauthorized, services.SuspendedAccountMessage)
+			return
+		}
+
 		ctx := context.WithValue(r.Context(), userContextKey, user)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})

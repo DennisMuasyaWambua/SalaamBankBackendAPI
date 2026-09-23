@@ -39,13 +39,13 @@ func RegisterUser(name, email, password string) (*models.User, error) {
 	email = NormalizeEmail(email)
 
 	if name == "" {
-		return nil, BadRequest("Name is required")
+		return nil, errors.New("Name is required")
 	}
 	if !IsStaffEmail(email) {
-		return nil, BadRequest("Registration is limited to " + StaffEmailDomain() + " addresses")
+		return nil, errors.New("Registration is limited to " + StaffEmailDomain() + " addresses")
 	}
 	if len(password) < 8 {
-		return nil, BadRequest("Password must be at least 8 characters")
+		return nil, errors.New("Password must be at least 8 characters")
 	}
 
 	var existing models.User
@@ -94,11 +94,14 @@ func AuthenticateUser(email, password string) (*models.User, error) {
 	}
 
 	if user.Provider != models.ProviderLocal {
-		return nil, BadRequest("This account signs in with " + user.Provider + ". Use the single sign-on button.")
+		return nil, errors.New("This account signs in with " + user.Provider + ". Use the single sign-on button.")
 	}
 
 	if err := bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(password)); err != nil {
 		return nil, Unauthorized("Invalid email or password")
+	}
+	if user.IsSuspended() {
+		return nil, Forbidden(SuspendedAccountMessage)
 	}
 
 	touchLastLogin(&user)
@@ -118,6 +121,9 @@ func UpsertOAuthUser(provider, providerID, name, email string) (*models.User, er
 
 	switch {
 	case err == nil:
+		if user.IsSuspended() {
+			return nil, Forbidden(SuspendedAccountMessage)
+		}
 		// Adopt an existing account the first time it signs in with the provider.
 		updates := map[string]any{"provider": provider, "provider_id": providerID}
 		if strings.TrimSpace(user.Name) == "" && name != "" {

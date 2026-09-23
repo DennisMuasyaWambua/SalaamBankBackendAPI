@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "Salaam Fund Management API",
-    "description": "Fund management service for Salaam Investment Bank.\n\n## Getting started\n\n1. Set the `staffEmail` and `password` collection variables.\n2. Run **Authentication > Login**. Its test script stores the bearer token in the `token` variable, and every other request inherits it.\n3. Run **Clients > Create client**, then **Portfolios > Create portfolio**, then **Orders > Create order** \u2014 each stores the id it creates, so follow-up requests work without editing anything.\n\n## Authorisation\n\nEvery request notes the permission its caller's role must grant. A valid token with the wrong role returns 403, not 401. Permissions are re-read on every request, so a role change takes effect without signing in again.\n\n## Segregation of duties\n\nCheck and Approve will refuse if the same account raised the order. That is deliberate, not a bug \u2014 sign in as a second user to walk an order through the chain.",
+    "description": "Fund management service for Salaam Investment Bank.\n\n## Getting started\n\n1. Set the `staffEmail` and `password` collection variables.\n2. Run **Authentication > Login**. Its test script stores the bearer token in the `token` variable, and every other request inherits it.\n3. Run **Clients > Create client**, then **Portfolios > Create portfolio**, then **Orders > Create order** — each stores the id it creates, so follow-up requests work without editing anything.\n\n## Authorisation\n\nEvery request notes the permission its caller's role must grant. A valid token with the wrong role returns 403, not 401. Permissions are re-read on every request, so a role change takes effect without signing in again.\n\n## Segregation of duties\n\nCheck and Approve will refuse if the same account raised the order. That is deliberate, not a bug — sign in as a second user to walk an order through the chain.\n\n## Risk and the portfolio gate\n\nA client cannot hold a portfolio until three things hold: the KYC file is at or above the threshold in the risk appetite register, the compliance screening is current and cleared, and the financial assessment is reviewed and covers the placement. **Compliance Risk > Eligibility for a placement** shows exactly which of the three is outstanding.\n\nA historical client — one whose file came from hard copy — is outside that gate, because KYC was never a requirement for them. Their eligibility comes back `advisory: true`: the same rows are shown, and nothing is enforced.\n\nThe two risk assessments have different owners on purpose. Compliance screens the entity and decides on it; the Accountant prepares the books assessment and the Finance Manager reviews it. Neither rates the other's risk, and the client's overall rating is the worse of the two, never an average.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -62,6 +62,54 @@
     },
     {
       "key": "transactionId",
+      "value": ""
+    },
+    {
+      "key": "roleId",
+      "value": ""
+    },
+    {
+      "key": "custodianId",
+      "value": ""
+    },
+    {
+      "key": "documentId",
+      "value": ""
+    },
+    {
+      "key": "riskAppetiteVersionId",
+      "value": ""
+    },
+    {
+      "key": "riskLimitId",
+      "value": ""
+    },
+    {
+      "key": "screeningId",
+      "value": ""
+    },
+    {
+      "key": "assessmentId",
+      "value": ""
+    },
+    {
+      "key": "kycExceptionId",
+      "value": ""
+    },
+    {
+      "key": "assetClassId",
+      "value": ""
+    },
+    {
+      "key": "ipsDocumentId",
+      "value": ""
+    },
+    {
+      "key": "fundId",
+      "value": ""
+    },
+    {
+      "key": "valuationId",
       "value": ""
     }
   ],
@@ -220,7 +268,7 @@
                 "microsoft"
               ]
             },
-            "description": "Browser navigation, not an API call \u2014 open this URL in a browser. Sets a CSRF state cookie and redirects to Entra ID with a domain hint for the staff domain."
+            "description": "Browser navigation, not an API call — open this URL in a browser. Sets a CSRF state cookie and redirects to Entra ID with a domain hint for the staff domain."
           },
           "response": []
         },
@@ -271,7 +319,7 @@
                 "exchange"
               ]
             },
-            "description": "Single-use code, valid two minutes, issued by the OAuth callback. Normally redeemed by the frontend server over a back channel rather than by hand \u2014 it exists so the bearer token never travels in a URL."
+            "description": "Single-use code, valid two minutes, issued by the OAuth callback. Normally redeemed by the frontend server over a back channel rather than by hand — it exists so the bearer token never travels in a URL."
           },
           "response": []
         }
@@ -297,6 +345,31 @@
               ]
             },
             "description": "Executive figures aggregated from live portfolio, client and order data. Requires `dashboard:read`."
+          },
+          "response": []
+        },
+        {
+          "name": "Global search",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/search?q=acme",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "search"
+              ],
+              "query": [
+                {
+                  "key": "q",
+                  "value": "acme"
+                }
+              ]
+            },
+            "description": "Returns only the groups the caller's role may read: clients, portfolios, custodians, orders, transactions, users. Five hits per group, two-character minimum."
           },
           "response": []
         }
@@ -364,7 +437,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"client_type\": \"INDIVIDUAL\",\n  \"risk_tolerance\": \"Moderate\",\n  \"onboarding_status\": \"ACTIVE\",\n  \"full_legal_name\": \"Amina Yusuf\",\n  \"id_passport_number\": \"31234567\",\n  \"date_of_birth\": \"1988-04-12\",\n  \"nationality\": \"Kenyan\",\n  \"kra_pin\": \"A012345678Z\",\n  \"objectives\": [\"Capital Preservation\", \"Income\"]\n}",
+              "raw": "{\n  \"client_type\": \"INDIVIDUAL\",\n  \"full_legal_name\": \"Amina Yusuf\",\n  \"date_of_birth\": \"1988-04-12\",\n  \"nationality\": \"Kenyan\",\n  \"kra_pin\": \"A012345678Z\",\n  \"id_passport_number\": \"31234567\",\n  \"issuing_authority_and_date\": \"Registrar of Persons, 2010-03-01\",\n  \"residential_address\": \"12 Riverside Drive\",\n  \"city\": \"Nairobi\",\n  \"county\": \"Nairobi\",\n  \"mailing_address\": \"P.O. Box 100\",\n  \"mailing_city\": \"Nairobi\",\n  \"mailing_postal_code\": \"00100\",\n  \"mobile_number\": \"+254700000000\",\n  \"email_address\": \"amina.yusuf@example.com\",\n  \"occupation\": \"Engineer\",\n  \"employer_name\": \"Acme Ltd\",\n  \"source_of_funds\": \"Salary\",\n  \"bank_account\": {\n    \"bank_name\": \"NCBA\",\n    \"account_name\": \"Amina Yusuf\",\n    \"account_number\": \"1234567890\",\n    \"swift_bic_code\": \"CBAFKENX\"\n  },\n  \"objectives\": [\n    \"Capital Growth\",\n    \"Income Generation\",\n    \"Other\"\n  ],\n  \"other_objective\": \"Hajj savings\",\n  \"investment_horizon\": \"LONG_TERM\",\n  \"risk_tolerance\": \"Moderate\",\n  \"has_prior_investment_experience\": true,\n  \"prior_investment_experience\": \"Unit trusts since 2019\",\n  \"declaration_accepted\": true,\n  \"declaration_signatory_name\": \"Amina Yusuf\",\n  \"declaration_signed_on\": \"2026-09-21\",\n  \"terms_accepted\": true,\n  \"terms_signatory_name\": \"Amina Yusuf\",\n  \"terms_signed_on\": \"2026-09-21\",\n  \"date_received\": \"2026-09-21\",\n  \"remarks\": \"All documents on the checklist received\",\n  \"onboarding_status\": \"ACTIVE\"\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -381,7 +454,7 @@
                 "clients"
               ]
             },
-            "description": "Writes the master profile and its individual disclosures in one transaction, so a client never exists without them. The caller becomes the account officer. Requires `clients:write`."
+            "description": "Captures the whole CLIENT ONBOARDING FORM for an individual in one call: Section 2, the bank account, Section 4, the Part B declaration, the Part C terms and the Part D decision. Only full_legal_name is mandatory. Requires clients:write."
           },
           "response": []
         },
@@ -410,7 +483,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"client_type\": \"CORPORATE\",\n  \"risk_tolerance\": \"Conservative\",\n  \"onboarding_status\": \"PENDING\",\n  \"company_name\": \"ABC Pension Scheme\",\n  \"registration_number\": \"CPR-2019-0041\",\n  \"kra_pin\": \"P051234567X\"\n}",
+              "raw": "{\n  \"client_type\": \"CORPORATE\",\n  \"company_name\": \"ABC Holdings Ltd\",\n  \"registration_number\": \"CPR-2019-0041\",\n  \"date_of_incorporation\": \"2019-05-01\",\n  \"place_of_incorporation\": \"Nairobi\",\n  \"kra_pin\": \"P051234567X\",\n  \"registered_office_address\": \"ABC House, Waiyaki Way\",\n  \"registered_office_city\": \"Nairobi\",\n  \"registered_office_county\": \"Nairobi\",\n  \"business_address\": \"Plot 5, Nyali\",\n  \"business_city\": \"Mombasa\",\n  \"business_postal_code\": \"80100\",\n  \"primary_contact_name\": \"Ali Hassan\",\n  \"primary_contact_designation\": \"Finance Director\",\n  \"primary_contact_mobile\": \"+254711111111\",\n  \"primary_contact_email\": \"ali.hassan@abcholdings.example\",\n  \"nature_of_business\": \"Logistics\",\n  \"source_of_funds\": \"Business income\",\n  \"bank_account\": {\n    \"bank_name\": \"Gulf African Bank\",\n    \"account_name\": \"ABC Holdings Ltd\",\n    \"account_number\": \"0011223344\",\n    \"swift_bic_code\": \"GAFRKENA\"\n  },\n  \"beneficial_owners\": [\n    {\n      \"full_legal_name\": \"Ali Hassan\",\n      \"nationality\": \"Kenyan\",\n      \"kra_pin\": \"A011111111A\",\n      \"id_passport_number\": \"22334455\",\n      \"residential_address\": \"Nyali, Mombasa\",\n      \"ownership_percentage\": 60\n    },\n    {\n      \"full_legal_name\": \"Fatma Omar\",\n      \"nationality\": \"Kenyan\",\n      \"kra_pin\": \"A022222222B\",\n      \"id_passport_number\": \"33445566\",\n      \"residential_address\": \"Kilimani, Nairobi\",\n      \"ownership_percentage\": 40\n    }\n  ],\n  \"objectives\": [\n    \"Capital Preservation\",\n    \"Income Generation\"\n  ],\n  \"investment_horizon\": \"MEDIUM_TERM\",\n  \"risk_tolerance\": \"Conservative\",\n  \"has_prior_investment_experience\": false,\n  \"declaration_accepted\": true,\n  \"declaration_signatory_name\": \"Ali Hassan\",\n  \"declaration_signed_on\": \"2026-09-21\",\n  \"authorised_signatory_confirmed\": true,\n  \"company_seal_affixed\": true,\n  \"terms_accepted\": true,\n  \"terms_signatory_name\": \"Ali Hassan\",\n  \"terms_signed_on\": \"2026-09-21\",\n  \"date_received\": \"2026-09-21\",\n  \"onboarding_status\": \"PENDING\"\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -427,7 +500,99 @@
                 "clients"
               ]
             },
-            "description": "Requires `clients:write`."
+            "description": "Section 3 with directors / beneficial owners, plus Section 4 and Parts B–D. Only company_name is mandatory. Left PENDING here; the Update request approves it. Requires clients:write."
+          },
+          "response": []
+        },
+        {
+          "name": "Create client (pension)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const ok = pm.response.code >= 200 && pm.response.code < 300;",
+                  "pm.test('request succeeded', () => pm.expect(ok).to.be.true);",
+                  "if (ok) { pm.collectionVariables.set('clientId', pm.response.json().client_id); }"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"client_type\": \"PENSION\",\n  \"company_name\": \"Salaam Staff Pension Scheme\",\n  \"registration_number\": \"RBA/SCH/01234\",\n  \"kra_pin\": \"P051234568Y\",\n  \"registered_office_address\": \"Salaam House, Nairobi\",\n  \"registered_office_city\": \"Nairobi\",\n  \"registered_office_county\": \"Nairobi\",\n  \"primary_contact_name\": \"Trustee Chair\",\n  \"primary_contact_designation\": \"Chairperson, Board of Trustees\",\n  \"primary_contact_email\": \"trustees@example.com\",\n  \"nature_of_business\": \"Retirement benefits scheme\",\n  \"source_of_funds\": \"Member and sponsor contributions\",\n  \"objectives\": [\n    \"Capital Preservation\",\n    \"Income Generation\"\n  ],\n  \"investment_horizon\": \"LONG_TERM\",\n  \"risk_tolerance\": \"Conservative\",\n  \"onboarding_status\": \"PENDING\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/clients",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "clients"
+              ]
+            },
+            "description": "A pension scheme keeps its disclosures on the corporate detail record: company_name is the scheme's registered name and registration_number its RBA number. Requires clients:write."
+          },
+          "response": []
+        },
+        {
+          "name": "Capture pre-existing client (hard-copy file)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const ok = pm.response.code >= 200 && pm.response.code < 300;",
+                  "pm.test('request succeeded', () => pm.expect(ok).to.be.true);",
+                  "if (ok) { pm.collectionVariables.set('clientId', pm.response.json().client_id); }"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"client_type\": \"CORPORATE\",\n  \"onboarding_source\": \"HARD_COPY\",\n  \"legacy_file_reference\": \"HC-0042\",\n  \"original_onboarding_date\": \"2015-03-09\",\n  \"company_name\": \"Legacy Files Ltd\",\n  \"registration_number\": \"CPR-2015-0042\",\n  \"kra_pin\": \"P051234569Z\",\n  \"primary_contact_name\": \"Ali Hassan\",\n  \"primary_contact_mobile\": \"+254711111112\",\n  \"beneficial_owners\": [\n    {\n      \"full_legal_name\": \"Ali Hassan\",\n      \"ownership_percentage\": 100\n    }\n  ],\n  \"risk_tolerance\": \"Conservative\",\n  \"declaration_accepted\": true,\n  \"declaration_signatory_name\": \"Ali Hassan\",\n  \"authorised_signatory_confirmed\": true,\n  \"terms_accepted\": true,\n  \"terms_signatory_name\": \"Ali Hassan\",\n  \"onboarding_status\": \"ACTIVE\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/clients",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "clients"
+              ]
+            },
+            "description": "A client who was onboarded on paper before the system existed. onboarding_source HARD_COPY with the file number and original onboarding date; may be captured ACTIVE without scans (the 98% KYC gate applies to NEW clients only) — KYC monitoring then flags whatever the file is missing. Requires clients:write."
           },
           "response": []
         },
@@ -463,7 +628,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"risk_tolerance\": \"Aggressive\",\n  \"onboarding_status\": \"ACTIVE\"\n}",
+              "raw": "{\n  \"nature_of_business\": \"Logistics and warehousing\",\n  \"risk_tolerance\": \"Aggressive\",\n  \"declaration_accepted\": true,\n  \"declaration_signatory_name\": \"Ali Hassan\",\n  \"declaration_signed_on\": \"2026-09-21\",\n  \"authorised_signatory_confirmed\": true,\n  \"terms_accepted\": true,\n  \"terms_signatory_name\": \"Ali Hassan\",\n  \"terms_signed_on\": \"2026-09-21\",\n  \"remarks\": \"Approved after board resolution received\",\n  \"onboarding_status\": \"ACTIVE\"\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -481,7 +646,7 @@
                 "{{clientId}}"
               ]
             },
-            "description": "Requires `clients:write`."
+            "description": "Same body as onboarding; fields left out keep their value. Approving (ACTIVE) is refused until the declaration and terms are accepted — and, for a corporate, the signatory's authorisation is confirmed. Requires clients:write."
           },
           "response": []
         },
@@ -521,7 +686,28 @@
           "response": []
         },
         {
-          "name": "Add KYC document",
+          "name": "List KYC documents",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/clients/{{clientId}}/documents",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "clients",
+                "{{clientId}}",
+                "documents"
+              ]
+            },
+            "description": "The client's Part D checklist with the copy on file for each item. Requires clients:read."
+          },
+          "response": []
+        },
+        {
+          "name": "Upload KYC document (file)",
           "event": [
             {
               "listen": "test",
@@ -537,6 +723,55 @@
           ],
           "request": {
             "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "file",
+                  "type": "file",
+                  "src": "",
+                  "description": "The scanned copy"
+                },
+                {
+                  "key": "document_type",
+                  "value": "KRA PIN Certificate",
+                  "type": "text"
+                },
+                {
+                  "key": "description",
+                  "value": "",
+                  "type": "text",
+                  "description": "Which director, or what an Other document is"
+                },
+                {
+                  "key": "expires_at",
+                  "value": "",
+                  "type": "text",
+                  "description": "YYYY-MM-DD when the copy stops being current (ID expiry, CR12 stale date); blank if it does not expire"
+                }
+              ]
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/clients/{{clientId}}/documents",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "clients",
+                "{{clientId}}",
+                "documents"
+              ]
+            },
+            "description": "Files a copy of a Part D checklist document against the client. Multipart: a file part (PDF, Word, Excel, PNG or JPEG, 20 MB max), document_type and, for a director's ID or an Other document, a description. Individual checklist: KRA PIN Certificate, National ID / Passport, Other. Corporate/pension: KRA PIN Certificate, CR12, Director / Beneficial Owner ID, Other. Stores the checklist id in checklistId. Requires clients:write."
+          },
+          "response": []
+        },
+        {
+          "name": "Record KYC document held elsewhere (link)",
+          "request": {
+            "method": "POST",
             "header": [
               {
                 "key": "Content-Type",
@@ -545,7 +780,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"document_type\": \"National ID\",\n  \"document_url\": \"https://files.internal/kyc/id.pdf\"\n}",
+              "raw": "{\n  \"document_type\": \"CR12\",\n  \"description\": \"\",\n  \"document_url\": \"https://files.internal/kyc/cr12.pdf\"\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -564,7 +799,110 @@
                 "documents"
               ]
             },
-            "description": "Requires `clients:write`."
+            "description": "Records a checklist item whose copy is held elsewhere, by link. Same document_type rules as the upload. Requires clients:write."
+          },
+          "response": []
+        },
+        {
+          "name": "Download KYC document",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/clients/{{clientId}}/documents/{{checklistId}}/download",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "clients",
+                "{{clientId}}",
+                "documents",
+                "{{checklistId}}",
+                "download"
+              ]
+            },
+            "description": "Streams the uploaded copy as an attachment. 404 for an item recorded by link. Requires clients:read."
+          },
+          "response": []
+        },
+        {
+          "name": "Preview KYC document (inline)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/clients/{{clientId}}/documents/{{checklistId}}/preview",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "clients",
+                "{{clientId}}",
+                "documents",
+                "{{checklistId}}",
+                "preview"
+              ]
+            },
+            "description": "A PDF, PNG or JPEG served inline for the client screen's viewer; other types download. Requires clients:read."
+          },
+          "response": []
+        },
+        {
+          "name": "Correct KYC document (expiry / description)",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"expires_at\": \"2031-01-01\",\n  \"description\": \"\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/clients/{{clientId}}/documents/{{checklistId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "clients",
+                "{{clientId}}",
+                "documents",
+                "{{checklistId}}"
+              ]
+            },
+            "description": "Amends a copy's expiry or description; expires_at \"none\" clears it. Requires clients:write."
+          },
+          "response": []
+        },
+        {
+          "name": "Client KYC assessment",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/clients/{{clientId}}/kyc",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "clients",
+                "{{clientId}}",
+                "kyc"
+              ]
+            },
+            "description": "The file scored against the KYC checklist — every requirement, the score against the 98% threshold, and open alerts. Requires clients:read."
           },
           "response": []
         },
@@ -592,6 +930,28 @@
           "response": []
         },
         {
+          "name": "Remove KYC document",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/clients/{{clientId}}/documents/{{checklistId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "clients",
+                "{{clientId}}",
+                "documents",
+                "{{checklistId}}"
+              ]
+            },
+            "description": "Removes the item and its uploaded copy. A verified item is refused (409). Requires clients:write."
+          },
+          "response": []
+        },
+        {
           "name": "Set investment objectives",
           "request": {
             "method": "PUT",
@@ -603,7 +963,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"objectives\": [\"Capital Preservation\", \"Income\", \"Growth\"]\n}",
+              "raw": "{\n  \"objectives\": [\n    \"Capital Preservation\",\n    \"Diversification\",\n    \"Other\"\n  ],\n  \"other_objective\": \"Hajj savings\"\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -622,14 +982,980 @@
                 "objectives"
               ]
             },
-            "description": "Replaces the whole set. Requires `clients:write`."
+            "description": "Replaces Section 4's ticked objectives. other_objective is the text behind \"Other (please specify)\". Requires clients:write."
           },
           "response": []
         }
       ]
     },
     {
-      "name": "Portfolios",
+      "name": "KYC Monitoring",
+      "description": "Completeness of every client's file, the alerts the daily sweep raises for missing, expiring and expired documents, and a way to run the sweep now.",
+      "item": [
+        {
+          "name": "KYC monitor",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/kyc/monitor?source=&status=",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "kyc",
+                "monitor"
+              ],
+              "query": [
+                {
+                  "key": "source",
+                  "value": "",
+                  "description": "NEW or HARD_COPY"
+                },
+                {
+                  "key": "status",
+                  "value": "",
+                  "description": "COMPLETE, INCOMPLETE or EXPIRED"
+                }
+              ]
+            },
+            "description": "Every client not declined, scored. Requires clients:read."
+          },
+          "response": []
+        },
+        {
+          "name": "KYC alerts",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/kyc/alerts?include_resolved=false",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "kyc",
+                "alerts"
+              ],
+              "query": [
+                {
+                  "key": "include_resolved",
+                  "value": "false"
+                },
+                {
+                  "key": "client_id",
+                  "value": "",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Open alerts, newest first. Requires clients:read."
+          },
+          "response": []
+        },
+        {
+          "name": "Run KYC sweep now",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/kyc/alerts/run",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "kyc",
+                "alerts",
+                "run"
+              ]
+            },
+            "description": "Runs the daily monitoring sweep immediately and reports what it raised, resolved and emailed. Requires clients:verify_kyc."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Risk Appetite",
+      "description": "The Board's Risk Appetite Statement held as data. Every threshold the platform enforces is a row here rather than a constant in code. Editing works on a draft; the published version the gates read is never edited in place.",
+      "item": [
+        {
+          "name": "Current register",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/risk-appetite?version=current",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "risk-appetite"
+              ],
+              "query": [
+                {
+                  "key": "version",
+                  "value": "current",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Limits grouped by risk category, in the order the statement lists them. `version` also takes `draft` or a version id. Requires `risk_appetite:read`."
+          },
+          "response": []
+        },
+        {
+          "name": "Version history",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/risk-appetite/versions",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "risk-appetite",
+                "versions"
+              ]
+            },
+            "description": "Newest first. Requires `risk_appetite:read`."
+          },
+          "response": []
+        },
+        {
+          "name": "Dashboard",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/risk-appetite/dashboard",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "risk-appetite",
+                "dashboard"
+              ]
+            },
+            "description": "Every limit with its latest measurement and whether it is within appetite, at its early warning, or breached. Requires `risk_appetite:read`."
+          },
+          "response": []
+        },
+        {
+          "name": "Open a draft",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/risk-appetite/draft",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "risk-appetite",
+                "draft"
+              ]
+            },
+            "description": "Copies the published limits into an editable draft, and stores its id in `riskAppetiteVersionId`. Returns the existing draft when one is already open. Requires `risk_appetite:write`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const ok = pm.response.code === 200;",
+                  "pm.test('open a draft', () => pm.expect(ok).to.be.true);",
+                  "if (ok) { pm.collectionVariables.set('riskAppetiteVersionId', pm.response.json().id); }"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Edit a limit",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/risk-appetite/limits/{{riskLimitId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "risk-appetite",
+                "limits",
+                "{{riskLimitId}}"
+              ]
+            },
+            "description": "Operator, unit and basis are fixed per code, so only the figure, its early warning and the ownership fields can change. A figure outside the limit's guard range is refused, and raising a zero-tolerance limit needs an Administrator and a note. Requires `risk_appetite:write`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"value\": 95,\n  \"notes\": \"Lowered for the pilot cohort, per the Board review.\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Publish the draft",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/risk-appetite/versions/{{riskAppetiteVersionId}}/publish",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "risk-appetite",
+                "versions",
+                "{{riskAppetiteVersionId}}",
+                "publish"
+              ]
+            },
+            "description": "A material change needs formal Board approval, so the minute reference and the date are both required. Requires `risk_appetite:publish`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"board_approval_ref\": \"BRD/2026/014\",\n  \"board_approved_on\": \"2026-09-15\",\n  \"effective_from\": \"2026-10-01\",\n  \"change_summary\": \"KYC activation threshold lowered to 95% for the pilot cohort.\",\n  \"overall_appetite\": \"Moderate\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Record a measurement",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/risk-appetite/measurements",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "risk-appetite",
+                "measurements"
+              ]
+            },
+            "description": "For the figures that come from outside the platform. The status against the limit is worked out on the way in. Requires `risk_appetite:write`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"limit_code\": \"SINGLE_COUNTERPARTY_MAX\",\n  \"as_of\": \"2026-09-30\",\n  \"measured_value\": 18.4,\n  \"note\": \"From the custodian statement.\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Compliance Risk",
+      "description": "Sanctions, PEP and adverse-media screening. The case is run in the provider portal and recorded here, so these requests write down what a person found. A client cannot hold a portfolio without a current cleared screening, and a confirmed match can never be cleared.",
+      "item": [
+        {
+          "name": "Eligibility for a placement",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/clients/{{clientId}}/eligibility?placement=20000000",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "clients",
+                "{{clientId}}",
+                "eligibility"
+              ],
+              "query": [
+                {
+                  "key": "placement",
+                  "value": "20000000",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "The gate's verdict: the KYC file against the threshold in the risk appetite register, a current cleared screening, and a reviewed financial assessment covering the placement. A historical client comes back `advisory: true` with nothing enforced. Requires `clients:read`."
+          },
+          "response": []
+        },
+        {
+          "name": "Screening queue",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/risk/compliance-queue?state=NEEDS_DECISION",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "risk",
+                "compliance-queue"
+              ],
+              "query": [
+                {
+                  "key": "state",
+                  "value": "NEEDS_DECISION",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Where every client stands. Requires `compliance_risk:read`."
+          },
+          "response": []
+        },
+        {
+          "name": "Screenings for a client",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/clients/{{clientId}}/screenings",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "clients",
+                "{{clientId}}",
+                "screenings"
+              ]
+            },
+            "description": "Newest first. Requires `compliance_risk:read`."
+          },
+          "response": []
+        },
+        {
+          "name": "Start a screening",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/clients/{{clientId}}/screenings",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "clients",
+                "{{clientId}}",
+                "screenings"
+              ]
+            },
+            "description": "Opens a record covering the entity and every director, returns the sheet of what to key into the portal, and stores the id in `screeningId`. Refused where the client has not signed the data-processing consent. Requires `compliance_risk:screen`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const ok = pm.response.code === 201;",
+                  "pm.test('start a screening', () => pm.expect(ok).to.be.true);",
+                  "if (ok) { pm.collectionVariables.set('screeningId', pm.response.json().id); }"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get a screening",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/screenings/{{screeningId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "screenings",
+                "{{screeningId}}"
+              ]
+            },
+            "description": "Requires `compliance_risk:read`."
+          },
+          "response": []
+        },
+        {
+          "name": "Record the portal findings",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/screenings/{{screeningId}}/findings",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "screenings",
+                "{{screeningId}}",
+                "findings"
+              ]
+            },
+            "description": "The case outcome, score and hit counts are rolled up from the subjects, with the worst subject deciding the case. The portal case id is unique across clients. Replace the subject ids with the ones from Start a screening. Requires `compliance_risk:screen`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"portal_case_id\": \"PS.00035898104\",\n  \"screened_on\": \"2026-09-20\",\n  \"case_status\": \"Amber\",\n  \"composite_application_status\": \"Needs Review\",\n  \"summary\": \"One director matched a PEP list; no sanctions hits.\",\n  \"subjects\": [\n    {\n      \"subject_id\": \"REPLACE-WITH-SUBJECT-ID\",\n      \"status\": \"Amber\",\n      \"score\": 4,\n      \"hits_pep\": 1,\n      \"note\": \"Former county official, 2017-2022.\"\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "File the portal report",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/screenings/{{screeningId}}/evidence",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "screenings",
+                "{{screeningId}}",
+                "evidence"
+              ]
+            },
+            "description": "The portal PDF is the evidence of record and is required before the screening can be completed. Requires `compliance_risk:screen`.",
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "file",
+                  "type": "file",
+                  "src": []
+                },
+                {
+                  "key": "kind",
+                  "value": "REPORT",
+                  "type": "text"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Complete the screening",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/screenings/{{screeningId}}/complete",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "screenings",
+                "{{screeningId}}",
+                "complete"
+              ]
+            },
+            "description": "Fixes the outcome and sets the validity window from the screening validity limit in the register. Requires `compliance_risk:screen`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Decide the case",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/screenings/{{screeningId}}/decision",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "screenings",
+                "{{screeningId}}",
+                "decision"
+              ]
+            },
+            "description": "Clearing is what lets the client hold a portfolio. A confirmed match can never be cleared, and a case the portal still has under review has to be closed there first. Requires `compliance_risk:decide`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"decision\": \"CLEARED\",\n  \"note\": \"PEP hit reviewed; enhanced monitoring applied.\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Ask for a KYC override",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/clients/{{clientId}}/kyc-exceptions",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "clients",
+                "{{clientId}}",
+                "kyc-exceptions"
+              ]
+            },
+            "description": "A time-boxed override for a new client below the threshold, stored in `kycExceptionId`. A historical client needs none. Requires `kyc:exception_request`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"justification\": \"Certified ID copy in transit from the branch; everything else is on file.\",\n  \"risk_accepted\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const ok = pm.response.code === 201;",
+                  "pm.test('ask for a kyc override', () => pm.expect(ok).to.be.true);",
+                  "if (ok) { pm.collectionVariables.set('kycExceptionId', pm.response.json().id); }"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "KYC overrides",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/kyc-exceptions?status=PENDING",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "kyc-exceptions"
+              ],
+              "query": [
+                {
+                  "key": "status",
+                  "value": "PENDING",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Requires `clients:read`."
+          },
+          "response": []
+        },
+        {
+          "name": "Approve an override",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/kyc-exceptions/{{kycExceptionId}}/approve",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "kyc-exceptions",
+                "{{kycExceptionId}}",
+                "approve"
+              ]
+            },
+            "description": "The requester may not approve their own. Requires `kyc:exception_approve`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"note\": \"Approved for 30 days.\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Acknowledge an override",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/kyc-exceptions/{{kycExceptionId}}/acknowledge",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "kyc-exceptions",
+                "{{kycExceptionId}}",
+                "acknowledge"
+              ]
+            },
+            "description": "Whoever admits the client's money acknowledges the risk Compliance accepted. Requires `portfolios:activate`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Financial Risk",
+      "description": "Whether the client can fund the placement, and whether the books support it. Prepared by the Accountant and reviewed by the Finance Manager, who cannot be the same person. The capacity ratios are judged against limits in the risk appetite register, so moving a limit there moves this.",
+      "item": [
+        {
+          "name": "Assessment queue",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/risk/financial-queue?state=AWAITING_REVIEW",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "risk",
+                "financial-queue"
+              ],
+              "query": [
+                {
+                  "key": "state",
+                  "value": "AWAITING_REVIEW",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Requires `financial_risk:read`."
+          },
+          "response": []
+        },
+        {
+          "name": "Assessments for a client",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/clients/{{clientId}}/financial-risk",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "clients",
+                "{{clientId}}",
+                "financial-risk"
+              ]
+            },
+            "description": "Requires `financial_risk:read`."
+          },
+          "response": []
+        },
+        {
+          "name": "Open an assessment",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/clients/{{clientId}}/financial-risk",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "clients",
+                "{{clientId}}",
+                "financial-risk"
+              ]
+            },
+            "description": "Stores the id in `assessmentId`. Requires `financial_risk:assess`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"period_from\": \"2025-01-01\",\n  \"period_to\": \"2025-12-31\",\n  \"placement_amount_ref\": 20000000,\n  \"currency\": \"KES\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const ok = pm.response.code === 201;",
+                  "pm.test('open an assessment', () => pm.expect(ok).to.be.true);",
+                  "if (ok) { pm.collectionVariables.set('assessmentId', pm.response.json().id); }"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Record the figures",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/financial-risk/{{assessmentId}}/figures",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "financial-risk",
+                "{{assessmentId}}",
+                "figures"
+              ]
+            },
+            "description": "The ratios, the two auto-marked checks and the result are recomputed from these. Requires `financial_risk:assess`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"turnover\": 120000000,\n  \"prior_year_turnover\": 100000000,\n  \"liquid_assets\": 60000000,\n  \"total_debt\": 15000000,\n  \"equity\": 40000000,\n  \"current_assets\": 24000000,\n  \"current_liabilities\": 12000000\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Answer the checklist",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/financial-risk/{{assessmentId}}/checks",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "financial-risk",
+                "{{assessmentId}}",
+                "checks"
+              ]
+            },
+            "description": "Only items answered by hand may be set: source of funds and going concern follow the figures and are refused here. Requires `financial_risk:assess`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"checks\": [\n    {\n      \"key\": \"audited_financials\",\n      \"status\": \"PASS\"\n    },\n    {\n      \"key\": \"auditor_icpak\",\n      \"status\": \"PASS\",\n      \"note\": \"ICPAK 4821.\"\n    },\n    {\n      \"key\": \"kra_tcc\",\n      \"status\": \"PASS\"\n    },\n    {\n      \"key\": \"bank_statements\",\n      \"status\": \"PASS\"\n    },\n    {\n      \"key\": \"board_resolution\",\n      \"status\": \"PASS\"\n    },\n    {\n      \"key\": \"related_party\",\n      \"status\": \"PASS\"\n    },\n    {\n      \"key\": \"unexplained_credits\",\n      \"status\": \"PASS\"\n    },\n    {\n      \"key\": \"ownership_cr12\",\n      \"status\": \"PASS\"\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Submit for review",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/financial-risk/{{assessmentId}}/submit",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "financial-risk",
+                "{{assessmentId}}",
+                "submit"
+              ]
+            },
+            "description": "Every item must be answered and the critical ones evidenced. Requires `financial_risk:assess`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Review the assessment",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/financial-risk/{{assessmentId}}/review",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "financial-risk",
+                "{{assessmentId}}",
+                "review"
+              ]
+            },
+            "description": "Only a reviewed assessment sets the client's financial rating. The Accountant who prepared it cannot review it — sign in as the Finance Manager. Requires `financial_risk:review`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"decision\": \"APPROVE\",\n  \"note\": \"Figures agreed to the audited accounts.\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Portfolios & Policy",
       "item": [
         {
           "name": "List portfolios",
@@ -654,6 +1980,105 @@
               ]
             },
             "description": "Requires `portfolios:read`."
+          },
+          "response": []
+        },
+        {
+          "name": "List custodians",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/custodians",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "custodians"
+              ]
+            },
+            "description": "The register, active first, each with its portfolio count. Requires `portfolios:read`."
+          },
+          "response": []
+        },
+        {
+          "name": "Add custodian",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/custodians",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "custodians"
+              ]
+            },
+            "description": "Names are unique (case-insensitive). Stores the id in `custodianId` for Create portfolio. Requires `portfolios:write`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Stanbic Bank Kenya\",\n  \"contact_name\": \"Custody Operations\",\n  \"contact_email\": \"custody@example.com\",\n  \"contact_phone\": \"+254 700 000000\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const ok = pm.response.code === 201;",
+                  "pm.test('custodian added', () => pm.expect(ok).to.be.true);",
+                  "if (ok) { pm.collectionVariables.set('custodianId', pm.response.json().id); }"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Deactivate custodian",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/custodians/{{custodianId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "custodians",
+                "{{custodianId}}"
+              ]
+            },
+            "description": "Send only the fields to change. `active: false` hides it from new portfolios; existing ones keep it. Renaming renames it on every portfolio. Requires `portfolios:write`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"active\": false\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
           },
           "response": []
         },
@@ -685,7 +2110,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"client_id\": \"{{clientId}}\",\n  \"name\": \"ABC Shariah Pension\",\n  \"mandate_type\": \"Balanced Shariah\",\n  \"custodian\": \"Custodian 1\",\n  \"aum\": 620000000,\n  \"cash_balance\": 62000000\n}",
+              "raw": "{\n  \"client_id\": \"{{clientId}}\",\n  \"name\": \"ABC Shariah Pension\",\n  \"mandate_type\": \"Balanced Shariah\",\n  \"aum\": 620000000,\n  \"cash_balance\": 62000000,\n  \"custodian_id\": \"{{custodianId}}\"\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -702,7 +2127,7 @@
                 "portfolios"
               ]
             },
-            "description": "Manager defaults to the caller when `manager_id` is omitted. Requires `portfolios:write`."
+            "description": "Manager defaults to the caller when `manager_id` is omitted. Requires `portfolios:write`. `custodian_id` comes from Add custodian; a `custodian` name is also accepted if it is in the register."
           },
           "response": []
         },
@@ -779,6 +2204,792 @@
             "description": "Requires `portfolios:read`."
           },
           "response": []
+        },
+        {
+          "name": "Investment universe",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/asset-classes?include_inactive=true",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "asset-classes"
+              ],
+              "query": [
+                {
+                  "key": "include_inactive",
+                  "value": "true",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "The asset classes a portfolio or fund may hold, and the band each is allowed. Requires `portfolios:read`."
+          },
+          "response": []
+        },
+        {
+          "name": "Add an asset class",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/asset-classes",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "asset-classes"
+              ]
+            },
+            "description": "The bands must admit an allocation that reaches exactly 100%, so a change that would make one impossible is refused. Requires `asset_classes:write`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"code\": \"MURABAHA\",\n  \"name\": \"Murabaha receivables\",\n  \"min_allocation_pct\": 0,\n  \"strategic_target_pct\": 0,\n  \"max_allocation_pct\": 15,\n  \"shariah_note\": \"Cost-plus sale receivables; no interest element.\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const ok = pm.response.code === 201;",
+                  "pm.test('add an asset class', () => pm.expect(ok).to.be.true);",
+                  "if (ok) { pm.collectionVariables.set('assetClassId', pm.response.json().id); }"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Policy register",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/ips?scope=FIRM",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "ips"
+              ],
+              "query": [
+                {
+                  "key": "scope",
+                  "value": "FIRM",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Investment Policy Statement versions with their bands. Requires `ips:read`."
+          },
+          "response": []
+        },
+        {
+          "name": "File a policy document",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/ips",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "ips"
+              ]
+            },
+            "description": "Filed as a new draft, starting from the bands of the version it supersedes. `scope` is FIRM to band the whole investment universe or FUND to band one fund, which needs `fund_id`. Stores the id in `ipsDocumentId`. Requires `ips:write`.",
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "file",
+                  "type": "file",
+                  "src": []
+                },
+                {
+                  "key": "scope",
+                  "value": "FUND",
+                  "type": "text"
+                },
+                {
+                  "key": "fund_id",
+                  "value": "{{fundId}}",
+                  "type": "text"
+                },
+                {
+                  "key": "title",
+                  "value": "QAXLS Fund Policy",
+                  "type": "text"
+                },
+                {
+                  "key": "change_summary",
+                  "value": "Sukuk ceiling raised to 50%.",
+                  "type": "text"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Set the policy bands",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/ips/{{ipsDocumentId}}/rules",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "ips",
+                "{{ipsDocumentId}}",
+                "rules"
+              ]
+            },
+            "description": "A published version is never edited. Requires `ips:write`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"rules\": [\n    {\n      \"asset_class_code\": \"CASH\",\n      \"min_allocation_pct\": 5,\n      \"strategic_target_pct\": 10,\n      \"max_allocation_pct\": 30\n    },\n    {\n      \"asset_class_code\": \"WAKALA_FD\",\n      \"min_allocation_pct\": 20,\n      \"strategic_target_pct\": 45,\n      \"max_allocation_pct\": 70\n    },\n    {\n      \"asset_class_code\": \"SUKUK\",\n      \"min_allocation_pct\": 0,\n      \"strategic_target_pct\": 20,\n      \"max_allocation_pct\": 40\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Publish the policy",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/ips/{{ipsDocumentId}}/publish",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "ips",
+                "{{ipsDocumentId}}",
+                "publish"
+              ]
+            },
+            "description": "Whoever uploaded the version may not publish it. No existing portfolio is rewritten. Publishing a fund-scoped policy is what puts its bands in force on that fund. Requires `ips:publish`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"effective_from\": \"2026-10-01\",\n  \"change_summary\": \"Sukuk ceiling raised to 60%.\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Open a portfolio",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/portfolios",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "portfolios"
+              ]
+            },
+            "description": "The whole wizard in one call: client, mandate, allocation and whether to activate. The eligibility gate is run server-side, so a portfolio the client cannot yet hold comes back pending rather than active. Stores the id in `portfolioId`. Requires `portfolios:write`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"client_id\": \"{{clientId}}\",\n  \"name\": \"ABC Shariah Pension\",\n  \"mandate_type\": \"Balanced Shariah\",\n  \"placement_amount\": 20000000,\n  \"currency\": \"KES\",\n  \"allocation\": {\n    \"lines\": [\n      {\n        \"asset_class_code\": \"CASH\",\n        \"pct\": 10\n      },\n      {\n        \"asset_class_code\": \"WAKALA_FD\",\n        \"pct\": 45\n      },\n      {\n        \"asset_class_code\": \"SUKUK\",\n        \"pct\": 20\n      },\n      {\n        \"asset_class_code\": \"UNIT_TRUST\",\n        \"pct\": 15\n      },\n      {\n        \"asset_class_code\": \"PROPERTY\",\n        \"pct\": 10\n      }\n    ]\n  },\n  \"activate\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const ok = pm.response.code === 201;",
+                  "pm.test('open a portfolio', () => pm.expect(ok).to.be.true);",
+                  "if (ok) { pm.collectionVariables.set('portfolioId', pm.response.json().id); }"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Activate a portfolio",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/portfolios/{{portfolioId}}/activate",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "portfolios",
+                "{{portfolioId}}",
+                "activate"
+              ]
+            },
+            "description": "The act that admits client money: the gate is re-run, and the KYC score, both risk ratings and the risk appetite version in force are frozen onto the portfolio. Requires `portfolios:activate`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Suggest an allocation",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/portfolios/{{portfolioId}}/allocations/suggest",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "portfolios",
+                "{{portfolioId}}",
+                "allocations",
+                "suggest"
+              ]
+            },
+            "description": "Starts every class at its strategic target, clipped to its band, then spreads the remainder in proportion to the room each has. Requires `portfolios:allocate`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Save an allocation",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/portfolios/{{portfolioId}}/allocations",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "portfolios",
+                "{{portfolioId}}",
+                "allocations"
+              ]
+            },
+            "description": "Checked against the bands in force. The lines must add up to 100% unless the allocation is partial, which leaves the remainder in the cash-like class and needs a justification and a second person's approval. Requires `portfolios:allocate`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"lines\": [\n    {\n      \"asset_class_code\": \"CASH\",\n      \"pct\": 10\n    },\n    {\n      \"asset_class_code\": \"WAKALA_FD\",\n      \"pct\": 45\n    },\n    {\n      \"asset_class_code\": \"SUKUK\",\n      \"pct\": 20\n    },\n    {\n      \"asset_class_code\": \"UNIT_TRUST\",\n      \"pct\": 15\n    },\n    {\n      \"asset_class_code\": \"PROPERTY\",\n      \"pct\": 10\n    }\n  ],\n  \"is_partial\": false\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Allocation versions",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/portfolios/{{portfolioId}}/allocations",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "portfolios",
+                "{{portfolioId}}",
+                "allocations"
+              ]
+            },
+            "description": "Newest first. Requires `portfolios:read`."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Funds",
+      "description": "The vehicle, its participating clients, the asset classes it may hold and its holdings by valuation date. A holding earns a profit rate; nothing in a Shariah-compliant fund bears interest.",
+      "item": [
+        {
+          "name": "List funds",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/funds?status=ACTIVE",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "funds"
+              ],
+              "query": [
+                {
+                  "key": "status",
+                  "value": "ACTIVE",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Requires `funds:read`."
+          },
+          "response": []
+        },
+        {
+          "name": "Create a fund",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/funds",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "funds"
+              ]
+            },
+            "description": "Its permitted classes default to the firm universe, or to the bands of the policy named here. Stores the id in `fundId`. Requires `funds:write`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"code\": \"TAUF\",\n  \"name\": \"Taifa Umbrella Fund\",\n  \"fund_type\": \"UMBRELLA\",\n  \"base_currency\": \"KES\",\n  \"inception_date\": \"2019-07-01\",\n  \"benchmark\": \"91-day T-bill equivalent profit rate\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const ok = pm.response.code === 201;",
+                  "pm.test('create a fund', () => pm.expect(ok).to.be.true);",
+                  "if (ok) { pm.collectionVariables.set('fundId', pm.response.json().id); }"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get a fund",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/funds/{{fundId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "funds",
+                "{{fundId}}"
+              ]
+            },
+            "description": "Requires `funds:read`."
+          },
+          "response": []
+        },
+        {
+          "name": "Admit a client",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/funds/{{fundId}}/clients",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "funds",
+                "{{fundId}}",
+                "clients"
+              ]
+            },
+            "description": "Joining a fund is placing money, so the eligibility gate applies exactly as it does to a portfolio. Requires `funds:assign_clients`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"client_id\": \"{{clientId}}\",\n  \"units\": 750000,\n  \"joined_on\": \"2026-01-15\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Set the permitted classes",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/funds/{{fundId}}/asset-classes",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "funds",
+                "{{fundId}}",
+                "asset-classes"
+              ]
+            },
+            "description": "A class the fund already holds cannot be removed. Requires `funds:write`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"lines\": [\n    {\n      \"asset_class_code\": \"CASH\",\n      \"min_allocation_pct\": 5,\n      \"strategic_target_pct\": 10,\n      \"max_allocation_pct\": 30\n    },\n    {\n      \"asset_class_code\": \"WAKALA_FD\",\n      \"min_allocation_pct\": 20,\n      \"strategic_target_pct\": 45,\n      \"max_allocation_pct\": 70\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Open a valuation",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/funds/{{fundId}}/valuations",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "funds",
+                "{{fundId}}",
+                "valuations"
+              ]
+            },
+            "description": "One per fund per date; a finalised one is never reopened. Stores the id in `valuationId`. Requires `funds:holdings_write`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"valuation_date\": \"2026-06-30\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const ok = pm.response.code === 201;",
+                  "pm.test('open a valuation', () => pm.expect(ok).to.be.true);",
+                  "if (ok) { pm.collectionVariables.set('valuationId', pm.response.json().id); }"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Record a holding",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/funds/{{fundId}}/valuations/{{valuationId}}/holdings",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "funds",
+                "{{fundId}}",
+                "valuations",
+                "{{valuationId}}",
+                "holdings"
+              ]
+            },
+            "description": "A fixed deposit or sukuk must carry the profit rate it earns; a unit trust, equity or property holding carries neither a rate nor accrued profit. Market value, book value and accrued profit are derived from the nominal and the price when left out — send them explicitly to match a custodian statement that rounds differently. `client_id` attributes the line to one participating client; leave it out on a pooled fund. Requires `funds:holdings_write`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"client_id\": \"{{clientId}}\",\n  \"security_code\": \"FDGA215B\",\n  \"security_name\": \"Gulf African Bank wakala deposit\",\n  \"instrument_type\": \"FD\",\n  \"asset_class_code\": \"WAKALA_FD\",\n  \"region\": \"DOMESTIC\",\n  \"maturity_date\": \"2026-12-31\",\n  \"profit_rate_pct\": 7.0,\n  \"holding\": 30000000,\n  \"market_price\": 100.8629,\n  \"counterparty\": \"Gulf African Bank\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Import a custodian extract",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/funds/{{fundId}}/valuations/{{valuationId}}/holdings/import",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "funds",
+                "{{fundId}}",
+                "valuations",
+                "{{valuationId}}",
+                "holdings",
+                "import"
+              ]
+            },
+            "description": "The report's own column headings are accepted as they are. A dry run validates every row and writes nothing. Requires `funds:holdings_write`.",
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "file",
+                  "type": "file",
+                  "src": []
+                },
+                {
+                  "key": "dry_run",
+                  "value": "true",
+                  "type": "text"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Finalise the valuation",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/funds/{{fundId}}/valuations/{{valuationId}}/finalise",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "funds",
+                "{{fundId}}",
+                "valuations",
+                "{{valuationId}}",
+                "finalise"
+              ]
+            },
+            "description": "Fixes the totals, writes the AUM back onto the fund, records any class outside its band as a warning, and feeds the concentration and liquidity limits in the risk appetite register. Requires `funds:holdings_write`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"unsettled_creations_liquidations\": 0\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Holdings report",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/funds/{{fundId}}/holdings?valuation_date=2026-06-30",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "funds",
+                "{{fundId}}",
+                "holdings"
+              ],
+              "query": [
+                {
+                  "key": "valuation_date",
+                  "value": "2026-06-30",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Region, then asset class, then security, with the subtotals and percentage columns the custodian extract prints. Requires `funds:read`."
+          },
+          "response": []
+        },
+        {
+          "name": "Holdings report (Excel)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/funds/{{fundId}}/holdings.xlsx?valuation_date=2026-06-30",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "funds",
+                "{{fundId}}",
+                "holdings.xlsx"
+              ],
+              "query": [
+                {
+                  "key": "valuation_date",
+                  "value": "2026-06-30",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "The report as a workbook: the same region, class and security grouping with its subtotals, written as numbers rather than text so the sheet can be summed and charted. Requires `funds:read`."
+          },
+          "response": []
+        },
+        {
+          "name": "Holdings report (CSV)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/funds/{{fundId}}/holdings.csv",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "funds",
+                "{{fundId}}",
+                "holdings.csv"
+              ]
+            },
+            "description": "Requires `funds:read`."
+          },
+          "response": []
         }
       ]
     },
@@ -804,15 +3015,20 @@
                   "key": "status",
                   "value": "PENDING_APPROVAL",
                   "disabled": true
+                },
+                {
+                  "key": "asset_class",
+                  "value": "Private Financing",
+                  "disabled": true
                 }
               ]
             },
-            "description": "Requires `orders:read`."
+            "description": "Requires `orders:read`. Filter with `asset_class` (e.g. `Private Financing`) to list one book; each row carries its document count."
           },
           "response": []
         },
         {
-          "name": "Create order \u2014 Sukuk",
+          "name": "Create order — Sukuk",
           "event": [
             {
               "listen": "test",
@@ -823,7 +3039,7 @@
                   "pm.test('request succeeded', () => pm.expect(ok).to.be.true);",
                   "if (ok) {",
                   "  pm.collectionVariables.set('orderId', pm.response.json().id);",
-                  "  console.log('saved orderId \u2014 now awaiting a checker');",
+                  "  console.log('saved orderId — now awaiting a checker');",
                   "}"
                 ]
               }
@@ -861,7 +3077,7 @@
           "response": []
         },
         {
-          "name": "Create order \u2014 Fixed Deposit placement",
+          "name": "Create order — Fixed Deposit placement",
           "event": [
             {
               "listen": "test",
@@ -902,7 +3118,7 @@
                 "orders"
               ]
             },
-            "description": "Same endpoint as any other investment \u2014 sukuk trades, placements, property acquisitions, special fund subscriptions and private financing differ only by `asset_class` and `side`. Requires `orders:create`."
+            "description": "Same endpoint as any other investment — sukuk trades, placements, property acquisitions, special fund subscriptions and private financing differ only by `asset_class` and `side`. Requires `orders:create`."
           },
           "response": []
         },
@@ -923,7 +3139,7 @@
                 "check"
               ]
             },
-            "description": "Second pair of eyes; moves the approval to the approver stage. Requires `orders:check`, and returns 403 if you raised the order \u2014 sign in as another user first."
+            "description": "Second pair of eyes; moves the approval to the approver stage. Requires `orders:check`, and returns 403 if you raised the order — sign in as another user first."
           },
           "response": []
         },
@@ -944,7 +3160,7 @@
                 "approve"
               ]
             },
-            "description": "Requires `orders:approve`, and returns 403 if you raised or checked the order \u2014 so three distinct people touch every approved transaction."
+            "description": "Requires `orders:approve`, and returns 403 if you raised or checked the order — so three distinct people touch every approved transaction."
           },
           "response": []
         },
@@ -966,6 +3182,126 @@
               ]
             },
             "description": "Available at either control stage. Requires `orders:check` or `orders:approve`."
+          },
+          "response": []
+        },
+        {
+          "name": "List order documents",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/orders/{{orderId}}/documents",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "orders",
+                "{{orderId}}",
+                "documents"
+              ]
+            },
+            "description": "Newest first. Requires `orders:read`."
+          },
+          "response": []
+        },
+        {
+          "name": "Upload order document",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/orders/{{orderId}}/documents",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "orders",
+                "{{orderId}}",
+                "documents"
+              ]
+            },
+            "description": "Multipart: `file` plus `category` and optional `description`. PDF, Word, Excel, PNG, JPEG up to 20 MB. Stores the id in `documentId`. Requires `orders:create`.",
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "file",
+                  "type": "file",
+                  "src": ""
+                },
+                {
+                  "key": "category",
+                  "value": "Facility agreement",
+                  "type": "text"
+                },
+                {
+                  "key": "description",
+                  "value": "Signed facility agreement",
+                  "type": "text"
+                }
+              ]
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const ok = pm.response.code === 201;",
+                  "pm.test('document filed', () => pm.expect(ok).to.be.true);",
+                  "if (ok) { pm.collectionVariables.set('documentId', pm.response.json().id); }"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Download order document",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/orders/{{orderId}}/documents/{{documentId}}/download",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "orders",
+                "{{orderId}}",
+                "documents",
+                "{{documentId}}",
+                "download"
+              ]
+            },
+            "description": "Served as an attachment. Use Send and Download in Postman. Requires `orders:read`."
+          },
+          "response": []
+        },
+        {
+          "name": "Delete order document",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/orders/{{orderId}}/documents/{{documentId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "orders",
+                "{{orderId}}",
+                "documents",
+                "{{documentId}}"
+              ]
+            },
+            "description": "Returns 204. Requires `orders:create`."
           },
           "response": []
         },
@@ -1835,7 +4171,72 @@
                 "role"
               ]
             },
-            "description": "One of ADMIN, CEO, DIRECTOR, FINANCE MANAGER, RISK, LEGAL, ACCOUNT, DEFAULT USER. Requires `admin:users`. You cannot change your own role \u2014 that stops the last administrator locking everyone out."
+            "description": "One of ADMIN, CEO, DIRECTOR, FINANCE MANAGER, RISK, LEGAL, ACCOUNT, DEFAULT USER. Requires `admin:users`. You cannot change your own role — that stops the last administrator locking everyone out."
+          },
+          "response": []
+        },
+        {
+          "name": "Suspend user",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/admin/users/{{userId}}/suspend",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "admin",
+                "users",
+                "{{userId}}",
+                "suspend"
+              ]
+            },
+            "description": "Locks the account at once: sign-in is refused and any token it already holds gets 401 on its next request. Reversible with Reinstate. Requires `admin:users`. You cannot suspend your own account."
+          },
+          "response": []
+        },
+        {
+          "name": "Reinstate user",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/admin/users/{{userId}}/reinstate",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "admin",
+                "users",
+                "{{userId}}",
+                "reinstate"
+              ]
+            },
+            "description": "Lifts a suspension. The account comes back with the role it had. Requires `admin:users`."
+          },
+          "response": []
+        },
+        {
+          "name": "Delete user",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/admin/users/{{userId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "admin",
+                "users",
+                "{{userId}}"
+              ]
+            },
+            "description": "Returns 204. Refused with 409 while the user is on record as a client's account officer or portal login, or as the maker or checker of an order or accounting transaction — suspend such an account instead. Requires `admin:users`. You cannot delete your own account."
           },
           "response": []
         },
@@ -1856,6 +4257,42 @@
               ]
             },
             "description": "Requires `admin:roles`."
+          },
+          "response": []
+        },
+        {
+          "name": "Set role permissions",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"permissions\": [\n    \"dashboard:read\",\n    \"clients:read\",\n    \"portfolios:read\",\n    \"orders:read\",\n    \"orders:check\",\n    \"approvals:read\",\n    \"risk:read\",\n    \"compliance:read\",\n    \"accounting:read\"\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/admin/roles/{{roleId}}/permissions",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "admin",
+                "roles",
+                "{{roleId}}",
+                "permissions"
+              ]
+            },
+            "description": "Replaces the role's grants with exactly this set, so one call assigns and revokes. Takes effect for every holder on their next request. ADMIN and DEFAULT USER are fixed and answer 403. Set `roleId` from List roles. Requires `admin:roles`."
           },
           "response": []
         },

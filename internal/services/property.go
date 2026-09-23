@@ -1,0 +1,941 @@
+package services
+
+import (
+	"errors"
+	"strings"
+	"time"
+
+	"fundmanagementbackend/internal/models"
+
+	"github.com/google/uuid"
+	"gorm.io/gorm"
+)
+
+// The investment property module. It owns the asset register, the tenants
+// and their leases, and the valuation history; rent is billed through the
+// receivables ledger and property costs through payables, so those two
+// screens read the accounting tables through the links the invoice and bill
+// carry rather than keeping figures of their own.
+
+/* ---- Lease terms ---- */
+
+// Lease lifecycle, read off the dates against today.
+const (
+	LeaseUpcoming = "UPCOMING"
+	LeaseActive   = "ACTIVE"
+	LeaseExpired  = "EXPIRED"
+)
+
+// periodsPerYear is how many rent bills a year each frequency produces.
+var periodsPerYear = map[string]int{
+	models.RentMonthly:    12,
+	models.RentQuarterly:  4,
+	models.RentSemiAnnual: 2,
+	models.RentAnnual:     1,
+}
+
+// leaseStatus places a lease against a date. Both bounds are inclusive: a
+// lease is active on its first and its last day.
+func leaseStatus(start, end string, today time.Time) string {
+	day := today.Format(dateLayout)
+	switch {
+	case day < start:
+		return LeaseUpcoming
+	case day > end:
+		return LeaseExpired
+	default:
+		return LeaseActive
+	}
+}
+
+// rentPerPeriod is the rent one bill carries for a lease.
+func rentPerPeriod(annualRent float64, frequency string) float64 {
+	periods := periodsPerYear[frequency]
+	if periods == 0 {
+		return round2(annualRent)
+	}
+	return round2(annualRent / float64(periods))
+}
+
+/* ---- Summary ---- */
+
+// PropertySummary is the figures behind the module's KPI cards.
+type PropertySummary struct {
+	Properties        int64   `json:"properties"`
+	InvestmentBalance float64 `json:"investment_balance"` // current value of every property
+	AcquisitionValue  float64 `json:"acquisition_value"`
+	Tenants           int64   `json:"tenants"`
+	ActiveLeases      int64   `json:"active_leases"`
+	// Annual rent under every active lease.
+	AnnualRentRoll float64 `json:"annual_rent_roll"`
+	// Rent invoices raised this calendar year, what has been received against
+	// them, and what is still owed on every open rent invoice of any year.
+	RentBilledYTD    float64 `json:"rent_billed_ytd"`
+	RentCollectedYTD float64 `json:"rent_collected_ytd"`
+	RentOutstanding  float64 `json:"rent_outstanding"`
+	// Property costs entered this calendar year, and rent billed less costs.
+	ExpensesYTD        float64 `json:"expenses_ytd"`
+	NetRentalIncomeYTD float64 `json:"net_rental_income_ytd"`
+}
+
+func BuildPropertySummary() (*PropertySummary, error) {
+	summary := &PropertySummary{}
+	now := time.Now()
+	year := now.Format("2006")
+
+	var values struct {
+		Count       int64   `gorm:"column:count"`
+		Current     float64 `gorm:"column:current"`
+		Acquisition float64 `gorm:"column:acquisition"`
+	}
+	if err := DB.Model(&models.Property{}).
+		Select("COUNT(*) AS count, COALESCE(SUM(current_value), 0) AS current, COALESCE(SUM(acquisition_value), 0) AS acquisition").
+		Scan(&values).Error; err != nil {
+		return nil, err
+	}
+	summary.Properties = values.Count
+	summary.InvestmentBalance = round2(values.Current)
+	summary.AcquisitionValue = round2(values.Acquisition)
+
+	if err := DB.Model(&models.Tenant{}).Count(&summary.Tenants).Error; err != nil {
+		return nil, err
+	}
+
+	leases, err := loadLeases()
+	if err != nil {
+		return nil, err
+	}
+	for _, lease := range leases {
+		if leaseStatus(lease.StartDate, lease.EndDate, now) == LeaseActive {
+			summary.ActiveLeases++
+			summary.AnnualRentRoll += lease.AnnualRent
+		}
+	}
+	summary.AnnualRentRoll = round2(summary.AnnualRentRoll)
+
+	invoices, err := loadRentInvoices()
+	if err != nil {
+		return nil, err
+	}
+	for _, invoice := range invoices {
+		if strings.HasPrefix(invoice.IssueDate, year) {
+			summary.RentBilledYTD += invoice.Amount
+			summary.RentCollectedYTD += invoice.Paid
+		}
+		if invoice.Status != models.BillingPaid {
+			summary.RentOutstanding += invoice.Amount - invoice.Paid
+		}
+	}
+	summary.RentBilledYTD = round2(summary.RentBilledYTD)
+	summary.RentCollectedYTD = round2(summary.RentCollectedYTD)
+	summary.RentOutstanding = round2(summary.RentOutstanding)
+
+	bills, err := loadPropertyBills()
+	if err != nil {
+		return nil, err
+	}
+	for _, bill := range bills {
+		if strings.HasPrefix(bill.IssueDate, year) {
+			summary.ExpensesYTD += bill.Amount
+		}
+	}
+	summary.ExpensesYTD = round2(summary.ExpensesYTD)
+	summary.NetRentalIncomeYTD = round2(summary.RentBilledYTD - summary.ExpensesYTD)
+
+	return summary, nil
+}
+
+/* ---- Properties ---- */
+
+// PropertyRow is a property with the figures the register shows beside it.
+type PropertyRow struct {
+	models.Property
+	// Leases active today, and the tenants under them.
+	ActiveLeases int64    `json:"active_leases"`
+	Tenants      []string `json:"tenants"`
+	// Rent received against this year's invoices on the property.
+	RentYTD float64 `json:"rent_ytd"`
+}
+
+func ListProperties() ([]PropertyRow, error) {
+	var properties []models.Property
+	if err := DB.Order("name").Find(&properties).Error; err != nil {
+		return nil, err
+	}
+
+	leases, err := loadLeases()
+	if err != nil {
+		return nil, err
+	}
+	tenantNames, err := tenantNameLookup()
+	if err != nil {
+		return nil, err
+	}
+	invoices, err := loadRentInvoices()
+	if err != nil {
+		return nil, err
+	}
+
+	now := time.Now()
+	year := now.Format("2006")
+	activeByProperty := make(map[string][]string)
+	for _, lease := range leases {
+		if leaseStatus(lease.StartDate, lease.EndDate, now) == LeaseActive {
+			activeByProperty[lease.PropertyID] = append(activeByProperty[lease.PropertyID], tenantNames[lease.TenantID])
+		}
+	}
+	rentByProperty := make(map[string]float64)
+	for _, invoice := range invoices {
+		if invoice.PropertyID != nil && strings.HasPrefix(invoice.IssueDate, year) {
+			rentByProperty[*invoice.PropertyID] += invoice.Paid
+		}
+	}
+
+	rows := make([]PropertyRow, 0, len(properties))
+	for _, property := range properties {
+		normalisePropertyDates(&property)
+		tenants := activeByProperty[property.ID]
+		if tenants == nil {
+			tenants = []string{}
+		}
+		rows = append(rows, PropertyRow{
+			Property:     property,
+			ActiveLeases: int64(len(tenants)),
+			Tenants:      tenants,
+			RentYTD:      round2(rentByProperty[property.ID]),
+		})
+	}
+	return rows, nil
+}
+
+type CreatePropertyInput struct {
+	Name             string  `json:"name"`
+	Location         string  `json:"location"`
+	AcquisitionValue float64 `json:"acquisition_value"`
+	// Defaults to the acquisition value: a property is worth what was paid
+	// for it until a valuation says otherwise.
+	CurrentValue  float64 `json:"current_value"`
+	NextValuation string  `json:"next_valuation"`
+}
+
+func CreateProperty(actor *models.User, input CreatePropertyInput) (*models.Property, error) {
+	name := strings.TrimSpace(input.Name)
+	if name == "" {
+		return nil, BadRequest("Property name is required")
+	}
+	if len(name) > 200 {
+		return nil, BadRequest("Property name must be 200 characters or fewer")
+	}
+	if input.AcquisitionValue < 0 || input.CurrentValue < 0 {
+		return nil, BadRequest("Values cannot be negative")
+	}
+	nextValuation, err := optionalDate(input.NextValuation)
+	if err != nil {
+		return nil, err
+	}
+
+	var clash models.Property
+	err = DB.Where("lower(name) = lower(?)", name).First(&clash).Error
+	if err == nil {
+		return nil, Conflict("A property named " + clash.Name + " already exists")
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
+	}
+
+	current := input.CurrentValue
+	if current == 0 {
+		current = input.AcquisitionValue
+	}
+
+	now := time.Now()
+	property := models.Property{
+		ID:               uuid.NewString(),
+		Name:             name,
+		Location:         strings.TrimSpace(input.Location),
+		AcquisitionValue: round2(input.AcquisitionValue),
+		CurrentValue:     round2(current),
+		NextValuation:    nextValuation,
+		CreatedBy:        actor.ID,
+		CreatedAt:        now,
+		UpdatedAt:        now,
+	}
+	if err := DB.Create(&property).Error; err != nil {
+		return nil, err
+	}
+
+	RecordAudit(actor, AuditModuleProperty, "Added property", property.Name,
+		"acquired at "+money(property.AcquisitionValue)+", valued at "+money(property.CurrentValue))
+	return &property, nil
+}
+
+func getProperty(propertyID string) (*models.Property, error) {
+	var property models.Property
+	if err := DB.Where("id = ?", propertyID).First(&property).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, NotFound("Property not found")
+		}
+		return nil, err
+	}
+	normalisePropertyDates(&property)
+	return &property, nil
+}
+
+func normalisePropertyDates(property *models.Property) {
+	if property.NextValuation != nil {
+		trimmed := normaliseDate(*property.NextValuation)
+		property.NextValuation = &trimmed
+	}
+}
+
+func propertyNameLookup() (map[string]string, error) {
+	var properties []models.Property
+	if err := DB.Find(&properties).Error; err != nil {
+		return nil, err
+	}
+	names := make(map[string]string, len(properties))
+	for _, property := range properties {
+		names[property.ID] = property.Name
+	}
+	return names, nil
+}
+
+/* ---- Tenants ---- */
+
+// TenantRow is a tenant with how many leases it holds, so the register
+// shows who is under contract and who is only on file.
+type TenantRow struct {
+	models.Tenant
+	Leases       int64 `json:"leases"`
+	ActiveLeases int64 `json:"active_leases"`
+}
+
+func ListTenants() ([]TenantRow, error) {
+	var tenants []models.Tenant
+	if err := DB.Order("name").Find(&tenants).Error; err != nil {
+		return nil, err
+	}
+	leases, err := loadLeases()
+	if err != nil {
+		return nil, err
+	}
+
+	now := time.Now()
+	total := make(map[string]int64)
+	active := make(map[string]int64)
+	for _, lease := range leases {
+		total[lease.TenantID]++
+		if leaseStatus(lease.StartDate, lease.EndDate, now) == LeaseActive {
+			active[lease.TenantID]++
+		}
+	}
+
+	rows := make([]TenantRow, 0, len(tenants))
+	for _, tenant := range tenants {
+		rows = append(rows, TenantRow{
+			Tenant:       tenant,
+			Leases:       total[tenant.ID],
+			ActiveLeases: active[tenant.ID],
+		})
+	}
+	return rows, nil
+}
+
+type CreateTenantInput struct {
+	Name         string `json:"name"`
+	ContactName  string `json:"contact_name"`
+	ContactEmail string `json:"contact_email"`
+	ContactPhone string `json:"contact_phone"`
+	Notes        string `json:"notes"`
+}
+
+func CreateTenant(actor *models.User, input CreateTenantInput) (*models.Tenant, error) {
+	name := strings.TrimSpace(input.Name)
+	if name == "" {
+		return nil, BadRequest("Tenant name is required")
+	}
+	if len(name) > 200 {
+		return nil, BadRequest("Tenant name must be 200 characters or fewer")
+	}
+
+	var clash models.Tenant
+	err := DB.Where("lower(name) = lower(?)", name).First(&clash).Error
+	if err == nil {
+		return nil, Conflict("A tenant named " + clash.Name + " already exists")
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
+	}
+
+	tenant := models.Tenant{
+		ID:           uuid.NewString(),
+		Name:         name,
+		ContactName:  strings.TrimSpace(input.ContactName),
+		ContactEmail: NormalizeEmail(input.ContactEmail),
+		ContactPhone: strings.TrimSpace(input.ContactPhone),
+		Notes:        strings.TrimSpace(input.Notes),
+		CreatedBy:    actor.ID,
+		CreatedAt:    time.Now(),
+	}
+	if err := DB.Create(&tenant).Error; err != nil {
+		return nil, err
+	}
+
+	RecordAudit(actor, AuditModuleProperty, "Added tenant", tenant.Name, "")
+	return &tenant, nil
+}
+
+func getTenant(tenantID string) (*models.Tenant, error) {
+	var tenant models.Tenant
+	if err := DB.Where("id = ?", tenantID).First(&tenant).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, NotFound("Tenant not found")
+		}
+		return nil, err
+	}
+	return &tenant, nil
+}
+
+func tenantNameLookup() (map[string]string, error) {
+	var tenants []models.Tenant
+	if err := DB.Find(&tenants).Error; err != nil {
+		return nil, err
+	}
+	names := make(map[string]string, len(tenants))
+	for _, tenant := range tenants {
+		names[tenant.ID] = tenant.Name
+	}
+	return names, nil
+}
+
+/* ---- Leases ---- */
+
+// LeaseRow is a lease with the names it refers to, the rent each bill
+// carries and where it stands today.
+type LeaseRow struct {
+	models.Lease
+	PropertyName  string  `json:"property_name"`
+	TenantName    string  `json:"tenant_name"`
+	RentPerPeriod float64 `json:"rent_per_period"`
+	Status        string  `json:"status"`
+}
+
+func ListLeases() ([]LeaseRow, error) {
+	leases, err := loadLeases()
+	if err != nil {
+		return nil, err
+	}
+	propertyNames, err := propertyNameLookup()
+	if err != nil {
+		return nil, err
+	}
+	tenantNames, err := tenantNameLookup()
+	if err != nil {
+		return nil, err
+	}
+
+	now := time.Now()
+	rows := make([]LeaseRow, 0, len(leases))
+	for _, lease := range leases {
+		rows = append(rows, decorateLease(lease, propertyNames[lease.PropertyID], tenantNames[lease.TenantID], now))
+	}
+	return rows, nil
+}
+
+func decorateLease(lease models.Lease, propertyName, tenantName string, now time.Time) LeaseRow {
+	return LeaseRow{
+		Lease:         lease,
+		PropertyName:  propertyName,
+		TenantName:    tenantName,
+		RentPerPeriod: rentPerPeriod(lease.AnnualRent, lease.Frequency),
+		Status:        leaseStatus(lease.StartDate, lease.EndDate, now),
+	}
+}
+
+// loadLeases returns every lease, newest start first, with its dates trimmed
+// to the plain form the status check compares.
+func loadLeases() ([]models.Lease, error) {
+	var leases []models.Lease
+	if err := DB.Order("start_date DESC, created_at DESC").Find(&leases).Error; err != nil {
+		return nil, err
+	}
+	for i := range leases {
+		leases[i].StartDate = normaliseDate(leases[i].StartDate)
+		leases[i].EndDate = normaliseDate(leases[i].EndDate)
+	}
+	return leases, nil
+}
+
+type CreateLeaseInput struct {
+	PropertyID string  `json:"property_id"`
+	TenantID   string  `json:"tenant_id"`
+	StartDate  string  `json:"start_date"`
+	EndDate    string  `json:"end_date"`
+	AnnualRent float64 `json:"annual_rent"`
+	Frequency  string  `json:"frequency"`
+}
+
+func CreateLease(actor *models.User, input CreateLeaseInput) (*LeaseRow, error) {
+	property, err := getProperty(strings.TrimSpace(input.PropertyID))
+	if err != nil {
+		return nil, err
+	}
+	tenant, err := getTenant(strings.TrimSpace(input.TenantID))
+	if err != nil {
+		return nil, err
+	}
+
+	start := strings.TrimSpace(input.StartDate)
+	end := strings.TrimSpace(input.EndDate)
+	if start == "" || end == "" {
+		return nil, BadRequest("Lease start and end dates are required")
+	}
+	if _, err := time.Parse(dateLayout, start); err != nil {
+		return nil, BadRequest("Dates must be formatted YYYY-MM-DD")
+	}
+	if _, err := time.Parse(dateLayout, end); err != nil {
+		return nil, BadRequest("Dates must be formatted YYYY-MM-DD")
+	}
+	if end < start {
+		return nil, BadRequest("The lease cannot end before it starts")
+	}
+	if input.AnnualRent <= 0 {
+		return nil, BadRequest("Annual rent must be greater than zero")
+	}
+	frequency := strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(input.Frequency), "-", "_"))
+	if frequency == "" {
+		frequency = models.RentQuarterly
+	}
+	if _, ok := periodsPerYear[frequency]; !ok {
+		return nil, BadRequest("Rent frequency must be MONTHLY, QUARTERLY, SEMI_ANNUAL or ANNUAL")
+	}
+
+	lease := models.Lease{
+		ID:         uuid.NewString(),
+		PropertyID: property.ID,
+		TenantID:   tenant.ID,
+		StartDate:  start,
+		EndDate:    end,
+		AnnualRent: round2(input.AnnualRent),
+		Frequency:  frequency,
+		CreatedBy:  actor.ID,
+		CreatedAt:  time.Now(),
+	}
+	if err := DB.Create(&lease).Error; err != nil {
+		return nil, err
+	}
+
+	RecordAudit(actor, AuditModuleProperty, "Added lease", property.Name,
+		tenant.Name+" "+start+" to "+end+", "+money(lease.AnnualRent)+" a year "+strings.ToLower(frequency))
+	row := decorateLease(lease, property.Name, tenant.Name, time.Now())
+	return &row, nil
+}
+
+func getLease(leaseID string) (*models.Lease, error) {
+	var lease models.Lease
+	if err := DB.Where("id = ?", leaseID).First(&lease).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, NotFound("Lease not found")
+		}
+		return nil, err
+	}
+	lease.StartDate = normaliseDate(lease.StartDate)
+	lease.EndDate = normaliseDate(lease.EndDate)
+	return &lease, nil
+}
+
+/* ---- Rent collection ---- */
+
+// RentInvoiceRow is a receivable raised under a lease, with the names the
+// rent screen shows and the balance still owed.
+type RentInvoiceRow struct {
+	models.Invoice
+	PropertyName string  `json:"property_name"`
+	TenantName   string  `json:"tenant_name"`
+	Outstanding  float64 `json:"outstanding"`
+	// Past its due date with a balance owing.
+	Overdue bool `json:"overdue"`
+}
+
+func ListRentInvoices() ([]RentInvoiceRow, error) {
+	invoices, err := loadRentInvoices()
+	if err != nil {
+		return nil, err
+	}
+	propertyNames, err := propertyNameLookup()
+	if err != nil {
+		return nil, err
+	}
+
+	today := time.Now().Format(dateLayout)
+	rows := make([]RentInvoiceRow, 0, len(invoices))
+	for _, invoice := range invoices {
+		rows = append(rows, decorateRentInvoice(invoice, propertyNames, today))
+	}
+	return rows, nil
+}
+
+func decorateRentInvoice(invoice models.Invoice, propertyNames map[string]string, today string) RentInvoiceRow {
+	row := RentInvoiceRow{
+		Invoice:     invoice,
+		TenantName:  invoice.Customer,
+		Outstanding: round2(invoice.Amount - invoice.Paid),
+	}
+	if invoice.PropertyID != nil {
+		row.PropertyName = propertyNames[*invoice.PropertyID]
+	}
+	row.Overdue = row.Outstanding > 0 && invoice.DueDate != "" && invoice.DueDate < today
+	return row
+}
+
+// loadRentInvoices returns every invoice raised under a lease, newest first.
+func loadRentInvoices() ([]models.Invoice, error) {
+	var invoices []models.Invoice
+	if err := DB.Where("lease_id IS NOT NULL").
+		Order("issue_date DESC, created_at DESC").Find(&invoices).Error; err != nil {
+		return nil, err
+	}
+	for i := range invoices {
+		invoices[i].IssueDate = normaliseDate(invoices[i].IssueDate)
+		invoices[i].DueDate = normaliseDate(invoices[i].DueDate)
+	}
+	return invoices, nil
+}
+
+type CreateRentInvoiceInput struct {
+	LeaseID string `json:"lease_id"`
+	// The period billed, e.g. "2026-09" or "Q3 2026".
+	Period string `json:"period"`
+	// Defaults to the lease's rent per period.
+	Amount      float64 `json:"amount"`
+	IssueDate   string  `json:"issue_date"`
+	DueDate     string  `json:"due_date"`
+	Description string  `json:"description"`
+}
+
+// CreateRentInvoice raises the receivable for one rent period: Dr Accounts
+// Receivable, Cr Rental Income, through the same posting every invoice uses.
+func CreateRentInvoice(actor *models.User, input CreateRentInvoiceInput) (*RentInvoiceRow, error) {
+	lease, err := getLease(strings.TrimSpace(input.LeaseID))
+	if err != nil {
+		return nil, err
+	}
+	property, err := getProperty(lease.PropertyID)
+	if err != nil {
+		return nil, err
+	}
+	tenant, err := getTenant(lease.TenantID)
+	if err != nil {
+		return nil, err
+	}
+
+	period := strings.TrimSpace(input.Period)
+	if period == "" {
+		return nil, BadRequest("The rent period is required")
+	}
+	if len(period) > 40 {
+		return nil, BadRequest("The period must be 40 characters or fewer")
+	}
+	amount := input.Amount
+	if amount == 0 {
+		amount = rentPerPeriod(lease.AnnualRent, lease.Frequency)
+	}
+	if amount <= 0 {
+		return nil, BadRequest("The rent amount must be greater than zero")
+	}
+
+	description := strings.TrimSpace(input.Description)
+	if description == "" {
+		description = "Rent for " + period + " — " + property.Name
+	}
+
+	invoice, err := CreateInvoice(actor, CreateInvoiceInput{
+		Customer:      tenant.Name,
+		LeaseID:       lease.ID,
+		PropertyID:    property.ID,
+		Period:        period,
+		Kind:          "Rent",
+		IssueDate:     input.IssueDate,
+		DueDate:       input.DueDate,
+		IncomeAccount: AccRentalIncome,
+		Amount:        amount,
+		Description:   description,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	row := decorateRentInvoice(*invoice, map[string]string{property.ID: property.Name}, time.Now().Format(dateLayout))
+	return &row, nil
+}
+
+// ReceiveRentPayment applies money to a rent invoice. It refuses an invoice
+// that is not rent so the property screen cannot settle a management fee by
+// mistake; the accounting hub is where every other receivable is paid.
+func ReceiveRentPayment(actor *models.User, invoiceID string, input PaymentInput) (*RentInvoiceRow, error) {
+	var existing models.Invoice
+	if err := DB.Where("id = ?", invoiceID).First(&existing).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, NotFound("Rent invoice not found")
+		}
+		return nil, err
+	}
+	if existing.LeaseID == nil {
+		return nil, BadRequest("This invoice is not a rent invoice; receive it under Accounting")
+	}
+
+	invoice, err := ReceiveInvoicePayment(actor, invoiceID, input)
+	if err != nil {
+		return nil, err
+	}
+	invoice.IssueDate = normaliseDate(invoice.IssueDate)
+	invoice.DueDate = normaliseDate(invoice.DueDate)
+
+	propertyNames, err := propertyNameLookup()
+	if err != nil {
+		return nil, err
+	}
+	row := decorateRentInvoice(*invoice, propertyNames, time.Now().Format(dateLayout))
+	return &row, nil
+}
+
+/* ---- Expenses ---- */
+
+// PropertyExpenseRow is a payable entered against a property.
+type PropertyExpenseRow struct {
+	models.Bill
+	PropertyName string  `json:"property_name"`
+	Outstanding  float64 `json:"outstanding"`
+}
+
+func ListPropertyExpenses() ([]PropertyExpenseRow, error) {
+	bills, err := loadPropertyBills()
+	if err != nil {
+		return nil, err
+	}
+	propertyNames, err := propertyNameLookup()
+	if err != nil {
+		return nil, err
+	}
+
+	rows := make([]PropertyExpenseRow, 0, len(bills))
+	for _, bill := range bills {
+		rows = append(rows, decorateExpense(bill, propertyNames))
+	}
+	return rows, nil
+}
+
+func decorateExpense(bill models.Bill, propertyNames map[string]string) PropertyExpenseRow {
+	row := PropertyExpenseRow{Bill: bill, Outstanding: round2(bill.Amount - bill.Paid)}
+	if bill.PropertyID != nil {
+		row.PropertyName = propertyNames[*bill.PropertyID]
+	}
+	return row
+}
+
+func loadPropertyBills() ([]models.Bill, error) {
+	var bills []models.Bill
+	if err := DB.Where("property_id IS NOT NULL").
+		Order("issue_date DESC, created_at DESC").Find(&bills).Error; err != nil {
+		return nil, err
+	}
+	for i := range bills {
+		bills[i].IssueDate = normaliseDate(bills[i].IssueDate)
+		bills[i].DueDate = normaliseDate(bills[i].DueDate)
+	}
+	return bills, nil
+}
+
+type CreatePropertyExpenseInput struct {
+	PropertyID  string  `json:"property_id"`
+	Date        string  `json:"date"`
+	Category    string  `json:"category"`
+	Supplier    string  `json:"supplier"`
+	Description string  `json:"description"`
+	Amount      float64 `json:"amount"`
+	DueDate     string  `json:"due_date"`
+}
+
+// CreatePropertyExpense enters a property cost as a bill: Dr Property
+// Expenses, Cr Accounts Payable. Paying it is done where every bill is paid,
+// under Accounting.
+func CreatePropertyExpense(actor *models.User, input CreatePropertyExpenseInput) (*PropertyExpenseRow, error) {
+	property, err := getProperty(strings.TrimSpace(input.PropertyID))
+	if err != nil {
+		return nil, err
+	}
+	category := strings.TrimSpace(input.Category)
+	if category == "" {
+		return nil, BadRequest("An expense category is required")
+	}
+	supplier := strings.TrimSpace(input.Supplier)
+	if supplier == "" {
+		return nil, BadRequest("The supplier or payee is required")
+	}
+
+	bill, err := CreateBill(actor, CreateBillInput{
+		Supplier:       supplier,
+		Category:       category,
+		PropertyID:     property.ID,
+		IssueDate:      input.Date,
+		DueDate:        input.DueDate,
+		ExpenseAccount: AccPropertyExpenses,
+		Amount:         input.Amount,
+		Description:    strings.TrimSpace(input.Description),
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	row := decorateExpense(*bill, map[string]string{property.ID: property.Name})
+	return &row, nil
+}
+
+/* ---- Valuations ---- */
+
+// ValuationRow is one revaluation with the property's name and the change
+// it recorded.
+type ValuationRow struct {
+	models.PropertyValuation
+	PropertyName string `json:"property_name"`
+	// Change from the previous value, as a percentage; nil when there was no
+	// previous value to move from.
+	VariancePercent *float64 `json:"variance_percent"`
+}
+
+func ListValuations() ([]ValuationRow, error) {
+	var valuations []models.PropertyValuation
+	if err := DB.Order("valuation_date DESC, created_at DESC").Find(&valuations).Error; err != nil {
+		return nil, err
+	}
+	propertyNames, err := propertyNameLookup()
+	if err != nil {
+		return nil, err
+	}
+
+	rows := make([]ValuationRow, 0, len(valuations))
+	for _, valuation := range valuations {
+		rows = append(rows, decorateValuation(valuation, propertyNames[valuation.PropertyID]))
+	}
+	return rows, nil
+}
+
+func decorateValuation(valuation models.PropertyValuation, propertyName string) ValuationRow {
+	valuation.ValuationDate = normaliseDate(valuation.ValuationDate)
+	if valuation.NextValuation != nil {
+		trimmed := normaliseDate(*valuation.NextValuation)
+		valuation.NextValuation = &trimmed
+	}
+	row := ValuationRow{PropertyValuation: valuation, PropertyName: propertyName}
+	if valuation.PreviousValue > 0 {
+		variance := round2((valuation.CurrentValue - valuation.PreviousValue) / valuation.PreviousValue * 100)
+		row.VariancePercent = &variance
+	}
+	return row
+}
+
+type CreateValuationInput struct {
+	PropertyID    string  `json:"property_id"`
+	ValuationDate string  `json:"valuation_date"`
+	Valuer        string  `json:"valuer"`
+	CurrentValue  float64 `json:"current_value"`
+	NextValuation string  `json:"next_valuation"`
+}
+
+// RecordValuation writes the valuation and moves the property to the new
+// value in one transaction, so the register and the history never disagree.
+func RecordValuation(actor *models.User, input CreateValuationInput) (*ValuationRow, error) {
+	property, err := getProperty(strings.TrimSpace(input.PropertyID))
+	if err != nil {
+		return nil, err
+	}
+	date, err := requiredDate(input.ValuationDate)
+	if err != nil {
+		return nil, err
+	}
+	if input.CurrentValue <= 0 {
+		return nil, BadRequest("The valuation must be greater than zero")
+	}
+	nextValuation, err := optionalDate(input.NextValuation)
+	if err != nil {
+		return nil, err
+	}
+
+	now := time.Now()
+	valuation := models.PropertyValuation{
+		ID:            uuid.NewString(),
+		PropertyID:    property.ID,
+		ValuationDate: date,
+		Valuer:        strings.TrimSpace(input.Valuer),
+		PreviousValue: property.CurrentValue,
+		CurrentValue:  round2(input.CurrentValue),
+		NextValuation: nextValuation,
+		CreatedBy:     actor.ID,
+		CreatedAt:     now,
+	}
+
+	err = DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&valuation).Error; err != nil {
+			return err
+		}
+		return tx.Model(&models.Property{}).Where("id = ?", property.ID).Updates(map[string]any{
+			"current_value":  valuation.CurrentValue,
+			"next_valuation": nextValuation,
+			"updated_at":     now,
+		}).Error
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	RecordAudit(actor, AuditModuleProperty, "Recorded valuation", property.Name,
+		money(valuation.PreviousValue)+" to "+money(valuation.CurrentValue)+" by "+valuation.Valuer)
+	row := decorateValuation(valuation, property.Name)
+	return &row, nil
+}
+
+/* ---- Documents ---- */
+
+// Document lifecycle, read off the expiry date.
+const (
+	DocumentCurrent = "CURRENT"
+	DocumentExpired = "EXPIRED"
+)
+
+// PropertyDocumentRow is a filed document with the property it belongs to
+// and whether it is still current.
+type PropertyDocumentRow struct {
+	models.Document
+	PropertyName string `json:"property_name"`
+	Status       string `json:"status"`
+}
+
+// ListAllPropertyDocuments returns every property's paperwork, newest first,
+// for the register view across the whole portfolio.
+func ListAllPropertyDocuments() ([]PropertyDocumentRow, error) {
+	var documents []models.Document
+	if err := DB.Where("owner_type = ?", models.DocumentOwnerProperty).
+		Order("created_at DESC").Find(&documents).Error; err != nil {
+		return nil, err
+	}
+	propertyNames, err := propertyNameLookup()
+	if err != nil {
+		return nil, err
+	}
+
+	today := time.Now().Format(dateLayout)
+	rows := make([]PropertyDocumentRow, 0, len(documents))
+	for _, document := range documents {
+		normaliseDocumentDates(&document)
+		status := DocumentCurrent
+		if document.ExpiresAt != nil && *document.ExpiresAt < today {
+			status = DocumentExpired
+		}
+		rows = append(rows, PropertyDocumentRow{
+			Document:     document,
+			PropertyName: propertyNames[document.OwnerID],
+			Status:       status,
+		})
+	}
+	return rows, nil
+}

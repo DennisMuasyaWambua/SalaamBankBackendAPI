@@ -83,9 +83,12 @@ func GetPortfolio(portfolioID string) (*models.Portfolio, error) {
 }
 
 type CreatePortfolioInput struct {
-	ClientID    string  `json:"client_id"`
-	Name        string  `json:"name"`
-	MandateType string  `json:"mandate_type"`
+	ClientID    string `json:"client_id"`
+	Name        string `json:"name"`
+	MandateType string `json:"mandate_type"`
+	// Either the register id or, for callers that predate the register, the
+	// custodian's name. The name must still be one the register holds.
+	CustodianID string  `json:"custodian_id"`
 	Custodian   string  `json:"custodian"`
 	AUM         float64 `json:"aum"`
 	CashBalance float64 `json:"cash_balance"`
@@ -108,16 +111,24 @@ func CreatePortfolio(actor *models.User, input CreatePortfolioInput) (*models.Po
 		managerID = actor.ID
 	}
 
+	custodian, err := resolveCustodian(input.CustodianID, input.Custodian)
+	if err != nil {
+		return nil, err
+	}
+
 	portfolio := models.Portfolio{
 		ID:          uuid.NewString(),
 		ClientID:    input.ClientID,
 		ManagerID:   managerID,
 		Name:        strings.TrimSpace(input.Name),
 		MandateType: strings.TrimSpace(input.MandateType),
-		Custodian:   strings.TrimSpace(input.Custodian),
 		AUM:         input.AUM,
 		CashBalance: input.CashBalance,
 		CreatedAt:   time.Now(),
+	}
+	if custodian != nil {
+		portfolio.CustodianID = &custodian.ID
+		portfolio.Custodian = custodian.Name
 	}
 	if err := DB.Create(&portfolio).Error; err != nil {
 		return nil, err

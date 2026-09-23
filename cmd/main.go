@@ -3,8 +3,10 @@ package main
 import (
 	"fmt"
 	"fundmanagementbackend/internal/auth"
+	"fundmanagementbackend/internal/mail"
 	"fundmanagementbackend/internal/routes"
 	"fundmanagementbackend/internal/services"
+	"fundmanagementbackend/internal/storage"
 	"log/slog"
 	"net/http"
 	"time"
@@ -43,6 +45,11 @@ func main() {
 		slog.Error("Authentication is not configured", "error", err)
 		return
 	}
+	// Likewise a malformed sender address, rather than on the first reset request.
+	if err := mail.CheckConfiguration(); err != nil {
+		slog.Error("Outbound mail is not configured correctly", "error", err)
+		return
+	}
 
 	// creating logger
 	logger, err := zap.NewProduction()
@@ -56,7 +63,26 @@ func main() {
 	services.SynchronizeDatabase()
 	services.SeedRolesAndUser()
 	services.SeedPermissions()
-	services.SeedChartOfAccounts()
+	// The Board's risk appetite limits and the firm's investment universe,
+	// seeded on a fresh install and thereafter maintained through the UI.
+	services.EnsureRiskAppetiteSeeded()
+	services.EnsureAssetClassesSeeded()
+
+	// The document store is opened now so an unwritable directory stops the
+	// boot rather than the first upload.
+	documents, err := storage.New()
+	if err != nil {
+		slog.Error("Document store is not usable", "error", err)
+		return
+	}
+	services.Documents = documents
+	// KYC monitoring: score every client's file daily and alert the account
+	// officer to documents missing, expiring or expired.
+	services.StartKycMonitor(24 * time.Hour)
+	// The chart of accounts is no longer pre-seeded: each deployment defines
+	// its own ledger accounts through the Chart of Accounts screen. The posting
+	// engine still addresses accounts by code, so nothing posts until the codes
+	// it needs exist — CreateLedgerAccount is the way in.
 	services.EnsureBootstrapAdmin()
 
 	router := chi.NewRouter()

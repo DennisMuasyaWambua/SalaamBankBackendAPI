@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/mail"
 	"net/smtp"
 	"os"
 	"strings"
@@ -21,35 +22,73 @@ type config struct {
 	port     string
 	username string
 	password string
-	from     string
+	// from is the bare address used as the envelope sender and, when the
+	// sender was given with a display name, fromHeader carries that name for
+	// the message header: "Salaam Fund Management <no-reply@example.com>".
+	from       string
+	fromHeader string
 }
 
-func load() config {
+func load() (config, error) {
 	c := config{
 		host:     strings.TrimSpace(os.Getenv("SMTP_HOST")),
 		port:     strings.TrimSpace(os.Getenv("SMTP_PORT")),
 		username: strings.TrimSpace(os.Getenv("SMTP_USERNAME")),
 		password: os.Getenv("SMTP_PASSWORD"),
-		from:     strings.TrimSpace(os.Getenv("SMTP_FROM")),
 	}
 	if c.port == "" {
 		c.port = "587"
 	}
-	if c.from == "" {
-		c.from = c.username
+
+	from := strings.TrimSpace(os.Getenv("SMTP_FROM"))
+	if from == "" {
+		from = c.username
 	}
-	return c
+	if from != "" {
+		address, header, err := splitSender(from)
+		if err != nil {
+			return c, err
+		}
+		c.from, c.fromHeader = address, header
+	}
+	return c, nil
+}
+
+// splitSender accepts either a bare address or "Display Name <address>" and
+// returns the bare address for the SMTP envelope — a MAIL FROM with a name in
+// it is a syntax error — alongside the full form for the From header. A bare
+// address comes back unchanged in both positions.
+func splitSender(raw string) (address, header string, err error) {
+	parsed, err := mail.ParseAddress(raw)
+	if err != nil {
+		return "", "", fmt.Errorf("SMTP_FROM %q is not a valid address: %w", raw, err)
+	}
+	if parsed.Name == "" {
+		return parsed.Address, parsed.Address, nil
+	}
+	return parsed.Address, parsed.String(), nil
 }
 
 // Configured reports whether outbound mail will actually be delivered.
 func Configured() bool {
-	return load().host != ""
+	c, err := load()
+	return err == nil && c.host != ""
+}
+
+// CheckConfiguration surfaces a malformed sender at boot rather than on the
+// first reset request. An unset SMTP_HOST is not an error: mail is logged.
+func CheckConfiguration() error {
+	_, err := load()
+	return err
 }
 
 // Send delivers one plain-text message. Without SMTP configured the message is
 // logged at WARN and nil is returned, so callers behave the same either way.
 func Send(to, subject, body string) error {
-	c := load()
+	c, err := load()
+	if err != nil {
+		return err
+	}
 
 	if c.host == "" {
 		slog.Warn("SMTP_HOST is not set; message written to log instead of sent",
@@ -61,7 +100,7 @@ func Send(to, subject, body string) error {
 	}
 
 	message := strings.Join([]string{
-		"From: " + c.from,
+		"From: " + c.fromHeader,
 		"To: " + to,
 		"Subject: " + subject,
 		"Date: " + time.Now().Format(time.RFC1123Z),

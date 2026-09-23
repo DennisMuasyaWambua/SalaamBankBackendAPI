@@ -38,12 +38,18 @@ type OrderSummary struct {
 	PortfolioName string                  `json:"portfolio_name"`
 	MakerName     string                  `json:"maker_name"`
 	Approval      *models.ApprovalRequest `json:"approval"`
+	Documents     int64                   `json:"documents"`
 }
 
-func ListOrders(status string) ([]OrderSummary, error) {
+// ListOrders returns the blotter, optionally narrowed to one status or one
+// asset class — the private financing screen lists only its own facilities.
+func ListOrders(status, assetClass string) ([]OrderSummary, error) {
 	query := DB.Model(&models.Order{})
 	if status != "" {
 		query = query.Where("status = ?", strings.ToUpper(status))
+	}
+	if assetClass = strings.TrimSpace(assetClass); assetClass != "" {
+		query = query.Where("lower(asset_class) = lower(?)", assetClass)
 	}
 
 	var orders []models.Order
@@ -91,12 +97,30 @@ func ListOrders(status string) ([]OrderSummary, error) {
 		approvalsByOrder[approval.ReferenceID] = approval
 	}
 
+	type documentCount struct {
+		OwnerID string
+		Count   int64
+	}
+	var documentCounts []documentCount
+	err := DB.Model(&models.Document{}).
+		Select("owner_id, count(*) AS count").
+		Where("owner_type = ? AND owner_id IN ?", models.DocumentOwnerOrder, orderIDs).
+		Group("owner_id").Scan(&documentCounts).Error
+	if err != nil {
+		return nil, err
+	}
+	documentsByOrder := make(map[string]int64, len(documentCounts))
+	for _, c := range documentCounts {
+		documentsByOrder[c.OwnerID] = c.Count
+	}
+
 	summaries := make([]OrderSummary, 0, len(orders))
 	for _, order := range orders {
 		summary := OrderSummary{
 			Order:         order,
 			PortfolioName: portfolioNames[order.PortfolioID],
 			MakerName:     makerNames[order.MakerID],
+			Documents:     documentsByOrder[order.ID],
 		}
 		if approval, found := approvalsByOrder[order.ID]; found {
 			summary.Approval = &approval
