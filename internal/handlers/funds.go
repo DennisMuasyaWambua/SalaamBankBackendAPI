@@ -431,10 +431,7 @@ func FundHoldingsCSVHandler(w http.ResponseWriter, r *http.Request) {
 
 	out := csv.NewWriter(w)
 	defer out.Flush()
-	out.Write([]string{"Client", "Security Code", "Security Name", "Maturity Date", "Profit Rate %",
-		"Holding", "Market Price", "Market Value", "Book Value", "Accrued Profit", "Average Cost",
-		"Region", "Currency", "Exch Rate", "% Mkt Val", "% of Mkt Val by Class", "Instrument Type",
-		"Asset Class", "Counterparty"})
+	out.Write(holdingsCSVColumns)
 
 	number := func(value float64) string { return strconv.FormatFloat(value, 'f', 2, 64) }
 	for _, region := range report.Regions {
@@ -455,6 +452,7 @@ func FundHoldingsCSVHandler(w http.ResponseWriter, r *http.Request) {
 					holding.Region, holding.Currency,
 					strconv.FormatFloat(holding.ExchangeRate, 'f', 4, 64),
 					strconv.FormatFloat(holding.PctOfMarketValue, 'f', 2, 64) + "%",
+					statedShareText(holding.StatedPctOfMarketValue),
 					strconv.FormatFloat(holding.PctByClass, 'f', 2, 64) + "%",
 					holding.InstrumentType, holding.AssetClassName, holding.Counterparty,
 				})
@@ -472,23 +470,52 @@ func FundHoldingsCSVHandler(w http.ResponseWriter, r *http.Request) {
 	out.Write(totalRow("TOTAL ASSETS", report.TotalAssets, 0, 0, 0, ""))
 }
 
-// totalRow lays a subtotal under the right columns of the widened header, so
-// the money lines up with the holdings above it.
+// holdingsCSVColumns is the flat feed's own header. It is deliberately not
+// the workbook's column list: the CSV carries the region as a column where
+// the workbook carries it as a group heading, so a subtotal row sized from
+// the wrong list comes out ragged.
+var holdingsCSVColumns = []string{
+	"Client", "Security Code", "Security Name", "Maturity Date", "Profit Rate %",
+	"Holding", "Market Price", "Market Value", "Book Value", "Accrued Profit", "Average Cost",
+	"Region", "Currency", "Exch Rate", "% Mkt Val", "% Mkt Val (stated)",
+	"% of Mkt Val by Class", "Instrument Type", "Asset Class", "Counterparty",
+}
+
+// Where a subtotal's figures sit in that header.
+const (
+	csvLabelColumn   = 0
+	csvMarketColumn  = 7
+	csvBookColumn    = 8
+	csvAccruedColumn = 9
+	csvPctOfTotalCol = 14
+	csvPctByClassCol = 16
+)
+
+// totalRow lays a subtotal under the right columns of the header, so the
+// money lines up with the holdings above it.
 func totalRow(label string, market, bookValue, accrued, pctOfTotal float64, byClass string) []string {
-	row := make([]string, len(holdingsColumns))
-	row[0] = label
+	row := make([]string, len(holdingsCSVColumns))
+	row[csvLabelColumn] = label
 	blank := func(value float64) string {
 		if value == 0 {
 			return ""
 		}
 		return strconv.FormatFloat(value, 'f', 2, 64)
 	}
-	row[7] = strconv.FormatFloat(market, 'f', 2, 64)
-	row[8] = blank(bookValue)
-	row[9] = blank(accrued)
+	row[csvMarketColumn] = strconv.FormatFloat(market, 'f', 2, 64)
+	row[csvBookColumn] = blank(bookValue)
+	row[csvAccruedColumn] = blank(accrued)
 	if pctOfTotal != 0 {
-		row[14] = strconv.FormatFloat(pctOfTotal, 'f', 2, 64) + "%"
+		row[csvPctOfTotalCol] = strconv.FormatFloat(pctOfTotal, 'f', 2, 64) + "%"
 	}
-	row[15] = byClass
+	row[csvPctByClassCol] = byClass
 	return row
+}
+
+// statedShareText is the share the statement printed, blank where it did not.
+func statedShareText(pct *float64) string {
+	if pct == nil {
+		return ""
+	}
+	return strconv.FormatFloat(*pct, 'f', 2, 64) + "%"
 }

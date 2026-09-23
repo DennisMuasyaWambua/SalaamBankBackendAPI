@@ -41,6 +41,7 @@ var holdingsColumns = []struct {
 	{"Currency", 9},
 	{"Exch Rate", 11},
 	{"% Mkt Val", 11},
+	{"% Mkt Val (stated)", 15},
 	{"% by Class", 11},
 }
 
@@ -146,6 +147,15 @@ func newHoldingStyles(book *excelize.File) (holdingStyles, error) {
 
 func strptr(v string) *string { return &v }
 
+// statedShare renders a share the statement printed, or nothing where it did
+// not print one — a blank cell says "not stated", a zero would say "none".
+func statedShare(pct *float64) any {
+	if pct == nil {
+		return ""
+	}
+	return *pct
+}
+
 // titleWord renders a single upper-case word for a reader: DOMESTIC, Domestic.
 func titleWord(value string) string {
 	if value == "" {
@@ -246,6 +256,7 @@ func writeHoldingRow(book *excelize.File, styles holdingStyles, row int, holding
 		{holding.Currency, styles.text},
 		{holding.ExchangeRate, styles.price},
 		{holding.PctOfMarketValue, styles.percent},
+		{statedShare(holding.StatedPctOfMarketValue), styles.percent},
 		{holding.PctByClass, styles.percent},
 	}
 	for i, cell := range cells {
@@ -275,7 +286,7 @@ func writeSubtotalRow(book *excelize.File, styles holdingStyles, row int, label 
 	book.SetCellValue(holdingsSheet, share, pctOfTotal)
 	book.SetCellStyle(holdingsSheet, share, share, styles.percent)
 	if byClass > 0 {
-		within, _ := excelize.CoordinatesToCellName(18, row)
+		within, _ := excelize.CoordinatesToCellName(19, row)
 		book.SetCellValue(holdingsSheet, within, byClass)
 		book.SetCellStyle(holdingsSheet, within, within, styles.percent)
 	}
