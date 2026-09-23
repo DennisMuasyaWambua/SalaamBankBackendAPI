@@ -506,6 +506,15 @@ and `holdings.csv` is the same thing for a spreadsheet.
   An explicit figure always wins, so a custodian statement that rounds differently is still the
   statement of record. The difference between market and book value on a unit-quoted holding is
   an unrealised gain rather than profit earned, which is why it is not recorded as accrued.
+- **The statement's own share column is keyed, not computed.** A custodian
+  statement prints a "% Mkt Val" against every line, and
+  `stated_pct_of_market_value` records it as given. The report still works out
+  its own share from the market values — that is what the subtotals reconcile
+  against — and carries the stated one beside it. Where the two disagree by
+  more than rounding, a holding or a price is usually wrong. It matters most
+  while a statement is half-keyed: a line's computed share is measured against
+  a total that is still growing, so the stated figure is the only true one
+  until every line is in.
 - **A holding may be attributed to one participating client** (`client_id`), where the fund
   attributes rather than pools. It has to be a client the fund carries. Left blank the holding is
   pooled, which is what an umbrella fund does: every participant owns a share of everything.

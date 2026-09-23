@@ -546,19 +546,24 @@ type FundHolding struct {
 	Region       string  `gorm:"size:20;not null;default:'DOMESTIC'" json:"region"`
 	MaturityDate *string `gorm:"type:date" json:"maturity_date"`
 	// What the holding earns. Never "interest".
-	ProfitRatePct float64   `gorm:"type:decimal(9,4)" json:"profit_rate_pct"`
-	Holding       float64   `gorm:"type:decimal(20,6)" json:"holding"`
-	MarketPrice   float64   `gorm:"type:decimal(18,6)" json:"market_price"`
-	MarketValue   float64   `gorm:"type:decimal(18,2)" json:"market_value"`
-	BookValue     float64   `gorm:"type:decimal(18,2)" json:"book_value"`
-	AccruedProfit float64   `gorm:"type:decimal(18,2)" json:"accrued_profit"`
-	AverageCost   float64   `gorm:"type:decimal(18,6)" json:"average_cost"`
-	Currency      string    `gorm:"size:3;not null;default:'KES'" json:"currency"`
-	ExchangeRate  float64   `gorm:"type:decimal(12,6);default:1" json:"exchange_rate"`
-	Counterparty  string    `gorm:"size:160;index" json:"counterparty"`
-	Notes         string    `gorm:"type:text" json:"notes"`
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	ProfitRatePct float64 `gorm:"type:decimal(9,4)" json:"profit_rate_pct"`
+	Holding       float64 `gorm:"type:decimal(20,6)" json:"holding"`
+	MarketPrice   float64 `gorm:"type:decimal(18,6)" json:"market_price"`
+	MarketValue   float64 `gorm:"type:decimal(18,2)" json:"market_value"`
+	BookValue     float64 `gorm:"type:decimal(18,2)" json:"book_value"`
+	AccruedProfit float64 `gorm:"type:decimal(18,2)" json:"accrued_profit"`
+	AverageCost   float64 `gorm:"type:decimal(18,6)" json:"average_cost"`
+	Currency      string  `gorm:"size:3;not null;default:'KES'" json:"currency"`
+	ExchangeRate  float64 `gorm:"type:decimal(12,6);default:1" json:"exchange_rate"`
+	// The share of the fund the custodian statement prints against this line.
+	// Recorded as given: the report still works out its own share from the
+	// market values, and the two sitting side by side is what shows up a
+	// mistyped holding or a price that moved.
+	StatedPctOfMarketValue *float64  `gorm:"type:decimal(7,4)" json:"stated_pct_of_market_value"`
+	Counterparty           string    `gorm:"size:160;index" json:"counterparty"`
+	Notes                  string    `gorm:"type:text" json:"notes"`
+	CreatedAt              time.Time `json:"created_at"`
+	UpdatedAt              time.Time `json:"updated_at"`
 }
 
 /* ---- Portfolio allocation ---------------------------------------------- */

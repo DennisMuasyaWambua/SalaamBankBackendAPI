@@ -723,8 +723,11 @@ type HoldingInput struct {
 	AverageCost    float64  `json:"average_cost"`
 	Currency       string   `json:"currency"`
 	ExchangeRate   *float64 `json:"exchange_rate"`
-	Counterparty   string   `json:"counterparty"`
-	Notes          string   `json:"notes"`
+	// What the statement prints as this line's share of the fund. Optional:
+	// left out, only the computed share is reported.
+	StatedPctOfMarketValue *float64 `json:"stated_pct_of_market_value"`
+	Counterparty           string   `json:"counterparty"`
+	Notes                  string   `json:"notes"`
 }
 
 // AddHolding records one line against a draft valuation.
@@ -799,6 +802,9 @@ func buildHolding(fundID string, valuation *models.FundValuation, input HoldingI
 	if marketValue < 0 || bookValue < 0 {
 		return nil, BadRequest("Market and book values cannot be negative")
 	}
+	if pct := input.StatedPctOfMarketValue; pct != nil && (*pct < 0 || *pct > 100) {
+		return nil, BadRequest("A share of the fund runs from 0 to 100 percent")
+	}
 
 	// A holding may be attributed to one participating client, where the fund
 	// is run that way. It has to be a client the fund actually carries.
@@ -836,27 +842,28 @@ func buildHolding(fundID string, valuation *models.FundValuation, input HoldingI
 	}
 
 	return &models.FundHolding{
-		ID:              uuid.NewString(),
-		FundValuationID: valuation.ID,
-		FundID:          fundID,
-		SecurityCode:    strings.TrimSpace(input.SecurityCode),
-		SecurityName:    strings.TrimSpace(input.SecurityName),
-		InstrumentType:  instrument,
-		AssetClassID:    class.ID,
-		ClientID:        clientID,
-		Region:          region,
-		MaturityDate:    maturity,
-		ProfitRatePct:   input.ProfitRatePct,
-		Holding:         input.Holding,
-		MarketPrice:     input.MarketPrice,
-		MarketValue:     marketValue,
-		BookValue:       bookValue,
-		AccruedProfit:   accruedProfit,
-		AverageCost:     input.AverageCost,
-		Currency:        currency,
-		ExchangeRate:    rate,
-		Counterparty:    strings.TrimSpace(input.Counterparty),
-		Notes:           strings.TrimSpace(input.Notes),
+		ID:                     uuid.NewString(),
+		FundValuationID:        valuation.ID,
+		FundID:                 fundID,
+		SecurityCode:           strings.TrimSpace(input.SecurityCode),
+		SecurityName:           strings.TrimSpace(input.SecurityName),
+		InstrumentType:         instrument,
+		AssetClassID:           class.ID,
+		ClientID:               clientID,
+		Region:                 region,
+		MaturityDate:           maturity,
+		ProfitRatePct:          input.ProfitRatePct,
+		Holding:                input.Holding,
+		MarketPrice:            input.MarketPrice,
+		MarketValue:            marketValue,
+		BookValue:              bookValue,
+		AccruedProfit:          accruedProfit,
+		AverageCost:            input.AverageCost,
+		Currency:               currency,
+		ExchangeRate:           rate,
+		StatedPctOfMarketValue: input.StatedPctOfMarketValue,
+		Counterparty:           strings.TrimSpace(input.Counterparty),
+		Notes:                  strings.TrimSpace(input.Notes),
 	}, nil
 }
 

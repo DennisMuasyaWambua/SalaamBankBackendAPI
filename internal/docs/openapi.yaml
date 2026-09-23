@@ -6157,7 +6157,10 @@ components:
       properties:
         code: { type: string, example: TAUF }
         name: { type: string, example: Taifa Umbrella Fund }
-        fund_type: { type: string, enum: [PENSION, UMBRELLA, SEGREGATED, DISCRETIONARY] }
+        fund_type:
+          type: string
+          enum: [PENSION, UMBRELLA, SEGREGATED, DISCRETIONARY]
+          default: PENSION
         base_currency: { type: string, default: KES }
         inception_date: { type: string, format: date }
         custodian_id: { type: string, format: uuid }
@@ -6320,6 +6323,16 @@ components:
             trust, equity or property holding is an unrealised gain, not profit.
         average_cost: { type: number, format: double }
         currency: { type: string, default: KES }
+        stated_pct_of_market_value:
+          type: number
+          format: double
+          nullable: true
+          description: |
+            The share of the fund the custodian statement prints against this
+            line, 0 to 100. Recorded as given and never used in a total: the
+            report works out its own share from the market values, and the two
+            sitting side by side is what shows up a mistyped holding or a price
+            that has moved. Left out, only the computed share is reported.
         exchange_rate:
           type: number
           format: double
@@ -6353,6 +6366,7 @@ components:
         average_cost: { type: number, format: double }
         currency: { type: string }
         exchange_rate: { type: number, format: double }
+        stated_pct_of_market_value: { type: number, format: double, nullable: true }
         counterparty: { type: string }
         notes: { type: string }
 
@@ -6367,7 +6381,10 @@ components:
             pct_of_market_value:
               type: number
               format: double
-              description: Share of the whole fund.
+              description: |
+                Share of the whole fund, worked out from the market values.
+                Where the statement printed its own share it is carried
+                alongside as `stated_pct_of_market_value`, unchanged.
             pct_by_class:
               type: number
               format: double
