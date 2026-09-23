@@ -23,7 +23,8 @@ import (
 // deposit or sukuk earns is a PROFIT RATE with ACCRUED PROFIT.
 
 var (
-	fundTypes       = []string{models.FundUmbrella, models.FundSegregated, models.FundDiscretionary}
+	fundTypes = []string{models.FundPension, models.FundUmbrella, models.FundSegregated,
+		models.FundDiscretionary}
 	fundRegions     = []string{models.RegionDomestic, models.RegionGlobal}
 	instrumentTypes = []string{
 		models.InstrumentCash, models.InstrumentFixedDeposit, models.InstrumentUnitTrust,
@@ -74,7 +75,7 @@ func CreateFund(actor *models.User, input FundInput) (*models.Fund, error) {
 	if input.FundType != "" {
 		match, ok := matchChoice(input.FundType, fundTypes)
 		if !ok {
-			return nil, BadRequest("Fund type must be UMBRELLA, SEGREGATED or DISCRETIONARY")
+			return nil, BadRequest("Fund type must be PENSION, UMBRELLA, SEGREGATED or DISCRETIONARY")
 		}
 		fundType = match
 	}

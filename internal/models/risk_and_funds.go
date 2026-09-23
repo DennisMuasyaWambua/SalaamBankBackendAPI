@@ -418,6 +418,8 @@ const (
 	FundUmbrella      = "UMBRELLA"
 	FundSegregated    = "SEGREGATED"
 	FundDiscretionary = "DISCRETIONARY"
+	// A retirement benefits scheme, which is what most of the book is.
+	FundPension = "PENSION"
 
 	FundDraft  = "DRAFT"
 	FundActive = "ACTIVE"

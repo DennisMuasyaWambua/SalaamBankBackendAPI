@@ -3766,7 +3766,7 @@ paths:
           schema: { type: string, enum: [DRAFT, ACTIVE, CLOSED] }
         - in: query
           name: type
-          schema: { type: string, enum: [UMBRELLA, SEGREGATED, POOLED] }
+          schema: { type: string, enum: [PENSION, UMBRELLA, SEGREGATED, DISCRETIONARY] }
       responses:
         "200":
           description: Funds
@@ -6157,7 +6157,7 @@ components:
       properties:
         code: { type: string, example: TAUF }
         name: { type: string, example: Taifa Umbrella Fund }
-        fund_type: { type: string, enum: [UMBRELLA, SEGREGATED, POOLED] }
+        fund_type: { type: string, enum: [PENSION, UMBRELLA, SEGREGATED, DISCRETIONARY] }
         base_currency: { type: string, default: KES }
         inception_date: { type: string, format: date }
         custodian_id: { type: string, format: uuid }
