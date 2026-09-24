@@ -349,6 +349,31 @@ func AddHoldingHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, holding)
 }
 
+// AddHoldingsHandler POST /api/funds/{fundID}/valuations/{valuationID}/holdings/bulk
+// — a keyed statement, every line in one pass. One refused line writes none of
+// them, and the answer names each line that was refused.
+func AddHoldingsHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	var input struct {
+		Lines []services.HoldingInput `json:"lines"`
+	}
+	if err := decode(r, &input); err != nil {
+		writeError(w, err)
+		return
+	}
+	summary, err := services.AddHoldings(actor, chi.URLParam(r, "fundID"),
+		chi.URLParam(r, "valuationID"), input.Lines)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, summary)
+}
+
 // DeleteHoldingHandler DELETE /api/funds/{fundID}/valuations/{valuationID}/holdings/{holdingID}
 func DeleteHoldingHandler(w http.ResponseWriter, r *http.Request) {
 	actor, err := currentUser(r)

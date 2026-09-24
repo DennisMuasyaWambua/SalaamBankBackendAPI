@@ -1533,16 +1533,11 @@ func ImportHoldings(actor *models.User, fundID, valuationID string, reader io.Re
 		return &value
 	}
 
-	summary := &ImportSummary{DryRun: dryRun, Rows: []ImportRowResult{}}
-	holdings := []models.FundHolding{}
-
+	entries := make([]holdingEntry, 0, len(records)-1)
 	for number0, row := range records[1:] {
-		line := number0 + 2 // 1-based, plus the header
-		result := ImportRowResult{Row: line, Security: get(row, "security_code")}
 		if strings.TrimSpace(strings.Join(row, "")) == "" {
 			continue
 		}
-
 		input := HoldingInput{
 			SecurityCode:   get(row, "security_code"),
 			SecurityName:   get(row, "security_name"),
@@ -1564,8 +1559,72 @@ func ImportHoldings(actor *models.User, fundID, valuationID string, reader io.Re
 		if rate := number(row, "exchange_rate"); rate > 0 {
 			input.ExchangeRate = &rate
 		}
+		// 1-based, plus the header, so a refusal names the line of the file
+		// the operator is looking at.
+		entries = append(entries, holdingEntry{Row: number0 + 2, Input: input})
+	}
 
-		holding, err := buildHolding(fundID, valuation, input)
+	summary, err := recordHoldings(fundID, valuation, entries, dryRun)
+	if err != nil {
+		return nil, err
+	}
+	if !dryRun && summary.Errors == 0 {
+		RecordAudit(actor, AuditModulePortfolios, "Imported fund holdings", fundID,
+			fmt.Sprintf("%d holding(s) into the valuation of %s", summary.Created, valuation.ValuationDate))
+	}
+	return summary, nil
+}
+
+// holdingEntry is one line to record, numbered as the operator sees it: the
+// line of the file it was imported from, or its place in a keyed statement.
+type holdingEntry struct {
+	Row   int
+	Input HoldingInput
+}
+
+// AddHoldings records a keyed statement — many lines in one pass — against a
+// draft valuation.
+//
+// A statement is checked as a whole: every line is validated before any is
+// written, and one refused line writes none of them. Keying twenty securities
+// only to have the eighteenth refused should leave nothing half-recorded to
+// reconcile, and the operator with the statement still on screen to correct.
+func AddHoldings(actor *models.User, fundID, valuationID string, inputs []HoldingInput) (*ImportSummary, error) {
+	valuation, err := draftValuation(fundID, valuationID)
+	if err != nil {
+		return nil, err
+	}
+	if len(inputs) == 0 {
+		return nil, BadRequest("No holdings were given")
+	}
+
+	entries := make([]holdingEntry, 0, len(inputs))
+	for i, input := range inputs {
+		entries = append(entries, holdingEntry{Row: i + 1, Input: input})
+	}
+
+	summary, err := recordHoldings(fundID, valuation, entries, false)
+	if err != nil {
+		return nil, err
+	}
+	if summary.Errors == 0 {
+		RecordAudit(actor, AuditModulePortfolios, "Recorded fund holdings", fundID,
+			fmt.Sprintf("%d holding(s) into the valuation of %s", summary.Created, valuation.ValuationDate))
+	}
+	return summary, nil
+}
+
+// recordHoldings validates every line and, unless this is a dry run or any of
+// them was refused, writes them together and re-totals the valuation.
+func recordHoldings(fundID string, valuation *models.FundValuation, entries []holdingEntry,
+	dryRun bool) (*ImportSummary, error) {
+
+	summary := &ImportSummary{DryRun: dryRun, Rows: []ImportRowResult{}}
+	holdings := make([]models.FundHolding, 0, len(entries))
+
+	for _, entry := range entries {
+		result := ImportRowResult{Row: entry.Row, Security: entry.Input.SecurityCode}
+		holding, err := buildHolding(fundID, valuation, entry.Input)
 		if err != nil {
 			result.Status = "ERROR"
 			result.Messages = []string{err.Error()}
@@ -1585,7 +1644,7 @@ func ImportHoldings(actor *models.User, fundID, valuationID string, reader io.Re
 		return summary, nil
 	}
 
-	err = DB.Transaction(func(tx *gorm.DB) error {
+	err := DB.Transaction(func(tx *gorm.DB) error {
 		if len(holdings) > 0 {
 			if err := tx.Create(&holdings).Error; err != nil {
 				return err
@@ -1596,9 +1655,6 @@ func ImportHoldings(actor *models.User, fundID, valuationID string, reader io.Re
 	if err != nil {
 		return nil, err
 	}
-
-	RecordAudit(actor, AuditModulePortfolios, "Imported fund holdings", fundID,
-		fmt.Sprintf("%d holding(s) into the valuation of %s", summary.Created, valuation.ValuationDate))
 	return summary, nil
 }
 

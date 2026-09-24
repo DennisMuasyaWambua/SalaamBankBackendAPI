@@ -439,6 +439,9 @@ func registerFundRoutes(r chi.Router) {
 			Post("/{fundID}/valuations", handlers.StartValuationHandler)
 		r.With(auth.RequirePermission(services.PermFundsHoldingsWrite)).
 			Post("/{fundID}/valuations/{valuationID}/holdings", handlers.AddHoldingHandler)
+		// A statement keyed row by row, recorded as a whole.
+		r.With(auth.RequirePermission(services.PermFundsHoldingsWrite)).
+			Post("/{fundID}/valuations/{valuationID}/holdings/bulk", handlers.AddHoldingsHandler)
 		r.With(auth.RequirePermission(services.PermFundsHoldingsWrite)).
 			Post("/{fundID}/valuations/{valuationID}/holdings/import", handlers.ImportHoldingsHandler)
 		r.With(auth.RequirePermission(services.PermFundsHoldingsWrite)).
