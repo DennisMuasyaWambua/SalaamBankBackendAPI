@@ -456,6 +456,8 @@ func registerFundRoutes(r chi.Router) {
 			Get("/{fundID}/holdings.csv", handlers.FundHoldingsCSVHandler)
 		r.With(auth.RequirePermission(services.PermFundsRead)).
 			Get("/{fundID}/holdings.xlsx", handlers.FundHoldingsExcelHandler)
+		r.With(auth.RequirePermission(services.PermFundsRead)).
+			Get("/{fundID}/holdings.pdf", handlers.FundHoldingsPDFHandler)
 	})
 }
 
