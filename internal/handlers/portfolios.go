@@ -20,7 +20,7 @@ func ListPortfoliosHandler(w http.ResponseWriter, r *http.Request) {
 
 // GetPortfolioHandler GET /api/portfolios/{portfolioID}
 func GetPortfolioHandler(w http.ResponseWriter, r *http.Request) {
-	portfolio, err := services.GetPortfolio(chi.URLParam(r, "portfolioID"))
+	portfolio, err := services.GetPortfolioSummary(chi.URLParam(r, "portfolioID"))
 	if err != nil {
 		writeError(w, err)
 		return

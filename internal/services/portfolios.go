@@ -82,6 +82,100 @@ func GetPortfolio(portfolioID string) (*models.Portfolio, error) {
 	return &portfolio, nil
 }
 
+// GetPortfolioSummary is GetPortfolio with the client and manager display
+// names attached, the same shape ListPortfolios sends — what the detail
+// screen renders alongside the asset-class breakdown.
+func GetPortfolioSummary(portfolioID string) (*PortfolioSummary, error) {
+	portfolio, err := GetPortfolio(portfolioID)
+	if err != nil {
+		return nil, err
+	}
+
+	var profile models.ClientProfile
+	clientName := ""
+	if err := DB.Preload("IndividualDetails").Preload("CorporateDetails").
+		Where("client_id = ?", portfolio.ClientID).First(&profile).Error; err == nil {
+		clientName = clientDisplayName(profile)
+	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
+	}
+
+	var manager models.User
+	managerName := ""
+	if err := DB.Where("id = ?", portfolio.ManagerID).First(&manager).Error; err == nil {
+		managerName = manager.Name
+	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
+	}
+
+	return &PortfolioSummary{Portfolio: *portfolio, ClientName: clientName, ManagerName: managerName}, nil
+}
+
+// PortfolioAllocationBreakdown is one portfolio's approved orders grouped by
+// asset class, each slice's share worked out of that portfolio's own AUM —
+// the same shape as the dashboard's book-wide allocation, scoped to a single
+// client. It is what the card and detail views draw their pie charts from.
+func PortfolioAllocationBreakdown(portfolioID string) ([]AllocationSlice, error) {
+	portfolio, err := GetPortfolio(portfolioID)
+	if err != nil {
+		return nil, err
+	}
+
+	slices := []AllocationSlice{}
+	if err := DB.Model(&models.Order{}).
+		Select("COALESCE(NULLIF(asset_class, ''), 'Unclassified') AS asset_class, COALESCE(SUM(amount), 0) AS amount").
+		Where("portfolio_id = ? AND status = ?", portfolioID, OrderApproved).
+		Group("asset_class").
+		Order("amount DESC").
+		Scan(&slices).Error; err != nil {
+		return nil, err
+	}
+	for i := range slices {
+		slices[i].Percent = shareOf(slices[i].Amount, portfolio.AUM)
+	}
+	return slices, nil
+}
+
+// AllPortfolioAllocationBreakdowns is PortfolioAllocationBreakdown for every
+// portfolio at once, keyed by portfolio id — what the card view's donuts read
+// from, in one query rather than one request per card.
+func AllPortfolioAllocationBreakdowns() (map[string][]AllocationSlice, error) {
+	var portfolios []models.Portfolio
+	if err := DB.Select("id", "aum").Find(&portfolios).Error; err != nil {
+		return nil, err
+	}
+	aumByPortfolio := make(map[string]float64, len(portfolios))
+	breakdowns := make(map[string][]AllocationSlice, len(portfolios))
+	for _, portfolio := range portfolios {
+		aumByPortfolio[portfolio.ID] = portfolio.AUM
+		breakdowns[portfolio.ID] = []AllocationSlice{}
+	}
+
+	type portfolioAssetRow struct {
+		PortfolioID string  `gorm:"column:portfolio_id"`
+		AssetClass  string  `gorm:"column:asset_class"`
+		Amount      float64 `gorm:"column:amount"`
+	}
+	var rows []portfolioAssetRow
+	if err := DB.Model(&models.Order{}).
+		Select("portfolio_id, COALESCE(NULLIF(asset_class, ''), 'Unclassified') AS asset_class, COALESCE(SUM(amount), 0) AS amount").
+		Where("status = ?", OrderApproved).
+		Group("portfolio_id, asset_class").
+		Order("amount DESC").
+		Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+
+	for _, row := range rows {
+		breakdowns[row.PortfolioID] = append(breakdowns[row.PortfolioID], AllocationSlice{
+			AssetClass: row.AssetClass,
+			Amount:     row.Amount,
+			Percent:    shareOf(row.Amount, aumByPortfolio[row.PortfolioID]),
+		})
+	}
+	return breakdowns, nil
+}
+
 type CreatePortfolioInput struct {
 	ClientID    string `json:"client_id"`
 	Name        string `json:"name"`
