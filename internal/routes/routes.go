@@ -265,6 +265,10 @@ func registerPortfolioRoutes(r chi.Router) {
 			Post("/{portfolioID}/activate", handlers.ActivatePortfolioHandler)
 		r.With(auth.RequirePermission(services.PermPortfoliosWrite)).
 			Patch("/{portfolioID}/status", handlers.SetPortfolioStatusHandler)
+		// Removing a portfolio raised in error. One that carries a record is
+		// refused, and closed through the status route instead.
+		r.With(auth.RequirePermission(services.PermPortfoliosWrite)).
+			Delete("/{portfolioID}", handlers.DeletePortfolioHandler)
 		r.With(auth.RequirePermission(services.PermPortfoliosAssign)).
 			Post("/{portfolioID}/assignments", handlers.AssignPortfolioHandler)
 		r.With(auth.RequirePermission(services.PermPortfoliosAssign)).

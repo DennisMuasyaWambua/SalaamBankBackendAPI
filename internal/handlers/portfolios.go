@@ -28,6 +28,22 @@ func GetPortfolioHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, portfolio)
 }
 
+// DeletePortfolioHandler DELETE /api/portfolios/{portfolioID} — only one that
+// carries no order, no posting and no balance; anything with a record is
+// closed instead.
+func DeletePortfolioHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if err := services.DeletePortfolio(actor, chi.URLParam(r, "portfolioID")); err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusNoContent, nil)
+}
+
 // CreatePortfolioHandler POST /api/portfolios
 func CreatePortfolioHandler(w http.ResponseWriter, r *http.Request) {
 	actor, err := currentUser(r)

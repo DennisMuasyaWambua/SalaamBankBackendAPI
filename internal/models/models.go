@@ -331,9 +331,17 @@ type Order struct {
 	AssetClass   string  `gorm:"size:50" json:"asset_class"`             // Sukuk, FD, Property
 	Side         string  `gorm:"size:10" json:"side"`                    // BUY, SELL, PLACE
 	Amount       float64 `gorm:"type:decimal(15,2);not null" json:"amount"`
-	PriceRate    float64 `gorm:"type:decimal(10,4)" json:"price_rate"`
-	Status       string  `gorm:"size:50;default:'PENDING_APPROVAL'" json:"status"`
-	MakerID      int64   `gorm:"not null" json:"maker_id"`
+	// What Amount is denominated in. An order is placed in the currency of the
+	// instrument, which is not always the currency the books are kept in.
+	Currency  string  `gorm:"size:3;not null;default:'KES'" json:"currency"`
+	PriceRate float64 `gorm:"type:decimal(10,4)" json:"price_rate"`
+	Status    string  `gorm:"size:50;default:'PENDING_APPROVAL'" json:"status"`
+	MakerID   int64   `gorm:"not null" json:"maker_id"`
+	// The date the money is placed, which is the operator's to state: an order
+	// captured today may settle on a date agreed with the counterparty, and it
+	// is that date the placement runs from. Nullable, since an order that is
+	// not a placement has none.
+	PlacementDate *string `gorm:"type:date" json:"placement_date"`
 	// Nullable: only dated instruments (placements, sukuk) redeem on a date.
 	// Drives the maturity ladder.
 	MaturityDate *string   `gorm:"type:date" json:"maturity_date"`

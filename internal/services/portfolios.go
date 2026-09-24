@@ -2,6 +2,7 @@ package services
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -109,6 +110,87 @@ func GetPortfolioSummary(portfolioID string) (*PortfolioSummary, error) {
 	}
 
 	return &PortfolioSummary{Portfolio: *portfolio, ClientName: clientName, ManagerName: managerName}, nil
+}
+
+// DeletePortfolio removes a portfolio that never came to anything.
+//
+// Only one that carries no financial record: an order, a ledger movement or a
+// place in a fund is history, and history is closed rather than deleted. What
+// goes with it is the portfolio's own scaffolding — its mandate, the people
+// assigned to it and the allocations drafted against it — none of which means
+// anything once the portfolio is gone.
+func DeletePortfolio(actor *models.User, portfolioID string) error {
+	portfolio, err := GetPortfolio(portfolioID)
+	if err != nil {
+		return err
+	}
+
+	var orders int64
+	if err := DB.Model(&models.Order{}).Where("portfolio_id = ?", portfolio.ID).
+		Count(&orders).Error; err != nil {
+		return err
+	}
+	if orders > 0 {
+		return Conflict("This portfolio has orders against it. Close it instead; a portfolio with a record is never deleted.")
+	}
+
+	var movements int64
+	if err := DB.Model(&models.Transaction{}).
+		Where("portfolio_id = ? OR counter_portfolio_id = ?", portfolio.ID, portfolio.ID).
+		Count(&movements).Error; err != nil {
+		return err
+	}
+	if movements > 0 {
+		return Conflict("This portfolio has money posted against it. Close it instead; a portfolio with a record is never deleted.")
+	}
+
+	var participations int64
+	if err := DB.Model(&models.FundClient{}).Where("portfolio_id = ?", portfolio.ID).
+		Count(&participations).Error; err != nil {
+		return err
+	}
+	if participations > 0 {
+		return Conflict("This portfolio participates in a fund. Exit it from the fund first.")
+	}
+
+	// A portfolio holding value is a portfolio holding client money, whatever
+	// the absence of orders says.
+	if portfolio.AUM != 0 || portfolio.CashBalance != 0 {
+		return Conflict("This portfolio still holds a balance. Close it instead; a portfolio holding value is never deleted.")
+	}
+
+	err = DB.Transaction(func(tx *gorm.DB) error {
+		var versions []models.PortfolioAllocationVersion
+		if err := tx.Where("portfolio_id = ?", portfolio.ID).Find(&versions).Error; err != nil {
+			return err
+		}
+		for _, version := range versions {
+			if err := tx.Where("allocation_version_id = ?", version.ID).
+				Delete(&models.PortfolioAllocation{}).Error; err != nil {
+				return err
+			}
+		}
+		if err := tx.Where("portfolio_id = ?", portfolio.ID).
+			Delete(&models.PortfolioAllocationVersion{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("portfolio_id = ?", portfolio.ID).
+			Delete(&models.PortfolioAssignment{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("portfolio_id = ?", portfolio.ID).
+			Delete(&models.IPSMandate{}).Error; err != nil {
+			return err
+		}
+		return tx.Where("id = ?", portfolio.ID).Delete(&models.Portfolio{}).Error
+	})
+	if err != nil {
+		return err
+	}
+
+	RecordAudit(actor, AuditModulePortfolios, "Deleted portfolio", portfolio.ID,
+		fmt.Sprintf("%s for client %s, which carried no orders or postings", portfolio.Name, portfolio.ClientID))
+	return nil
 }
 
 // PortfolioAllocationBreakdown is one portfolio's approved orders grouped by
