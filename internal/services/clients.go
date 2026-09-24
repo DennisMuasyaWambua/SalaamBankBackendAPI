@@ -290,8 +290,15 @@ type ClientInput struct {
 	BankAccount   *BankAccountInput `json:"bank_account"` // for disbursements and withdrawals; POST only
 
 	// Section 4: investment objectives and risk profile.
-	Objectives                   []string `json:"objectives"`      // tick all that apply; on PATCH replaces the list
-	OtherObjective               string   `json:"other_objective"` // the text behind "Other (please specify)"
+	Objectives     []string `json:"objectives"`      // tick all that apply; on PATCH replaces the list
+	OtherObjective string   `json:"other_objective"` // the text behind "Other (please specify)"
+
+	// Fields to empty, named by their JSON key. A blank value means "keep what
+	// is on file", so that a PATCH need only carry what changed; this is how
+	// an edit says the opposite — that what is on file is wrong and should go.
+	// Only the free-text and dated fields can be cleared: a choice, a flag and
+	// the client's type all have to hold some value.
+	Clear                        []string `json:"clear"`
 	InvestmentHorizon            string   `json:"investment_horizon"`
 	RiskTolerance                string   `json:"risk_tolerance"`
 	HasPriorInvestmentExperience *bool    `json:"has_prior_investment_experience"`
@@ -682,8 +689,22 @@ func enforceOnboardingGate(tx *gorm.DB, clientID string) error {
 		return nil
 	}
 	if assessment := AssessKyc(profile, time.Now()); !assessment.MeetsThreshold {
-		return kycGateError(assessment)
+		// An approved override is the sanctioned way past an incomplete file:
+		// justified, with the residual risk accepted, signed off by someone
+		// other than the requester and in date. The portfolio gate has always
+		// honoured one, so this gate honours it too — otherwise a client could
+		// be cleared to place money and still not be approved.
+		exception, err := activeException(clientID)
+		if err != nil {
+			return err
+		}
+		if !hasApprovedException(exception) {
+			return kycGateError(assessment)
+		}
 	}
+	// Screening is a separate control and no KYC override reaches it: an
+	// unscreened client is one the firm cannot say it knows, whatever the
+	// state of their paperwork.
 	return enforceScreeningGate(profile)
 }
 
@@ -889,6 +910,16 @@ func UpdateClient(clientID string, input ClientInput) (*models.ClientProfile, er
 			if err := applyIndividualDetails(&detail, input); err != nil {
 				return err
 			}
+			// Emptying comes last, so a field named in `clear` wins over the
+			// blank that would otherwise have kept it.
+			if err := applyClears(&profile, &detail, input.Clear); err != nil {
+				return err
+			}
+			if len(input.Clear) > 0 {
+				if err := tx.Omit(clause.Associations).Save(&profile).Error; err != nil {
+					return err
+				}
+			}
 			if err := tx.Save(&detail).Error; err != nil {
 				return err
 			}
@@ -907,6 +938,14 @@ func UpdateClient(clientID string, input ClientInput) (*models.ClientProfile, er
 		}
 		if err := applyCorporateDetails(&detail, input, profile.ClientType); err != nil {
 			return err
+		}
+		if err := applyClears(&profile, &detail, input.Clear); err != nil {
+			return err
+		}
+		if len(input.Clear) > 0 {
+			if err := tx.Omit(clause.Associations).Save(&profile).Error; err != nil {
+				return err
+			}
 		}
 		if err := tx.Omit(clause.Associations).Save(&detail).Error; err != nil {
 			return err
