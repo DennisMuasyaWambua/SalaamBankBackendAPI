@@ -314,10 +314,14 @@ func StartValuationHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	var input struct {
 		ValuationDate string `json:"valuation_date"`
+		// Seed the draft with what the fund already holds, so adding a security
+		// adds to the position rather than restating it.
+		CarryForward bool `json:"carry_forward"`
 	}
 	decode(r, &input)
 
-	valuation, err := services.StartValuation(actor, chi.URLParam(r, "fundID"), input.ValuationDate)
+	valuation, err := services.StartValuation(actor, chi.URLParam(r, "fundID"),
+		input.ValuationDate, input.CarryForward)
 	if err != nil {
 		writeError(w, err)
 		return

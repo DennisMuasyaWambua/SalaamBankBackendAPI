@@ -662,8 +662,27 @@ func SetFundAssetClasses(actor *models.User, fundID string, inputs []FundClassIn
 
 /* ---- Valuations and holdings ---- */
 
+// StartedValuation is the draft that was opened, and what came into it from
+// the fund's last finalised position.
+type StartedValuation struct {
+	models.FundValuation
+	// Holdings copied in from the last finalised valuation.
+	CarriedForward int `json:"carried_forward"`
+	// Holdings not copied because they had matured by the new date.
+	MaturedLeftOut int `json:"matured_left_out"`
+	// True where a draft for the date was already open, so nothing was copied.
+	AlreadyOpen bool `json:"already_open"`
+}
+
 // StartValuation opens a draft valuation for a date.
-func StartValuation(actor *models.User, fundID, valuationDate string) (*models.FundValuation, error) {
+//
+// carryForward seeds the draft with what the fund already holds, which is what
+// makes adding one security to a fund an addition rather than a restatement:
+// finalising writes the fund's AUM from the draft's holdings alone, so a draft
+// holding nothing but the new line would drop everything else the fund holds.
+// It is a choice rather than the default because a full custodian extract is
+// imported into an empty draft, and the import appends rather than replaces.
+func StartValuation(actor *models.User, fundID, valuationDate string, carryForward bool) (*StartedValuation, error) {
 	fund, err := getFund(fundID)
 	if err != nil {
 		return nil, err
@@ -683,7 +702,10 @@ func StartValuation(actor *models.User, fundID, valuationDate string) (*models.F
 		if existing.Status == models.ValuationFinal {
 			return nil, Conflict("The valuation for " + *date + " is final; a finalised valuation is never edited")
 		}
-		return &existing, nil
+		existing.ValuationDate = normaliseDate(existing.ValuationDate)
+		// Nothing is carried into a draft that is already open: its lines are
+		// there, and copying again would double them.
+		return &StartedValuation{FundValuation: existing, AlreadyOpen: true}, nil
 	}
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, err
@@ -701,8 +723,64 @@ func StartValuation(actor *models.User, fundID, valuationDate string) (*models.F
 		return nil, err
 	}
 	valuation.ValuationDate = normaliseDate(valuation.ValuationDate)
-	RecordAudit(actor, AuditModulePortfolios, "Opened fund valuation", fund.Code, *date)
-	return &valuation, nil
+
+	started := &StartedValuation{FundValuation: valuation}
+	detail := *date
+	if carryForward {
+		carried, matured, err := carryForwardHoldings(fund, &started.FundValuation)
+		if err != nil {
+			return nil, err
+		}
+		started.CarriedForward, started.MaturedLeftOut = carried, matured
+		detail = fmt.Sprintf("%s, carried %d holding(s) forward", *date, carried)
+		if matured > 0 {
+			detail += fmt.Sprintf(", left %d matured behind", matured)
+		}
+	}
+	RecordAudit(actor, AuditModulePortfolios, "Opened fund valuation", fund.Code, detail)
+	return started, nil
+}
+
+// carryForwardHoldings copies the fund's last finalised position into a new
+// draft. An instrument that had matured by the new date is left behind rather
+// than carried: it is no longer held, and a holding past its maturity is one
+// the valuation would refuse anyway.
+func carryForwardHoldings(fund *models.Fund, valuation *models.FundValuation) (carried, matured int, err error) {
+	previous, err := latestFinalValuation(fund.ID)
+	if err != nil || previous == nil {
+		return 0, 0, err
+	}
+
+	var holdings []models.FundHolding
+	if err := DB.Where("fund_valuation_id = ?", previous.ID).Find(&holdings).Error; err != nil {
+		return 0, 0, err
+	}
+
+	copies := make([]models.FundHolding, 0, len(holdings))
+	for _, holding := range holdings {
+		if holding.MaturityDate != nil && normaliseDate(*holding.MaturityDate) < valuation.ValuationDate {
+			matured++
+			continue
+		}
+		holding.ID = uuid.NewString()
+		holding.FundValuationID = valuation.ID
+		// The preloaded relation and the previous row's timestamps belong to
+		// the line it was copied from, not to this one.
+		holding.AssetClass = nil
+		holding.CreatedAt, holding.UpdatedAt = time.Time{}, time.Time{}
+		copies = append(copies, holding)
+	}
+	if len(copies) == 0 {
+		return 0, matured, nil
+	}
+
+	if err := DB.Create(&copies).Error; err != nil {
+		return 0, 0, err
+	}
+	if err := recomputeValuation(DB, valuation); err != nil {
+		return 0, 0, err
+	}
+	return len(copies), matured, nil
 }
 
 // HoldingInput is one line of the holdings report.
