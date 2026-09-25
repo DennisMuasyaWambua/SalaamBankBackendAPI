@@ -11,8 +11,8 @@ import (
 	"gorm.io/gorm"
 )
 
-// Order lifecycle. An order is only executable once a checker and a separate
-// approver have both signed it.
+// Order lifecycle. An order executes on capture; the checker/approver stages
+// remain only for one raised before that changed.
 const (
 	OrderPendingApproval = "PENDING_APPROVAL"
 	OrderChecked         = "CHECKED"
@@ -39,6 +39,78 @@ type OrderSummary struct {
 	MakerName     string                  `json:"maker_name"`
 	Approval      *models.ApprovalRequest `json:"approval"`
 	Documents     int64                   `json:"documents"`
+}
+
+const fixedDepositAssetClass = "Fixed Deposit"
+
+// FixedDepositOrderView is one fixed-deposit placement on a portfolio, with
+// the current month's gross profit worked out against it.
+type FixedDepositOrderView struct {
+	models.Order
+	MonthlyGrossProfit float64 `json:"monthly_gross_profit"`
+}
+
+// fixedDepositOrderViews narrows a portfolio's orders to its fixed-deposit
+// placements — a rejected one was never actually placed, so it is left out —
+// each carrying this month's gross profit.
+func fixedDepositOrderViews(orders []models.Order, asOf time.Time) []FixedDepositOrderView {
+	views := make([]FixedDepositOrderView, 0, len(orders))
+	for _, order := range orders {
+		if !strings.EqualFold(order.AssetClass, fixedDepositAssetClass) || order.Status == OrderRejected {
+			continue
+		}
+		views = append(views, FixedDepositOrderView{
+			Order:              order,
+			MonthlyGrossProfit: fixedDepositMonthlyGrossProfit(order, asOf),
+		})
+	}
+	return views
+}
+
+// fixedDepositMonthlyGrossProfit: principal × annual profit rate × the days
+// the deposit is actually held during the month / the currency's day-count
+// basis — Act/360 for a USD placement, Act/365 for KES (and everything else,
+// since the desk has named no other convention).
+//
+// "Days actually held this month" runs from the placement date, or the first
+// of the month if the deposit is older than that, through to today or
+// maturity, whichever falls first — clamped to the month, so a placement or
+// a maturity landing mid-month earns a partial month, not a full one.
+func fixedDepositMonthlyGrossProfit(order models.Order, asOf time.Time) float64 {
+	if order.PlacementDate == nil {
+		return 0
+	}
+	placement, err := time.Parse(dateLayout, normaliseDate(*order.PlacementDate))
+	if err != nil {
+		return 0
+	}
+
+	monthStart := time.Date(asOf.Year(), asOf.Month(), 1, 0, 0, 0, 0, time.UTC)
+	monthEnd := monthStart.AddDate(0, 1, -1)
+
+	start := placement
+	if start.Before(monthStart) {
+		start = monthStart
+	}
+	end := asOf
+	if order.MaturityDate != nil {
+		if maturity, err := time.Parse(dateLayout, normaliseDate(*order.MaturityDate)); err == nil && maturity.Before(end) {
+			end = maturity
+		}
+	}
+	if end.After(monthEnd) {
+		end = monthEnd
+	}
+	if end.Before(start) {
+		return 0
+	}
+	daysHeld := int(end.Sub(start).Hours()/24) + 1
+
+	basis := 365.0
+	if strings.EqualFold(order.Currency, "USD") {
+		basis = 360.0
+	}
+	return order.Amount * (order.PriceRate / 100) * float64(daysHeld) / basis
 }
 
 // ListOrders returns the blotter, optionally narrowed to one status or one

@@ -16,8 +16,9 @@ import (
 // portfolio, which is what the funds register lists.
 type PortfolioSummary struct {
 	models.Portfolio
-	ClientName  string `json:"client_name"`
-	ManagerName string `json:"manager_name"`
+	ClientName         string                  `json:"client_name"`
+	ManagerName        string                  `json:"manager_name"`
+	FixedDepositOrders []FixedDepositOrderView `json:"fixed_deposit_orders,omitempty"`
 }
 
 func ListPortfolios(clientID string) ([]PortfolioSummary, error) {
@@ -109,7 +110,12 @@ func GetPortfolioSummary(portfolioID string) (*PortfolioSummary, error) {
 		return nil, err
 	}
 
-	return &PortfolioSummary{Portfolio: *portfolio, ClientName: clientName, ManagerName: managerName}, nil
+	return &PortfolioSummary{
+		Portfolio:          *portfolio,
+		ClientName:         clientName,
+		ManagerName:        managerName,
+		FixedDepositOrders: fixedDepositOrderViews(portfolio.Orders, time.Now()),
+	}, nil
 }
 
 // DeletePortfolio removes a portfolio that never came to anything.
