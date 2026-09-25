@@ -44,10 +44,12 @@ type OrderSummary struct {
 const fixedDepositAssetClass = "Fixed Deposit"
 
 // FixedDepositOrderView is one fixed-deposit placement on a portfolio, with
-// the current month's gross profit worked out against it.
+// the current month's gross profit worked out against it — nil when the
+// order carries no placement date to run the calculation from, so a caller
+// can tell "nothing to compute from" apart from a genuine zero.
 type FixedDepositOrderView struct {
 	models.Order
-	MonthlyGrossProfit float64 `json:"monthly_gross_profit"`
+	MonthlyGrossProfit *float64 `json:"monthly_gross_profit"`
 }
 
 // fixedDepositOrderViews narrows a portfolio's orders to its fixed-deposit
@@ -70,19 +72,21 @@ func fixedDepositOrderViews(orders []models.Order, asOf time.Time) []FixedDeposi
 // fixedDepositMonthlyGrossProfit: principal × annual profit rate × the days
 // the deposit is actually held during the month / the currency's day-count
 // basis — Act/360 for a USD placement, Act/365 for KES (and everything else,
-// since the desk has named no other convention).
+// since the desk has named no other convention). Returns nil, not zero, when
+// the order has no placement date to run the calculation from — an order
+// raised before that field was required carries none.
 //
 // "Days actually held this month" runs from the placement date, or the first
 // of the month if the deposit is older than that, through to today or
 // maturity, whichever falls first — clamped to the month, so a placement or
 // a maturity landing mid-month earns a partial month, not a full one.
-func fixedDepositMonthlyGrossProfit(order models.Order, asOf time.Time) float64 {
+func fixedDepositMonthlyGrossProfit(order models.Order, asOf time.Time) *float64 {
 	if order.PlacementDate == nil {
-		return 0
+		return nil
 	}
 	placement, err := time.Parse(dateLayout, normaliseDate(*order.PlacementDate))
 	if err != nil {
-		return 0
+		return nil
 	}
 
 	monthStart := time.Date(asOf.Year(), asOf.Month(), 1, 0, 0, 0, 0, time.UTC)
@@ -102,7 +106,8 @@ func fixedDepositMonthlyGrossProfit(order models.Order, asOf time.Time) float64 
 		end = monthEnd
 	}
 	if end.Before(start) {
-		return 0
+		zero := 0.0
+		return &zero
 	}
 	daysHeld := int(end.Sub(start).Hours()/24) + 1
 
@@ -110,7 +115,8 @@ func fixedDepositMonthlyGrossProfit(order models.Order, asOf time.Time) float64 
 	if strings.EqualFold(order.Currency, "USD") {
 		basis = 360.0
 	}
-	return order.Amount * (order.PriceRate / 100) * float64(daysHeld) / basis
+	profit := order.Amount * (order.PriceRate / 100) * float64(daysHeld) / basis
+	return &profit
 }
 
 // ListOrders returns the blotter, optionally narrowed to one status or one
