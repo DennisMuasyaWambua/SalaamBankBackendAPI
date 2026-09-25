@@ -380,6 +380,14 @@ func registerRiskRoutes(r chi.Router) {
 			Put("/{assessmentID}/figures", handlers.UpdateFinancialFiguresHandler)
 		r.With(auth.RequirePermission(services.PermFinancialRiskAssess)).
 			Put("/{assessmentID}/checks", handlers.UpdateFinancialChecksHandler)
+		// The copy behind a checklist item: submitting refuses a critical item
+		// marked PASS with nothing attached to it.
+		r.With(auth.RequirePermission(services.PermFinancialRiskAssess)).
+			Post("/{assessmentID}/checks/{key}/evidence", handlers.UploadFinancialEvidenceHandler)
+		r.With(auth.RequirePermission(services.PermFinancialRiskRead)).
+			Get("/{assessmentID}/checks/{key}/evidence", handlers.DownloadFinancialEvidenceHandler)
+		r.With(auth.RequirePermission(services.PermFinancialRiskAssess)).
+			Delete("/{assessmentID}/checks/{key}/evidence", handlers.RemoveFinancialEvidenceHandler)
 		r.With(auth.RequirePermission(services.PermFinancialRiskAssess)).
 			Post("/{assessmentID}/submit", handlers.SubmitFinancialRiskHandler)
 		// The reviewer is never the preparer; the service enforces that too.

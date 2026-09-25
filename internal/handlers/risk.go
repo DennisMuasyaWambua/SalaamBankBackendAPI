@@ -490,3 +490,54 @@ func RejectKycExceptionHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, exception)
 }
+
+// UploadFinancialEvidenceHandler POST /api/financial-risk/{assessmentID}/checks/{key}/evidence
+// — the copy behind one checklist item, which submitting requires for every
+// critical item answered by hand.
+func UploadFinancialEvidenceHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	upload, file, ok := readUpload(w, r)
+	if !ok {
+		return
+	}
+	defer file.Close()
+
+	view, err := services.AttachFinancialEvidence(r.Context(), actor,
+		chi.URLParam(r, "assessmentID"), chi.URLParam(r, "key"), upload)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, view)
+}
+
+// DownloadFinancialEvidenceHandler GET /api/financial-risk/{assessmentID}/checks/{key}/evidence
+func DownloadFinancialEvidenceHandler(w http.ResponseWriter, r *http.Request) {
+	document, reader, err := services.OpenFinancialEvidence(r.Context(),
+		chi.URLParam(r, "assessmentID"), chi.URLParam(r, "key"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	sendDocument(w, document, reader)
+}
+
+// RemoveFinancialEvidenceHandler DELETE /api/financial-risk/{assessmentID}/checks/{key}/evidence
+func RemoveFinancialEvidenceHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	view, err := services.RemoveFinancialEvidence(actor,
+		chi.URLParam(r, "assessmentID"), chi.URLParam(r, "key"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
+}
