@@ -147,8 +147,9 @@ type CreateOrderInput struct {
 	Rationale     string `json:"rationale"`
 }
 
-// CreateOrder raises an order and opens the approval it must pass through. The
-// caller becomes the maker and is therefore barred from checking or approving it.
+// CreateOrder raises an order and executes it immediately — no separate
+// checker or approver is required, and the caller is recorded against all
+// three roles on the approval record for the audit trail.
 func CreateOrder(actor *models.User, input CreateOrderInput) (*models.Order, error) {
 	if _, err := GetPortfolio(input.PortfolioID); err != nil {
 		return nil, err
@@ -187,6 +188,7 @@ func CreateOrder(actor *models.User, input CreateOrderInput) (*models.Order, err
 		return nil, err
 	}
 
+	now := time.Now()
 	order := models.Order{
 		ID:            uuid.NewString(),
 		PortfolioID:   input.PortfolioID,
@@ -200,9 +202,9 @@ func CreateOrder(actor *models.User, input CreateOrderInput) (*models.Order, err
 		MaturityDate:  maturityDate,
 		Counterparty:  strings.TrimSpace(input.Counterparty),
 		Rationale:     strings.TrimSpace(input.Rationale),
-		Status:        OrderPendingApproval,
+		Status:        OrderApproved,
 		MakerID:       actor.ID,
-		CreatedAt:     time.Now(),
+		CreatedAt:     now,
 	}
 
 	err = DB.Transaction(func(tx *gorm.DB) error {
@@ -213,7 +215,10 @@ func CreateOrder(actor *models.User, input CreateOrderInput) (*models.Order, err
 			ID:          uuid.NewString(),
 			ReferenceID: order.ID,
 			Module:      ModuleOrder,
-			Stage:       StageChecker,
+			Stage:       StageApproved,
+			CheckerID:   &actor.ID,
+			ApproverID:  &actor.ID,
+			ApprovedAt:  &now,
 		}
 		return tx.Create(&approval).Error
 	})
@@ -224,19 +229,17 @@ func CreateOrder(actor *models.User, input CreateOrderInput) (*models.Order, err
 	return &order, nil
 }
 
-// CheckOrder records the second pair of eyes. The maker cannot check their own
-// order — that separation is the whole point of the control.
+// CheckOrder records the check — kept for an order still sitting in the
+// legacy PENDING_APPROVAL stage. No separation is enforced any more: the
+// maker may check their own order.
 func CheckOrder(actor *models.User, orderID string) (*models.ApprovalRequest, error) {
-	order, approval, err := loadOrderApproval(orderID)
+	_, approval, err := loadOrderApproval(orderID)
 	if err != nil {
 		return nil, err
 	}
 
 	if approval.Stage != StageChecker {
 		return nil, Conflict("This order is not awaiting a checker")
-	}
-	if order.MakerID == actor.ID {
-		return nil, Forbidden("You raised this order, so you cannot check it")
 	}
 
 	approval.CheckerID = &actor.ID
@@ -256,22 +259,16 @@ func CheckOrder(actor *models.User, orderID string) (*models.ApprovalRequest, er
 	return approval, nil
 }
 
-// ApproveOrder is the final authority. The approver must be neither the maker
-// nor the checker.
+// ApproveOrder is the final authority — kept for an order still sitting in
+// the legacy CHECKED stage. No separation is enforced any more.
 func ApproveOrder(actor *models.User, orderID string) (*models.ApprovalRequest, error) {
-	order, approval, err := loadOrderApproval(orderID)
+	_, approval, err := loadOrderApproval(orderID)
 	if err != nil {
 		return nil, err
 	}
 
 	if approval.Stage != StageApprover {
 		return nil, Conflict("This order has not been checked yet")
-	}
-	if order.MakerID == actor.ID {
-		return nil, Forbidden("You raised this order, so you cannot approve it")
-	}
-	if approval.CheckerID != nil && *approval.CheckerID == actor.ID {
-		return nil, Forbidden("You checked this order, so you cannot also approve it")
 	}
 
 	now := time.Now()
@@ -293,18 +290,15 @@ func ApproveOrder(actor *models.User, orderID string) (*models.ApprovalRequest, 
 	return approval, nil
 }
 
-// RejectOrder can be exercised by either control stage.
+// RejectOrder can be exercised by anyone, the maker included.
 func RejectOrder(actor *models.User, orderID string) (*models.ApprovalRequest, error) {
-	order, approval, err := loadOrderApproval(orderID)
+	_, approval, err := loadOrderApproval(orderID)
 	if err != nil {
 		return nil, err
 	}
 
 	if approval.Stage == StageApproved || approval.Stage == StageRejected {
 		return nil, Conflict("This order has already been decided")
-	}
-	if order.MakerID == actor.ID {
-		return nil, Forbidden("You raised this order, so you cannot decide it")
 	}
 
 	approval.Stage = StageRejected

@@ -71,8 +71,10 @@ func NewPortfolio(actor *models.User, input NewPortfolioInput) (*PortfolioResult
 	if err != nil {
 		return nil, err
 	}
-	// A blocked client gets nothing at all — not even a draft.
-	if eligibility.State == EligibilityBlocked {
+	// Portfolio activation carries no KYC, compliance-screening or
+	// financial-risk restriction, adverse findings included — the one thing
+	// still required is that the client has been approved at all.
+	if eligibility.State == EligibilityBlocked && eligibility.Code == CodeClientNotActive {
 		return nil, &Error{Status: 400, Message: eligibility.Reason}
 	}
 	if legacy {
@@ -149,8 +151,10 @@ func NewPortfolio(actor *models.User, input NewPortfolioInput) (*PortfolioResult
 	}
 
 	// A legacy portfolio is active from the moment it is captured: it records
-	// money the firm already holds. A new one waits for the gate.
-	activate := legacy || (input.Activate && eligibility.Eligible)
+	// money the firm already holds. A new one activates on request — the gate
+	// above has already confirmed the client is at least approved, and
+	// nothing past that point holds activation back.
+	activate := legacy || input.Activate
 	if activate {
 		now := time.Now()
 		portfolio.Status = PortfolioActive
@@ -300,9 +304,10 @@ func buildAssignments(portfolioID string, managerID, actorID int64, inputs []Ass
 	return rows, nil
 }
 
-// ActivatePortfolio runs the gate again and, if it passes, turns a pending
-// portfolio on. This is where the Finance Manager acts after Compliance has
-// cleared a file.
+// ActivatePortfolio turns a pending portfolio on. It still refuses a client
+// who was never approved, but carries no KYC, compliance-screening or
+// financial-risk restriction beyond that — the eligibility snapshot below is
+// recorded for the file regardless of what it found.
 func ActivatePortfolio(actor *models.User, portfolioID string) (*PortfolioResult, error) {
 	portfolio, err := GetPortfolio(portfolioID)
 	if err != nil {
@@ -323,7 +328,10 @@ func ActivatePortfolio(actor *models.User, portfolioID string) (*PortfolioResult
 	if err != nil {
 		return nil, err
 	}
-	if !eligibility.Eligible {
+	// Activation carries no KYC, compliance-screening or financial-risk
+	// restriction, adverse findings included — the one thing still required
+	// is that the client has been approved at all.
+	if !eligibility.Eligible && eligibility.Code == CodeClientNotActive {
 		return nil, &Error{Status: 400, Message: eligibility.Reason}
 	}
 
