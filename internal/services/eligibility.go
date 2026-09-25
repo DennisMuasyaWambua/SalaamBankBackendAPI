@@ -171,15 +171,21 @@ func evaluateEligibility(profile *models.ClientProfile, placement float64) (*Eli
 		return result, nil
 	}
 
+	// An approved override carries the client past a file that is not yet
+	// complete: the KYC score, and a screening still outstanding. It never
+	// carries a RED or declined screening — that is refused above, before this
+	// runs, and no override reaches it.
+	override := hasApprovedException(exception)
+
 	switch {
-	case !result.KYC.Met && !hasApprovedException(exception):
+	case !result.KYC.Met && !override:
 		result.State, result.Code = EligibilityNeedsOverride, CodeKycBelowThreshold
 		result.Reason = fmt.Sprintf("KYC is %.0f%% complete; portfolio activation needs %.0f%%. Outstanding: %s",
 			assessment.Score, threshold, outstandingList(assessment.Outstanding))
-	case !result.Compliance.Met && result.Compliance.State == "NEEDS_DECISION":
+	case !result.Compliance.Met && !override && result.Compliance.State == "NEEDS_DECISION":
 		result.State, result.Code = EligibilityNeedsDecision, CodeScreeningRequired
 		result.Reason = "The compliance screening is recorded but undecided"
-	case !result.Compliance.Met:
+	case !result.Compliance.Met && !override:
 		result.State, result.Code = EligibilityNeedsScreening, CodeScreeningRequired
 		result.Reason = complianceReason(result.Compliance)
 	case result.Financial.Required && !result.Financial.Met && result.Financial.State == "BLOCKED":

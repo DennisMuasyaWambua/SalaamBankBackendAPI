@@ -688,24 +688,38 @@ func enforceOnboardingGate(tx *gorm.DB, clientID string) error {
 	if profile.OnboardingSource == OnboardingSourceHardCopy {
 		return nil
 	}
-	if assessment := AssessKyc(profile, time.Now()); !assessment.MeetsThreshold {
-		// An approved override is the sanctioned way past an incomplete file:
-		// justified, with the residual risk accepted, signed off by someone
-		// other than the requester and in date. The portfolio gate has always
-		// honoured one, so this gate honours it too — otherwise a client could
-		// be cleared to place money and still not be approved.
-		exception, err := activeException(clientID)
-		if err != nil {
-			return err
-		}
-		if !hasApprovedException(exception) {
-			return kycGateError(assessment)
-		}
+
+	// An approved override is the sanctioned way past a file that is not yet
+	// complete: justified, with the residual risk accepted, signed off by
+	// someone other than the requester and in date. It carries both the KYC
+	// score and a screening still outstanding — but never a screening that
+	// came back against the client.
+	exception, err := activeException(clientID)
+	if err != nil {
+		return err
 	}
-	// Screening is a separate control and no KYC override reaches it: an
-	// unscreened client is one the firm cannot say it knows, whatever the
-	// state of their paperwork.
-	return enforceScreeningGate(profile)
+	override := hasApprovedException(exception)
+
+	if assessment := AssessKyc(profile, time.Now()); !assessment.MeetsThreshold && !override {
+		return kycGateError(assessment)
+	}
+	return enforceScreeningGate(profile, override)
+}
+
+// adverseScreening reports a screening that came back against the client:
+// RED, declined by the reviewer, or a rating of prohibited. No override
+// reaches one of these — an override is for a file that is incomplete, not
+// for a client the screening has found something on.
+//
+// These are the same conditions the portfolio gate refuses outright, checked
+// here too so the two gates cannot disagree: a client the portfolio gate will
+// never pass must not be approvable in the first place.
+func adverseScreening(profile *models.ClientProfile, summary ComplianceSummary) bool {
+	return summary.Outcome == models.OutcomeRed ||
+		summary.Decision == models.DecisionDeclined ||
+		summary.Rating == RatingProhibited ||
+		profile.ComplianceRiskRating == RatingProhibited ||
+		profile.OverallRiskRating == RatingProhibited
 }
 
 // enforceScreeningGate refuses to approve a client who has not been screened
@@ -716,10 +730,18 @@ func enforceOnboardingGate(tx *gorm.DB, clientID string) error {
 // The case itself is run in the provider portal; this reads what the officer
 // recorded, through the same summary the portfolio gate uses, so the two can
 // never disagree about what "cleared" means.
-func enforceScreeningGate(profile *models.ClientProfile) error {
+//
+// An approved override carries a screening that is merely outstanding, on the
+// firm's own recorded decision to accept that risk. It does not carry one that
+// came back RED or was declined: that is not an incomplete file but an adverse
+// finding, and nothing overrides it.
+func enforceScreeningGate(profile *models.ClientProfile, override bool) error {
 	summary := &Eligibility{}
 	if err := fillComplianceSummary(summary, profile, time.Now()); err != nil {
 		return err
+	}
+	if override && !adverseScreening(profile, summary.Compliance) {
+		return nil
 	}
 	return screeningGateError(summary.Compliance)
 }
