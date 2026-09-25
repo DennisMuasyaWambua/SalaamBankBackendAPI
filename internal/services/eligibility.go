@@ -175,7 +175,12 @@ func evaluateEligibility(profile *models.ClientProfile, placement float64) (*Eli
 	// complete: the KYC score, and a screening still outstanding. It never
 	// carries a RED or declined screening — that is refused above, before this
 	// runs, and no override reaches it.
-	override := hasApprovedException(exception)
+	//
+	// The operator flag stands in for an override across every client at
+	// once — same reach, same boundary: it never touches the RED/declined/
+	// prohibited block above, or the prohibited-rating refusal below.
+	disabled := riskGatesDisabled()
+	override := hasApprovedException(exception) || disabled
 
 	switch {
 	case !result.KYC.Met && !override:
@@ -188,10 +193,10 @@ func evaluateEligibility(profile *models.ClientProfile, placement float64) (*Eli
 	case !result.Compliance.Met && !override:
 		result.State, result.Code = EligibilityNeedsScreening, CodeScreeningRequired
 		result.Reason = complianceReason(result.Compliance)
-	case result.Financial.Required && !result.Financial.Met && result.Financial.State == "BLOCKED":
+	case result.Financial.Required && !result.Financial.Met && !disabled && result.Financial.State == "BLOCKED":
 		result.State, result.Code = EligibilityBlocked, CodeFinancialBlocked
 		result.Reason = "The financial risk assessment is unsatisfactory; a new assessment must be reviewed before a portfolio is activated"
-	case result.Financial.Required && !result.Financial.Met:
+	case result.Financial.Required && !result.Financial.Met && !disabled:
 		result.State, result.Code = EligibilityNeedsFinancial, CodeFinancialRequired
 		result.Reason = financialReason(result.Financial)
 	case profile.OverallRiskRating == RatingProhibited:

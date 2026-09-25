@@ -28,6 +28,29 @@ func GetPortfolioHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, portfolio)
 }
 
+// UpdatePortfolioHandler PATCH /api/portfolios/{portfolioID} — the descriptive
+// and administrative fields of a portfolio already opened. The currency and
+// placement amount move only while nothing has been placed against them yet;
+// the compliance and risk state frozen at activation is never touched here.
+func UpdatePortfolioHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	var input services.PortfolioUpdateInput
+	if err := decode(r, &input); err != nil {
+		writeError(w, err)
+		return
+	}
+	portfolio, err := services.UpdatePortfolio(actor, chi.URLParam(r, "portfolioID"), input)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, portfolio)
+}
+
 // DeletePortfolioHandler DELETE /api/portfolios/{portfolioID} — only one that
 // carries no order, no posting and no balance; anything with a record is
 // closed instead.

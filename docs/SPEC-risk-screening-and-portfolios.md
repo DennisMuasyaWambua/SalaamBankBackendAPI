@@ -276,6 +276,7 @@ Phase 2: bulk legacy import. Phase 3: Zigram API provider (Appendix A), monitori
 4. `compliance_risk_rating ≠ PROHIBITED` and `overall_risk_rating ≠ PROHIBITED`.
 5. **Financial risk** — when `FEATURE_FINANCIAL_GATE` and the client is CORPORATE/PENSION, or an individual whose placement ≥ `FINANCIAL_GATE_INDIVIDUAL_MIN` (default KES 5,000,000): latest assessment `status = REVIEWED`, `valid_until ≥ today`, not `exceeded` by this placement; result SATISFACTORY, or QUALIFIED with the reviewer's acceptance note → pass; UNSATISFACTORY (rating HIGH) → **blocked** until a new assessment is reviewed; none/expired/exceeded → **needs financial assessment**.
 6. A portfolio may be **created** as DRAFT/PENDING_ACTIVATION at any time; it becomes ACTIVE only when all rules pass at activation, when the snapshot columns are written. Legacy portfolios are created ACTIVE with snapshot columns filled from whatever is on file.
+7. **Operator flag `RISK_GATES_DISABLED`** (default false) stands rules 2, 3's "needs" outcomes and 5 down for every client at once — the same reach as an approved KYC override, applied without one. It never touches rule 1, rule 3's RED/DECLINED block, or rule 4: an adverse finding refuses a client or a portfolio exactly as it does today. Restoring enforcement is flipping the flag back off and restarting; the same switch, read the same way, stands down `enforceOnboardingGate` (§7.3) for client approval.
 
 ### 7.3 KYC override (new clients only)
 

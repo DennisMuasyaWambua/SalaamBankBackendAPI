@@ -694,11 +694,15 @@ func enforceOnboardingGate(tx *gorm.DB, clientID string) error {
 	// someone other than the requester and in date. It carries both the KYC
 	// score and a screening still outstanding — but never a screening that
 	// came back against the client.
+	//
+	// The operator flag stands in for an override across every client at
+	// once, on the same terms: it still runs into adverseScreening below,
+	// which no override — standing or flagged — ever passes.
 	exception, err := activeException(clientID)
 	if err != nil {
 		return err
 	}
-	override := hasApprovedException(exception)
+	override := hasApprovedException(exception) || riskGatesDisabled()
 
 	if assessment := AssessKyc(profile, time.Now()); !assessment.MeetsThreshold && !override {
 		return kycGateError(assessment)

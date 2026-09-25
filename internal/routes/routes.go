@@ -263,6 +263,11 @@ func registerPortfolioRoutes(r chi.Router) {
 		// record, because it is what admits client money.
 		r.With(auth.RequirePermission(services.PermPortfoliosActivate)).
 			Post("/{portfolioID}/activate", handlers.ActivatePortfolioHandler)
+		// The descriptive and administrative fields of a portfolio already
+		// opened — its currency and placement amount included, while nothing
+		// has been placed against them yet.
+		r.With(auth.RequirePermission(services.PermPortfoliosWrite)).
+			Patch("/{portfolioID}", handlers.UpdatePortfolioHandler)
 		r.With(auth.RequirePermission(services.PermPortfoliosWrite)).
 			Patch("/{portfolioID}/status", handlers.SetPortfolioStatusHandler)
 		// Removing a portfolio raised in error. One that carries a record is

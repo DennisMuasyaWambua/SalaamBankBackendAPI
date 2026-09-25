@@ -6,6 +6,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"fundmanagementbackend/internal/mail"
@@ -72,6 +73,30 @@ func screeningExpirySuspends() bool { return envFlag("SCREENING_EXPIRY_SUSPENDS"
 // featureFinancialGate: whether the financial risk assessment blocks
 // activation, or is recorded and shown without gating.
 func featureFinancialGate() bool { return envFlag("FEATURE_FINANCIAL_GATE", true) }
+
+var riskGatesDisabledWarnOnce sync.Once
+
+// riskGatesDisabled: an operator switch that stands down the KYC
+// completeness, compliance screening and financial risk gates on client
+// approval and portfolio activation — for a period where the file cannot be
+// completed in time and the business has decided to proceed anyway.
+// Restoring enforcement is flipping this back off and restarting; nothing
+// in the codebase needs to change back.
+//
+// It never reaches the hard block on an adverse finding: a RED or declined
+// screening, or a PROHIBITED rating, refuses a client or a portfolio the
+// same as it always has. This flag lets an incomplete file through, not one
+// the firm has found something on — the same line a KYC override draws.
+func riskGatesDisabled() bool {
+	disabled := envFlag("RISK_GATES_DISABLED", false)
+	if disabled {
+		riskGatesDisabledWarnOnce.Do(func() {
+			slog.Warn("RISK_GATES_DISABLED is set: KYC completeness, compliance screening and " +
+				"financial risk assessment are not being enforced for client approval or portfolio activation")
+		})
+	}
+	return disabled
+}
 
 // screeningPortalURL is where the officer runs the case.
 func screeningPortalURL() string {
