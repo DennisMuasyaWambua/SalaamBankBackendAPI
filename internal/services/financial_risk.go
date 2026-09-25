@@ -286,8 +286,13 @@ func SubmitFinancialRisk(actor *models.User, id string) (*FinancialRiskView, err
 }
 
 // ReviewFinancialRisk is the Finance Manager's decision. Only a reviewed
-// assessment sets the client's financial rating, and the preparer may not
-// review their own work.
+// assessment sets the client's financial rating.
+//
+// The preparer may review their own work. That separation is not enforced
+// here by choice: the firm runs small enough that waiting on a second person
+// stops assessments being finished at all. Who prepared it and who reviewed it
+// are both recorded on the assessment and in the audit log either way, so the
+// fact is still there to be read even though nothing refuses it.
 func ReviewFinancialRisk(actor *models.User, id, decision, note string) (*FinancialRiskView, error) {
 	var assessment models.FinancialRiskAssessment
 	if err := DB.Where("id = ?", id).First(&assessment).Error; err != nil {
@@ -298,9 +303,6 @@ func ReviewFinancialRisk(actor *models.User, id, decision, note string) (*Financ
 	}
 	if assessment.Status != models.FinancialSubmitted {
 		return nil, BadRequest("Only a submitted assessment can be reviewed")
-	}
-	if assessment.PreparedBy == actor.ID {
-		return nil, Forbidden("The accountant who prepared an assessment cannot review it")
 	}
 
 	approve := strings.EqualFold(strings.TrimSpace(decision), "APPROVE")
