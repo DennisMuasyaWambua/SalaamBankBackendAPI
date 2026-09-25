@@ -503,6 +503,14 @@ and `holdings.csv` is the same thing for a spreadsheet.
   | Book value | the nominal itself | units × average cost |
   | Accrued profit | market value − book value | none — it earns no rate |
 
+  A settlement account or certificate of deposit is not priced at all — the custodian leaves that
+  column empty and states the profit earned instead — so what it is worth is what was put in plus
+  what it has earned. Four of the nineteen securities on the TAUF statement are keyed that way.
+
+  `market_value` is nullable rather than zero-defaulted, because **a nought and a blank are
+  different figures**: a claim on a failed bank is carried at nothing and still has a book value,
+  and deriving a market value for it would quietly restore what was written off.
+
   An explicit figure always wins, so a custodian statement that rounds differently is still the
   statement of record. The difference between market and book value on a unit-quoted holding is
   an unrealised gain rather than profit earned, which is why it is not recorded as accrued.

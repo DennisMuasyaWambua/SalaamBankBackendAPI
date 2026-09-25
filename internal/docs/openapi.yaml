@@ -6305,9 +6305,16 @@ components:
         market_value:
           type: number
           format: double
+          nullable: true
           description: |
-            Derived when left out: nominal at the quoted price per 100 for a
-            deposit or sukuk, units at the price otherwise.
+            Left out, it is derived: the nominal at the quoted price per 100
+            for a deposit or sukuk, units at the price otherwise, and — where
+            the statement quotes no price at all, as for a settlement account
+            or certificate of deposit — what was put in plus what it earned.
+
+            Sent as `0` it means the holding is worth nothing, which a claim
+            on a failed bank really is. That is why the field is nullable: a
+            nought and a blank are different figures.
         book_value:
           type: number
           format: double

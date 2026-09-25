@@ -314,10 +314,14 @@ func StartValuationHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	var input struct {
 		ValuationDate string `json:"valuation_date"`
+		// Seed the draft with what the fund already holds, so adding a security
+		// adds to the position rather than restating it.
+		CarryForward bool `json:"carry_forward"`
 	}
 	decode(r, &input)
 
-	valuation, err := services.StartValuation(actor, chi.URLParam(r, "fundID"), input.ValuationDate)
+	valuation, err := services.StartValuation(actor, chi.URLParam(r, "fundID"),
+		input.ValuationDate, input.CarryForward)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -343,6 +347,31 @@ func AddHoldingHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, holding)
+}
+
+// AddHoldingsHandler POST /api/funds/{fundID}/valuations/{valuationID}/holdings/bulk
+// — a keyed statement, every line in one pass. One refused line writes none of
+// them, and the answer names each line that was refused.
+func AddHoldingsHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	var input struct {
+		Lines []services.HoldingInput `json:"lines"`
+	}
+	if err := decode(r, &input); err != nil {
+		writeError(w, err)
+		return
+	}
+	summary, err := services.AddHoldings(actor, chi.URLParam(r, "fundID"),
+		chi.URLParam(r, "valuationID"), input.Lines)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, summary)
 }
 
 // DeleteHoldingHandler DELETE /api/funds/{fundID}/valuations/{valuationID}/holdings/{holdingID}

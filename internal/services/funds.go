@@ -662,8 +662,27 @@ func SetFundAssetClasses(actor *models.User, fundID string, inputs []FundClassIn
 
 /* ---- Valuations and holdings ---- */
 
+// StartedValuation is the draft that was opened, and what came into it from
+// the fund's last finalised position.
+type StartedValuation struct {
+	models.FundValuation
+	// Holdings copied in from the last finalised valuation.
+	CarriedForward int `json:"carried_forward"`
+	// Holdings not copied because they had matured by the new date.
+	MaturedLeftOut int `json:"matured_left_out"`
+	// True where a draft for the date was already open, so nothing was copied.
+	AlreadyOpen bool `json:"already_open"`
+}
+
 // StartValuation opens a draft valuation for a date.
-func StartValuation(actor *models.User, fundID, valuationDate string) (*models.FundValuation, error) {
+//
+// carryForward seeds the draft with what the fund already holds, which is what
+// makes adding one security to a fund an addition rather than a restatement:
+// finalising writes the fund's AUM from the draft's holdings alone, so a draft
+// holding nothing but the new line would drop everything else the fund holds.
+// It is a choice rather than the default because a full custodian extract is
+// imported into an empty draft, and the import appends rather than replaces.
+func StartValuation(actor *models.User, fundID, valuationDate string, carryForward bool) (*StartedValuation, error) {
 	fund, err := getFund(fundID)
 	if err != nil {
 		return nil, err
@@ -683,7 +702,10 @@ func StartValuation(actor *models.User, fundID, valuationDate string) (*models.F
 		if existing.Status == models.ValuationFinal {
 			return nil, Conflict("The valuation for " + *date + " is final; a finalised valuation is never edited")
 		}
-		return &existing, nil
+		existing.ValuationDate = normaliseDate(existing.ValuationDate)
+		// Nothing is carried into a draft that is already open: its lines are
+		// there, and copying again would double them.
+		return &StartedValuation{FundValuation: existing, AlreadyOpen: true}, nil
 	}
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, err
@@ -701,28 +723,86 @@ func StartValuation(actor *models.User, fundID, valuationDate string) (*models.F
 		return nil, err
 	}
 	valuation.ValuationDate = normaliseDate(valuation.ValuationDate)
-	RecordAudit(actor, AuditModulePortfolios, "Opened fund valuation", fund.Code, *date)
-	return &valuation, nil
+
+	started := &StartedValuation{FundValuation: valuation}
+	detail := *date
+	if carryForward {
+		carried, matured, err := carryForwardHoldings(fund, &started.FundValuation)
+		if err != nil {
+			return nil, err
+		}
+		started.CarriedForward, started.MaturedLeftOut = carried, matured
+		detail = fmt.Sprintf("%s, carried %d holding(s) forward", *date, carried)
+		if matured > 0 {
+			detail += fmt.Sprintf(", left %d matured behind", matured)
+		}
+	}
+	RecordAudit(actor, AuditModulePortfolios, "Opened fund valuation", fund.Code, detail)
+	return started, nil
+}
+
+// carryForwardHoldings copies the fund's last finalised position into a new
+// draft. An instrument that had matured by the new date is left behind rather
+// than carried: it is no longer held, and a holding past its maturity is one
+// the valuation would refuse anyway.
+func carryForwardHoldings(fund *models.Fund, valuation *models.FundValuation) (carried, matured int, err error) {
+	previous, err := latestFinalValuation(fund.ID)
+	if err != nil || previous == nil {
+		return 0, 0, err
+	}
+
+	var holdings []models.FundHolding
+	if err := DB.Where("fund_valuation_id = ?", previous.ID).Find(&holdings).Error; err != nil {
+		return 0, 0, err
+	}
+
+	copies := make([]models.FundHolding, 0, len(holdings))
+	for _, holding := range holdings {
+		if holding.MaturityDate != nil && normaliseDate(*holding.MaturityDate) < valuation.ValuationDate {
+			matured++
+			continue
+		}
+		holding.ID = uuid.NewString()
+		holding.FundValuationID = valuation.ID
+		// The preloaded relation and the previous row's timestamps belong to
+		// the line it was copied from, not to this one.
+		holding.AssetClass = nil
+		holding.CreatedAt, holding.UpdatedAt = time.Time{}, time.Time{}
+		copies = append(copies, holding)
+	}
+	if len(copies) == 0 {
+		return 0, matured, nil
+	}
+
+	if err := DB.Create(&copies).Error; err != nil {
+		return 0, 0, err
+	}
+	if err := recomputeValuation(DB, valuation); err != nil {
+		return 0, 0, err
+	}
+	return len(copies), matured, nil
 }
 
 // HoldingInput is one line of the holdings report.
 type HoldingInput struct {
-	SecurityCode   string   `json:"security_code"`
-	SecurityName   string   `json:"security_name"`
-	InstrumentType string   `json:"instrument_type"`
-	AssetClassCode string   `json:"asset_class_code"`
-	ClientID       string   `json:"client_id"`
-	Region         string   `json:"region"`
-	MaturityDate   string   `json:"maturity_date"`
-	ProfitRatePct  float64  `json:"profit_rate_pct"`
-	Holding        float64  `json:"holding"`
-	MarketPrice    float64  `json:"market_price"`
-	MarketValue    float64  `json:"market_value"`
-	BookValue      float64  `json:"book_value"`
-	AccruedProfit  float64  `json:"accrued_profit"`
-	AverageCost    float64  `json:"average_cost"`
-	Currency       string   `json:"currency"`
-	ExchangeRate   *float64 `json:"exchange_rate"`
+	SecurityCode   string  `json:"security_code"`
+	SecurityName   string  `json:"security_name"`
+	InstrumentType string  `json:"instrument_type"`
+	AssetClassCode string  `json:"asset_class_code"`
+	ClientID       string  `json:"client_id"`
+	Region         string  `json:"region"`
+	MaturityDate   string  `json:"maturity_date"`
+	ProfitRatePct  float64 `json:"profit_rate_pct"`
+	Holding        float64 `json:"holding"`
+	MarketPrice    float64 `json:"market_price"`
+	// Nil derives it from the price or the nominal; zero means the holding is
+	// worth nothing, which is a figure a written-down asset really carries.
+	MarketValue   *float64 `json:"market_value"`
+	BookValue     float64  `json:"book_value"`
+	AccruedProfit float64  `json:"accrued_profit"`
+	AverageCost   float64  `json:"average_cost"`
+	Currency      string   `json:"currency"`
+	ExchangeRate  *float64 `json:"exchange_rate"`
 	// What the statement prints as this line's share of the fund. Optional:
 	// left out, only the computed share is reported.
 	StatedPctOfMarketValue *float64 `json:"stated_pct_of_market_value"`
@@ -879,10 +959,14 @@ func buildHolding(fundID string, valuation *models.FundValuation, input HoldingI
 // difference there is an unrealised gain rather than profit — and those
 // instruments carry no accrued profit at all.
 func derivedFigures(instrument string, input HoldingInput) (marketValue, bookValue, accruedProfit float64) {
-	marketValue, bookValue, accruedProfit = input.MarketValue, input.BookValue, input.AccruedProfit
+	bookValue, accruedProfit = input.BookValue, input.AccruedProfit
 	quotedPerHundred := profitBearing[instrument]
+	stated := input.MarketValue != nil
+	if stated {
+		marketValue = *input.MarketValue
+	}
 
-	if marketValue == 0 && input.Holding != 0 && input.MarketPrice != 0 {
+	if !stated && input.Holding != 0 && input.MarketPrice != 0 {
 		if quotedPerHundred {
 			marketValue = round2(input.Holding * input.MarketPrice / 100)
 		} else {
@@ -897,8 +981,16 @@ func derivedFigures(instrument string, input HoldingInput) (marketValue, bookVal
 			bookValue = round2(input.Holding * input.AverageCost)
 		}
 	}
-	// Only where there is a market value to compare against: without a price
-	// the difference would be the whole book value, read as a loss.
+	// A settlement account or certificate of deposit is not priced at all —
+	// the custodian statement leaves that column empty and states the profit
+	// it has earned instead. What it is worth is then what was put in plus
+	// what it has earned.
+	if !stated && marketValue == 0 && quotedPerHundred && bookValue != 0 {
+		marketValue = round2(bookValue + accruedProfit)
+	}
+	// Only where there is a market value to compare against: without one the
+	// difference would be the whole book value, read as a loss. A holding
+	// written down to nothing has lost its book value, not earned profit.
 	if accruedProfit == 0 && quotedPerHundred && marketValue != 0 {
 		accruedProfit = round2(marketValue - bookValue)
 	}
@@ -1431,17 +1523,21 @@ func ImportHoldings(actor *models.User, fundID, valuationID string, reader io.Re
 		parsed, _ := strconv.ParseFloat(value, 64)
 		return parsed
 	}
+	// A column that may legitimately be nought — a holding written down to
+	// nothing — has to tell a blank from a zero.
+	optionalNumber := func(row []string, field string) *float64 {
+		if strings.TrimSpace(get(row, field)) == "" {
+			return nil
+		}
+		value := number(row, field)
+		return &value
+	}
 
-	summary := &ImportSummary{DryRun: dryRun, Rows: []ImportRowResult{}}
-	holdings := []models.FundHolding{}
-
+	entries := make([]holdingEntry, 0, len(records)-1)
 	for number0, row := range records[1:] {
-		line := number0 + 2 // 1-based, plus the header
-		result := ImportRowResult{Row: line, Security: get(row, "security_code")}
 		if strings.TrimSpace(strings.Join(row, "")) == "" {
 			continue
 		}
-
 		input := HoldingInput{
 			SecurityCode:   get(row, "security_code"),
 			SecurityName:   get(row, "security_name"),
@@ -1452,7 +1548,7 @@ func ImportHoldings(actor *models.User, fundID, valuationID string, reader io.Re
 			ProfitRatePct:  number(row, "profit_rate_pct"),
 			Holding:        number(row, "holding"),
 			MarketPrice:    number(row, "market_price"),
-			MarketValue:    number(row, "market_value"),
+			MarketValue:    optionalNumber(row, "market_value"),
 			BookValue:      number(row, "book_value"),
 			AccruedProfit:  number(row, "accrued_profit"),
 			AverageCost:    number(row, "average_cost"),
@@ -1463,8 +1559,72 @@ func ImportHoldings(actor *models.User, fundID, valuationID string, reader io.Re
 		if rate := number(row, "exchange_rate"); rate > 0 {
 			input.ExchangeRate = &rate
 		}
+		// 1-based, plus the header, so a refusal names the line of the file
+		// the operator is looking at.
+		entries = append(entries, holdingEntry{Row: number0 + 2, Input: input})
+	}
 
-		holding, err := buildHolding(fundID, valuation, input)
+	summary, err := recordHoldings(fundID, valuation, entries, dryRun)
+	if err != nil {
+		return nil, err
+	}
+	if !dryRun && summary.Errors == 0 {
+		RecordAudit(actor, AuditModulePortfolios, "Imported fund holdings", fundID,
+			fmt.Sprintf("%d holding(s) into the valuation of %s", summary.Created, valuation.ValuationDate))
+	}
+	return summary, nil
+}
+
+// holdingEntry is one line to record, numbered as the operator sees it: the
+// line of the file it was imported from, or its place in a keyed statement.
+type holdingEntry struct {
+	Row   int
+	Input HoldingInput
+}
+
+// AddHoldings records a keyed statement — many lines in one pass — against a
+// draft valuation.
+//
+// A statement is checked as a whole: every line is validated before any is
+// written, and one refused line writes none of them. Keying twenty securities
+// only to have the eighteenth refused should leave nothing half-recorded to
+// reconcile, and the operator with the statement still on screen to correct.
+func AddHoldings(actor *models.User, fundID, valuationID string, inputs []HoldingInput) (*ImportSummary, error) {
+	valuation, err := draftValuation(fundID, valuationID)
+	if err != nil {
+		return nil, err
+	}
+	if len(inputs) == 0 {
+		return nil, BadRequest("No holdings were given")
+	}
+
+	entries := make([]holdingEntry, 0, len(inputs))
+	for i, input := range inputs {
+		entries = append(entries, holdingEntry{Row: i + 1, Input: input})
+	}
+
+	summary, err := recordHoldings(fundID, valuation, entries, false)
+	if err != nil {
+		return nil, err
+	}
+	if summary.Errors == 0 {
+		RecordAudit(actor, AuditModulePortfolios, "Recorded fund holdings", fundID,
+			fmt.Sprintf("%d holding(s) into the valuation of %s", summary.Created, valuation.ValuationDate))
+	}
+	return summary, nil
+}
+
+// recordHoldings validates every line and, unless this is a dry run or any of
+// them was refused, writes them together and re-totals the valuation.
+func recordHoldings(fundID string, valuation *models.FundValuation, entries []holdingEntry,
+	dryRun bool) (*ImportSummary, error) {
+
+	summary := &ImportSummary{DryRun: dryRun, Rows: []ImportRowResult{}}
+	holdings := make([]models.FundHolding, 0, len(entries))
+
+	for _, entry := range entries {
+		result := ImportRowResult{Row: entry.Row, Security: entry.Input.SecurityCode}
+		holding, err := buildHolding(fundID, valuation, entry.Input)
 		if err != nil {
 			result.Status = "ERROR"
 			result.Messages = []string{err.Error()}
@@ -1484,7 +1644,7 @@ func ImportHoldings(actor *models.User, fundID, valuationID string, reader io.Re
 		return summary, nil
 	}
 
-	err = DB.Transaction(func(tx *gorm.DB) error {
+	err := DB.Transaction(func(tx *gorm.DB) error {
 		if len(holdings) > 0 {
 			if err := tx.Create(&holdings).Error; err != nil {
 				return err
@@ -1495,9 +1655,6 @@ func ImportHoldings(actor *models.User, fundID, valuationID string, reader io.Re
 	if err != nil {
 		return nil, err
 	}
-
-	RecordAudit(actor, AuditModulePortfolios, "Imported fund holdings", fundID,
-		fmt.Sprintf("%d holding(s) into the valuation of %s", summary.Created, valuation.ValuationDate))
 	return summary, nil
 }
 
