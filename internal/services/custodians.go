@@ -115,8 +115,11 @@ type UpdateCustodianInput struct {
 }
 
 // UpdateCustodian edits the register entry. A renamed custodian is renamed on
-// every portfolio that carries it, so the name stays one and the same in the
-// reports. Deactivating hides it from new portfolios; existing ones keep it.
+// every portfolio that carries it and on every order whose own counterparty
+// names it — a fixed-deposit placement records who it was placed with as
+// free text at capture time, not a link to the register, so it only follows
+// a rename when the text actually matches. Deactivating hides it from new
+// portfolios; existing ones keep it.
 func UpdateCustodian(actor *models.User, custodianID string, input UpdateCustodianInput) (*models.Custodian, error) {
 	custodian, err := getCustodian(custodianID)
 	if err != nil {
@@ -175,9 +178,14 @@ func UpdateCustodian(actor *models.User, custodianID string, input UpdateCustodi
 			return err
 		}
 		if name, renamed := updates["name"]; renamed {
-			return tx.Model(&models.Portfolio{}).
+			if err := tx.Model(&models.Portfolio{}).
 				Where("custodian_id = ?", custodian.ID).
-				Update("custodian", name).Error
+				Update("custodian", name).Error; err != nil {
+				return err
+			}
+			return tx.Model(&models.Order{}).
+				Where("lower(counterparty) = lower(?)", custodian.Name).
+				Update("counterparty", name).Error
 		}
 		return nil
 	})
