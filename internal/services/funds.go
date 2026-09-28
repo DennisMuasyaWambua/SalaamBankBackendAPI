@@ -278,6 +278,11 @@ type FundView struct {
 	ParticipantCount int                   `json:"participant_count"`
 	ClassMix         []FundClassMixRow     `json:"class_mix"`
 	LastValuation    *models.FundValuation `json:"last_valuation,omitempty"`
+	// AUMKes is AUM converted from the fund's own base currency to shillings
+	// at today's published rate — a fund priced in USD or GBP still rolls up
+	// into one comparable total, the same conversion every other AUM figure
+	// in the app goes through. See aum.go.
+	AUMKes float64 `json:"aum_kes"`
 }
 
 // FundClassMixRow is what the fund actually holds in a class against the band
@@ -337,6 +342,11 @@ func GetFund(fundID string) (*FundView, error) {
 			view.ParticipantCount++
 		}
 	}
+	rates, err := kesRates()
+	if err != nil {
+		return nil, err
+	}
+	view.AUMKes = toKES(fund.AUM, fund.BaseCurrency, rates)
 
 	valuation, err := latestFinalValuation(fund.ID)
 	if err != nil {
@@ -388,6 +398,11 @@ func ListFunds(status, fundType string) ([]FundView, error) {
 		byFund[row.FundID] = row.Count
 	}
 
+	rates, err := kesRates()
+	if err != nil {
+		return nil, err
+	}
+
 	views := make([]FundView, 0, len(funds))
 	for _, fund := range funds {
 		if fund.LastValuationOn != nil {
@@ -397,7 +412,12 @@ func ListFunds(status, fundType string) ([]FundView, error) {
 		// The register counts participants rather than listing them, but the
 		// field is still a list: null would make a caller guess.
 		fund.Participants = []models.FundClient{}
-		view := FundView{Fund: fund, ParticipantCount: byFund[fund.ID], ClassMix: []FundClassMixRow{}}
+		view := FundView{
+			Fund:             fund,
+			ParticipantCount: byFund[fund.ID],
+			ClassMix:         []FundClassMixRow{},
+			AUMKes:           toKES(fund.AUM, fund.BaseCurrency, rates),
+		}
 
 		valuation, err := latestFinalValuation(fund.ID)
 		if err != nil {

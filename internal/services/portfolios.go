@@ -17,11 +17,13 @@ import (
 //
 // AUM and CashBalance both shadow the stored column of the same name (Go's
 // JSON encoding lets an outer field of the same name win over an embedded
-// one): AUM is every approved order actually raised against the portfolio,
-// converted from its own currency to KES at today's published rate and
-// summed, plus CashBalance — which is the portfolio's own cash_balance
-// column, converted the same way. Both are worked out fresh on every read,
-// not a figure recorded once and never revisited.
+// one): AUM is the portfolio's placement amount, converted from its own
+// currency to KES at today's published rate — what the client has under
+// management, revalued for today's rate whether or not it has been deployed
+// yet. CashBalance is AUM less whatever approved orders have actually
+// invested: the uninvested residual, not the stale cash_balance column. Both
+// are worked out fresh on every read, not a figure recorded once and never
+// revisited.
 type PortfolioSummary struct {
 	models.Portfolio
 	AUM                float64                 `json:"aum"`
@@ -132,10 +134,11 @@ func GetPortfolioSummary(portfolioID string) (*PortfolioSummary, error) {
 		return nil, err
 	}
 
-	cashKES := toKES(portfolio.CashBalance, portfolio.Currency, rates)
+	aumKES := toKES(portfolio.PlacementAmount, portfolio.Currency, rates)
+	cashKES := aumKES - investedFromOrders(portfolio.Orders, rates)
 	return &PortfolioSummary{
 		Portfolio:          *portfolio,
-		AUM:                investedFromOrders(portfolio.Orders, rates) + cashKES,
+		AUM:                aumKES,
 		CashBalance:        cashKES,
 		ClientName:         clientName,
 		ManagerName:        managerName,

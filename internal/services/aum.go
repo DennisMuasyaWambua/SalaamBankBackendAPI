@@ -106,22 +106,25 @@ func investedByPortfolio(rows []approvedOrderAmount, rates map[string]float64) m
 	return totals
 }
 
-// bookAUM is the live, FX-converted picture of the whole book: what has
-// actually been placed via approved orders, plus whatever cash sits
-// uninvested. Everywhere in the app that shows "AUM" means their sum — this
-// is the one place that sum is worked out, so every screen agrees on it.
+// bookAUM is the live, FX-converted picture of the whole book. AUM is what
+// the client placed — converted to KES at today's rate, so it moves with FX
+// even when nothing else changes. Cash is what AUM has not yet been put to
+// work as: placed, less whatever approved orders have actually deployed.
+// Everywhere in the app that shows "AUM" or "cash balance" means these — this
+// is the one place they are worked out, so every screen agrees on them.
 type bookAUM struct {
-	// ByPortfolio is each portfolio's own AUM — invested plus its own cash —
-	// in KES.
+	// ByPortfolio is each portfolio's own AUM — its placement amount,
+	// converted to KES — in KES.
 	ByPortfolio map[string]float64
-	// CashByPortfolio is each portfolio's own cash balance alone, in KES —
-	// the uninvested half of ByPortfolio, for a screen that shows cash on its
-	// own rather than folded into AUM.
+	// CashByPortfolio is each portfolio's own cash balance, in KES: AUM less
+	// whatever it has invested via approved orders. Negative means approved
+	// orders exceed what was ever placed — a reconciliation problem worth
+	// surfacing, not a figure to clamp away.
 	CashByPortfolio map[string]float64
 	// Invested is the book-wide total placed via approved orders.
 	Invested float64
-	// Cash is the book-wide total sitting uninvested, each portfolio's own
-	// cash_balance converted from its own currency.
+	// Cash is the book-wide total sitting uninvested: total AUM less total
+	// invested.
 	Cash float64
 	// OrderAmounts is the raw approved-order rows this was built from, kept
 	// so a caller that also needs the asset-class split does not requery.
@@ -131,11 +134,18 @@ type bookAUM struct {
 	Rates map[string]float64
 }
 
-// Total is what "Assets Under Management" means: invested plus cash.
-func (b *bookAUM) Total() float64 { return b.Invested + b.Cash }
+// Total is what "Assets Under Management" means: every portfolio's own AUM,
+// summed.
+func (b *bookAUM) Total() float64 {
+	var total float64
+	for _, aum := range b.ByPortfolio {
+		total += aum
+	}
+	return total
+}
 
 // computeBookAUM is the live AUM of the whole book, worked out fresh from
-// approved orders and each portfolio's cash balance — never a figure
+// each portfolio's placement amount and its approved orders — never a figure
 // recorded once and left to go stale.
 func computeBookAUM() (*bookAUM, error) {
 	orderAmounts, err := fetchApprovedOrderAmounts("")
@@ -149,12 +159,12 @@ func computeBookAUM() (*bookAUM, error) {
 	invested := investedByPortfolio(orderAmounts, rates)
 
 	var portfolios []struct {
-		ID       string  `gorm:"column:id"`
-		Currency string  `gorm:"column:currency"`
-		Cash     float64 `gorm:"column:cash_balance"`
+		ID              string  `gorm:"column:id"`
+		Currency        string  `gorm:"column:currency"`
+		PlacementAmount float64 `gorm:"column:placement_amount"`
 	}
 	if err := DB.Model(&models.Portfolio{}).
-		Select("id, currency, cash_balance").
+		Select("id, currency, placement_amount").
 		Scan(&portfolios).Error; err != nil {
 		return nil, err
 	}
@@ -166,11 +176,13 @@ func computeBookAUM() (*bookAUM, error) {
 		Rates:           rates,
 	}
 	for _, portfolio := range portfolios {
-		cashKES := toKES(portfolio.Cash, portfolio.Currency, rates)
+		aumKES := toKES(portfolio.PlacementAmount, portfolio.Currency, rates)
+		investedKES := invested[portfolio.ID]
+		cashKES := aumKES - investedKES
+		book.ByPortfolio[portfolio.ID] = aumKES
 		book.CashByPortfolio[portfolio.ID] = cashKES
+		book.Invested += investedKES
 		book.Cash += cashKES
-		book.Invested += invested[portfolio.ID]
-		book.ByPortfolio[portfolio.ID] = invested[portfolio.ID] + cashKES
 	}
 	return book, nil
 }
