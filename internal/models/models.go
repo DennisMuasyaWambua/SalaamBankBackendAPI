@@ -107,10 +107,16 @@ func (u *User) PermissionNames() []string {
 // (Section 4, and Parts B to D); the identity disclosures of Sections 2 and 3
 // hang off it on the individual or corporate detail row.
 type ClientProfile struct {
-	ClientID   string `gorm:"type:char(36);primaryKey" json:"client_id"`
-	UserID     *int64 `gorm:"unique" json:"user_id"` // Nullable: Links client to portal login user
-	PortalUser *User  `gorm:"foreignKey:UserID" json:"portal_user,omitempty"`
-	ClientType string `gorm:"size:20;not null" json:"client_type"` // Section 1: 'INDIVIDUAL', 'CORPORATE' or 'PENSION'
+	ClientID string `gorm:"type:char(36);primaryKey" json:"client_id"`
+	// A short, sequential, human-readable identifier — "CL-000001" — for
+	// staff to reference a client by, since the primary key is a UUID nobody
+	// can read out over the phone. Assigned once at creation from a database
+	// sequence, so it is unique and never reused even if a client is later
+	// deleted.
+	ClientNumber string `gorm:"size:20;uniqueIndex" json:"client_number"`
+	UserID       *int64 `gorm:"unique" json:"user_id"` // Nullable: Links client to portal login user
+	PortalUser   *User  `gorm:"foreignKey:UserID" json:"portal_user,omitempty"`
+	ClientType   string `gorm:"size:20;not null" json:"client_type"` // Section 1: 'INDIVIDUAL', 'CORPORATE' or 'PENSION'
 
 	// How the client came onto the system: onboarded through this form (NEW),
 	// or an existing client whose hard-copy file was captured after the fact
@@ -185,8 +191,12 @@ type ClientIndividualDetail struct {
 	ClientID      string `gorm:"type:char(36);unique;not null" json:"client_id"`
 	FullLegalName string `gorm:"size:255;not null" json:"full_legal_name"`
 	// Pointer so an unknown date is stored as NULL; a date column rejects "".
-	DateOfBirth             *string `gorm:"type:date" json:"date_of_birth"`
-	Nationality             string  `gorm:"size:100" json:"nationality"`
+	DateOfBirth *string `gorm:"type:date" json:"date_of_birth"`
+	Nationality string  `gorm:"size:100" json:"nationality"`
+	// A KYC classification distinct from Nationality: a Kenyan citizen can be
+	// non-resident, and a foreign national can be resident. 'RESIDENT' or
+	// 'FOREIGN_NATIONAL'.
+	ResidencyStatus         string  `gorm:"size:20" json:"residency_status"`
 	KRAPIN                  *string `gorm:"column:kra_pin;size:50;unique" json:"kra_pin"`
 	IDPassportNumber        *string `gorm:"size:50;unique" json:"id_passport_number"`
 	IssuingAuthorityAndDate string  `gorm:"size:255" json:"issuing_authority_and_date"`

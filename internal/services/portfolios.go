@@ -15,14 +15,17 @@ import (
 // PortfolioSummary carries the owning client's display name alongside the
 // portfolio, which is what the funds register lists.
 //
-// AUM shadows the stored column of the same name (Go's JSON encoding lets an
-// outer field of the same name win over an embedded one): every approved
-// order actually raised against the portfolio, converted from its own
-// currency to KES at today's published rate and summed. What is under
-// management right now, not a figure recorded once and never revisited.
+// AUM and CashBalance both shadow the stored column of the same name (Go's
+// JSON encoding lets an outer field of the same name win over an embedded
+// one): AUM is every approved order actually raised against the portfolio,
+// converted from its own currency to KES at today's published rate and
+// summed, plus CashBalance — which is the portfolio's own cash_balance
+// column, converted the same way. Both are worked out fresh on every read,
+// not a figure recorded once and never revisited.
 type PortfolioSummary struct {
 	models.Portfolio
 	AUM                float64                 `json:"aum"`
+	CashBalance        float64                 `json:"cash_balance"`
 	ClientName         string                  `json:"client_name"`
 	ManagerName        string                  `json:"manager_name"`
 	FixedDepositOrders []FixedDepositOrderView `json:"fixed_deposit_orders,omitempty"`
@@ -78,6 +81,7 @@ func ListPortfolios(clientID string) ([]PortfolioSummary, error) {
 		summaries = append(summaries, PortfolioSummary{
 			Portfolio:   portfolio,
 			AUM:         book.ByPortfolio[portfolio.ID],
+			CashBalance: book.CashByPortfolio[portfolio.ID],
 			ClientName:  namesByClient[portfolio.ClientID],
 			ManagerName: namesByManager[portfolio.ManagerID],
 		})
@@ -128,9 +132,11 @@ func GetPortfolioSummary(portfolioID string) (*PortfolioSummary, error) {
 		return nil, err
 	}
 
+	cashKES := toKES(portfolio.CashBalance, portfolio.Currency, rates)
 	return &PortfolioSummary{
 		Portfolio:          *portfolio,
-		AUM:                investedFromOrders(portfolio.Orders, rates) + toKES(portfolio.CashBalance, portfolio.Currency, rates),
+		AUM:                investedFromOrders(portfolio.Orders, rates) + cashKES,
+		CashBalance:        cashKES,
 		ClientName:         clientName,
 		ManagerName:        managerName,
 		FixedDepositOrders: fixedDepositOrderViews(portfolio.Orders, time.Now()),

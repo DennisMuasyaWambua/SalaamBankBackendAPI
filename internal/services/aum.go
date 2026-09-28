@@ -114,6 +114,10 @@ type bookAUM struct {
 	// ByPortfolio is each portfolio's own AUM — invested plus its own cash —
 	// in KES.
 	ByPortfolio map[string]float64
+	// CashByPortfolio is each portfolio's own cash balance alone, in KES —
+	// the uninvested half of ByPortfolio, for a screen that shows cash on its
+	// own rather than folded into AUM.
+	CashByPortfolio map[string]float64
 	// Invested is the book-wide total placed via approved orders.
 	Invested float64
 	// Cash is the book-wide total sitting uninvested, each portfolio's own
@@ -156,12 +160,14 @@ func computeBookAUM() (*bookAUM, error) {
 	}
 
 	book := &bookAUM{
-		ByPortfolio:  make(map[string]float64, len(portfolios)),
-		OrderAmounts: orderAmounts,
-		Rates:        rates,
+		ByPortfolio:     make(map[string]float64, len(portfolios)),
+		CashByPortfolio: make(map[string]float64, len(portfolios)),
+		OrderAmounts:    orderAmounts,
+		Rates:           rates,
 	}
 	for _, portfolio := range portfolios {
 		cashKES := toKES(portfolio.Cash, portfolio.Currency, rates)
+		book.CashByPortfolio[portfolio.ID] = cashKES
 		book.Cash += cashKES
 		book.Invested += invested[portfolio.ID]
 		book.ByPortfolio[portfolio.ID] = invested[portfolio.ID] + cashKES

@@ -1,6 +1,7 @@
 package services
 
 import (
+	"fmt"
 	"log/slog"
 	"os"
 
@@ -94,7 +95,57 @@ func SynchronizeDatabase() {
 	}
 	tidyClientIdentifiers()
 	backfillPortfolioStatus()
+	ensureClientNumberSequence()
+	backfillClientNumbers()
 	slog.Info("Migrations applied successfully!")
+}
+
+// ensureClientNumberSequence creates the sequence CreateClient draws from to
+// assign each new client its human-readable number. A plain SQL sequence
+// rather than "SELECT MAX + 1": two staff onboarding a client at the same
+// moment can never be handed the same number.
+func ensureClientNumberSequence() {
+	if err := DB.Exec(`CREATE SEQUENCE IF NOT EXISTS client_number_seq START 1`).Error; err != nil {
+		slog.Error("Failed to create client_number_seq", "error", err)
+	}
+}
+
+// nextClientNumber draws the next value and formats it the way every client
+// number is shown: "CL-000001".
+func nextClientNumber(tx *gorm.DB) (string, error) {
+	var next int64
+	if err := tx.Raw(`SELECT nextval('client_number_seq')`).Scan(&next).Error; err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("CL-%06d", next), nil
+}
+
+// backfillClientNumbers gives every client that predates this field a number,
+// oldest first, so the register reads in the order clients were actually
+// taken on rather than however they happen to come back from a query.
+func backfillClientNumbers() {
+	var clientIDs []string
+	if err := DB.Model(&models.ClientProfile{}).
+		Where("client_number IS NULL OR client_number = ''").
+		Order("created_at ASC").
+		Pluck("client_id", &clientIDs).Error; err != nil {
+		slog.Error("Failed to find clients needing a client number", "error", err)
+		return
+	}
+	for _, clientID := range clientIDs {
+		number, err := nextClientNumber(DB)
+		if err != nil {
+			slog.Error("Failed to draw a client number", "error", err)
+			return
+		}
+		if err := DB.Model(&models.ClientProfile{}).Where("client_id = ?", clientID).
+			Update("client_number", number).Error; err != nil {
+			slog.Error("Failed to backfill client number", "client_id", clientID, "error", err)
+		}
+	}
+	if len(clientIDs) > 0 {
+		slog.Info("Backfilled client numbers", "clients", len(clientIDs))
+	}
 }
 
 // tidyClientIdentifiers finishes what AutoMigrate leaves alone on the client

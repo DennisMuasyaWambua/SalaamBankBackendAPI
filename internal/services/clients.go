@@ -51,6 +51,11 @@ const (
 	StatusActive    = "ACTIVE" // approved
 	StatusSuspended = "SUSPENDED"
 	StatusRejected  = "REJECTED" // declined
+
+	// Residency: a KYC classification distinct from Nationality — a Kenyan
+	// citizen can be non-resident, and a foreign national can be resident.
+	ResidencyResident        = "RESIDENT"
+	ResidencyForeignNational = "FOREIGN_NATIONAL"
 )
 
 var (
@@ -66,6 +71,7 @@ var (
 	investmentHorizons = []string{HorizonShortTerm, HorizonMediumTerm, HorizonLongTerm}
 	riskLevels         = []string{RiskConservative, RiskModerate, RiskAggressive}
 	onboardingStatuses = []string{StatusPending, StatusActive, StatusSuspended, StatusRejected}
+	residencyStatuses  = []string{ResidencyResident, ResidencyForeignNational}
 )
 
 // ClientSummary is a client profile plus the figures the clients register shows
@@ -378,6 +384,7 @@ type ClientInput struct {
 	FullLegalName           string `json:"full_legal_name"`
 	DateOfBirth             string `json:"date_of_birth"`
 	Nationality             string `json:"nationality"`
+	ResidencyStatus         string `json:"residency_status"` // 'RESIDENT' or 'FOREIGN_NATIONAL'
 	IDPassportNumber        string `json:"id_passport_number"`
 	IssuingAuthorityAndDate string `json:"issuing_authority_and_date"`
 	ResidentialAddress      string `json:"residential_address"`
@@ -568,6 +575,9 @@ func applyIndividualDetails(detail *models.ClientIndividualDetail, input ClientI
 		return err
 	}
 	setText(&detail.Nationality, input.Nationality)
+	if err := setChoice(&detail.ResidencyStatus, input.ResidencyStatus, residencyStatuses, "Residency"); err != nil {
+		return err
+	}
 	setIdentifier(&detail.KRAPIN, input.KRAPIN)
 	setIdentifier(&detail.IDPassportNumber, input.IDPassportNumber)
 	setText(&detail.IssuingAuthorityAndDate, input.IssuingAuthorityAndDate)
@@ -966,6 +976,11 @@ func CreateClient(actor *models.User, input ClientInput) (*models.ClientProfile,
 	}
 
 	err = DB.Transaction(func(tx *gorm.DB) error {
+		number, err := nextClientNumber(tx)
+		if err != nil {
+			return err
+		}
+		profile.ClientNumber = number
 		if err := tx.Omit(clause.Associations).Create(&profile).Error; err != nil {
 			return err
 		}

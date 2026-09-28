@@ -69,17 +69,17 @@ func fixedDepositOrderViews(orders []models.Order, asOf time.Time) []FixedDeposi
 	return views
 }
 
-// fixedDepositMonthlyGrossProfit: principal × annual profit rate × the days
-// the deposit is actually held during the month / the currency's day-count
-// basis — Act/360 for a USD placement, Act/365 for KES (and everything else,
-// since the desk has named no other convention). Returns nil, not zero, when
-// the order has no placement date to run the calculation from — an order
-// raised before that field was required carries none.
+// fixedDepositMonthlyGrossProfit: principal × annual profit rate × a flat 30
+// days / the currency's day-count basis — Act/360 for a USD placement,
+// Act/365 for KES (and everything else, since the desk has named no other
+// convention). The rate is taken to two decimal places, matching how it is
+// shown on screen, so the figure here is exactly what a reader would get
+// working it out by hand from what they see.
 //
-// "Days actually held this month" runs from the placement date, or the first
-// of the month if the deposit is older than that, through to today or
-// maturity, whichever falls first — clamped to the month, so a placement or
-// a maturity landing mid-month earns a partial month, not a full one.
+// Returns nil, not zero, when the order has no placement date to run the
+// calculation from — an order raised before that field was required carries
+// none. Returns zero for a deposit not yet placed, or already matured, as of
+// asOf — it earns nothing outside its own term.
 func fixedDepositMonthlyGrossProfit(order models.Order, asOf time.Time) *float64 {
 	if order.PlacementDate == nil {
 		return nil
@@ -88,34 +88,24 @@ func fixedDepositMonthlyGrossProfit(order models.Order, asOf time.Time) *float64
 	if err != nil {
 		return nil
 	}
-
-	monthStart := time.Date(asOf.Year(), asOf.Month(), 1, 0, 0, 0, 0, time.UTC)
-	monthEnd := monthStart.AddDate(0, 1, -1)
-
-	start := placement
-	if start.Before(monthStart) {
-		start = monthStart
-	}
-	end := asOf
-	if order.MaturityDate != nil {
-		if maturity, err := time.Parse(dateLayout, normaliseDate(*order.MaturityDate)); err == nil && maturity.Before(end) {
-			end = maturity
-		}
-	}
-	if end.After(monthEnd) {
-		end = monthEnd
-	}
-	if end.Before(start) {
+	if placement.After(asOf) {
 		zero := 0.0
 		return &zero
 	}
-	daysHeld := int(end.Sub(start).Hours()/24) + 1
+	if order.MaturityDate != nil {
+		if maturity, err := time.Parse(dateLayout, normaliseDate(*order.MaturityDate)); err == nil && maturity.Before(asOf) {
+			zero := 0.0
+			return &zero
+		}
+	}
 
+	const daysPerMonth = 30
 	basis := 365.0
 	if strings.EqualFold(order.Currency, "USD") {
 		basis = 360.0
 	}
-	profit := order.Amount * (order.PriceRate / 100) * float64(daysHeld) / basis
+	rate := round2(order.PriceRate)
+	profit := order.Amount * (rate / 100) * daysPerMonth / basis
 	return &profit
 }
 
