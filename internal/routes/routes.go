@@ -47,8 +47,12 @@ func registerOperationsRoutes(r chi.Router) {
 			Get("/", handlers.ListReportsHandler)
 		r.With(auth.RequirePermission(services.PermReportsGenerate)).
 			Get("/{kind}", handlers.GenerateReportHandler)
-	})
 
+		// New: the portfolio statement PDF, built server-side.
+		r.With(auth.RequirePermission(services.PermReportsGenerate)).
+			Get("/portfolios/pdf", handlers.PortfolioStatementPDFHandler)
+	})
+	// ...rest unchanged
 	r.Route("/reconciliation", func(r chi.Router) {
 		r.Use(auth.Authenticate)
 		r.With(auth.RequirePermission(services.PermPortfoliosRead)).
