@@ -253,6 +253,9 @@ func registerPortfolioRoutes(r chi.Router) {
 
 		r.With(auth.RequirePermission(services.PermPortfoliosRead)).
 			Get("/", handlers.ListPortfoliosHandler)
+		// Every portfolio's asset-class mix at once, for the card view's donuts.
+		r.With(auth.RequirePermission(services.PermPortfoliosRead)).
+			Get("/allocation-breakdown", handlers.AllPortfoliosAllocationBreakdownHandler)
 		// The creation wizard: client, mandate, allocation and whether to
 		// activate, in one call. The gate is re-run here server-side.
 		r.With(auth.RequirePermission(services.PermPortfoliosWrite)).
@@ -265,10 +268,19 @@ func registerPortfolioRoutes(r chi.Router) {
 			Post("/{portfolioID}/activate", handlers.ActivatePortfolioHandler)
 		r.With(auth.RequirePermission(services.PermPortfoliosWrite)).
 			Patch("/{portfolioID}/status", handlers.SetPortfolioStatusHandler)
+		// Removing a portfolio raised in error. One that carries a record is
+		// refused, and closed through the status route instead.
+		r.With(auth.RequirePermission(services.PermPortfoliosWrite)).
+			Delete("/{portfolioID}", handlers.DeletePortfolioHandler)
 		r.With(auth.RequirePermission(services.PermPortfoliosAssign)).
 			Post("/{portfolioID}/assignments", handlers.AssignPortfolioHandler)
 		r.With(auth.RequirePermission(services.PermPortfoliosAssign)).
 			Delete("/{portfolioID}/assignments/{userID}", handlers.UnassignPortfolioHandler)
+
+		// The actual asset-class mix, from approved orders — what a single
+		// portfolio's card and detail views chart.
+		r.With(auth.RequirePermission(services.PermPortfoliosRead)).
+			Get("/{portfolioID}/allocation-breakdown", handlers.PortfolioAllocationBreakdownHandler)
 
 		// Allocation versions, validated against the IPS bands in force.
 		r.With(auth.RequirePermission(services.PermPortfoliosRead)).
@@ -434,6 +446,9 @@ func registerFundRoutes(r chi.Router) {
 			Post("/{fundID}/valuations", handlers.StartValuationHandler)
 		r.With(auth.RequirePermission(services.PermFundsHoldingsWrite)).
 			Post("/{fundID}/valuations/{valuationID}/holdings", handlers.AddHoldingHandler)
+		// A statement keyed row by row, recorded as a whole.
+		r.With(auth.RequirePermission(services.PermFundsHoldingsWrite)).
+			Post("/{fundID}/valuations/{valuationID}/holdings/bulk", handlers.AddHoldingsHandler)
 		r.With(auth.RequirePermission(services.PermFundsHoldingsWrite)).
 			Post("/{fundID}/valuations/{valuationID}/holdings/import", handlers.ImportHoldingsHandler)
 		r.With(auth.RequirePermission(services.PermFundsHoldingsWrite)).
@@ -448,6 +463,8 @@ func registerFundRoutes(r chi.Router) {
 			Get("/{fundID}/holdings.csv", handlers.FundHoldingsCSVHandler)
 		r.With(auth.RequirePermission(services.PermFundsRead)).
 			Get("/{fundID}/holdings.xlsx", handlers.FundHoldingsExcelHandler)
+		r.With(auth.RequirePermission(services.PermFundsRead)).
+			Get("/{fundID}/holdings.pdf", handlers.FundHoldingsPDFHandler)
 	})
 }
 

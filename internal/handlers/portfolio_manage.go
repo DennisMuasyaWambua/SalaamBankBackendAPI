@@ -108,6 +108,29 @@ func UnassignPortfolioHandler(w http.ResponseWriter, r *http.Request) {
 
 /* ---- Allocation ---- */
 
+// PortfolioAllocationBreakdownHandler GET /api/portfolios/{portfolioID}/allocation-breakdown
+// — the asset-class mix a single portfolio's card and detail views chart.
+func PortfolioAllocationBreakdownHandler(w http.ResponseWriter, r *http.Request) {
+	slices, err := services.PortfolioAllocationBreakdown(chi.URLParam(r, "portfolioID"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, slices)
+}
+
+// AllPortfoliosAllocationBreakdownHandler GET /api/portfolios/allocation-breakdown
+// — every portfolio's asset-class mix at once, keyed by portfolio id, for the
+// card view to draw its donuts from without one request per card.
+func AllPortfoliosAllocationBreakdownHandler(w http.ResponseWriter, r *http.Request) {
+	breakdowns, err := services.AllPortfolioAllocationBreakdowns()
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, breakdowns)
+}
+
 // ListAllocationsHandler GET /api/portfolios/{portfolioID}/allocations
 func ListAllocationsHandler(w http.ResponseWriter, r *http.Request) {
 	rows, err := services.ListAllocations(chi.URLParam(r, "portfolioID"))

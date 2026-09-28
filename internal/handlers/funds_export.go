@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 
+	"fundmanagementbackend/internal/branding"
 	"fundmanagementbackend/internal/services"
 
 	"github.com/go-chi/chi/v5"
@@ -53,34 +54,12 @@ func FundHoldingsExcelHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	book := excelize.NewFile()
+	book, err := BuildHoldingsWorkbook(report)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
 	defer book.Close()
-	index, err := book.NewSheet(holdingsSheet)
-	if err != nil {
-		writeError(w, err)
-		return
-	}
-	book.SetActiveSheet(index)
-	book.DeleteSheet("Sheet1")
-
-	styles, err := newHoldingStyles(book)
-	if err != nil {
-		writeError(w, err)
-		return
-	}
-
-	row := writeHoldingsHeader(book, report, styles)
-	row = writeHoldingsBody(book, report, styles, row)
-	writeHoldingsTotals(book, report, styles, row)
-
-	for i, column := range holdingsColumns {
-		name, _ := excelize.ColumnNumberToName(i + 1)
-		book.SetColWidth(holdingsSheet, name, name, column.width)
-	}
-	// The security stays in view while the columns to its right are read.
-	book.SetPanes(holdingsSheet, &excelize.Panes{
-		Freeze: true, Split: false, XSplit: 3, YSplit: 6, TopLeftCell: "D7", ActivePane: "bottomRight",
-	})
 
 	name := fmt.Sprintf("holdings-%s-%s.xlsx", strings.ToLower(report.FundCode), report.ValuationDate)
 	w.Header().Set("Content-Type",
@@ -94,13 +73,82 @@ func FundHoldingsExcelHandler(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// BuildHoldingsWorkbook lays the report out as a workbook, on the firm's
+// letterhead. Separate from the handler so the sheet can be built and read
+// without a request.
+func BuildHoldingsWorkbook(report *services.FundHoldingsReport) (*excelize.File, error) {
+	book := excelize.NewFile()
+	index, err := book.NewSheet(holdingsSheet)
+	if err != nil {
+		book.Close()
+		return nil, err
+	}
+	book.SetActiveSheet(index)
+	book.DeleteSheet("Sheet1")
+
+	styles, err := newHoldingStyles(book)
+	if err != nil {
+		book.Close()
+		return nil, err
+	}
+
+	if err := writeLetterhead(book); err != nil {
+		book.Close()
+		return nil, err
+	}
+
+	headerRow := writeHoldingsHeader(book, report, styles)
+	row := writeHoldingsBody(book, report, styles, headerRow+1)
+	writeHoldingsTotals(book, report, styles, row)
+
+	for i, column := range holdingsColumns {
+		name, _ := excelize.ColumnNumberToName(i + 1)
+		book.SetColWidth(holdingsSheet, name, name, column.width)
+	}
+	// The security stays in view while the columns to its right are read.
+	body, _ := excelize.CoordinatesToCellName(4, headerRow+1)
+	book.SetPanes(holdingsSheet, &excelize.Panes{
+		Freeze: true, Split: false, XSplit: 3, YSplit: headerRow,
+		TopLeftCell: body, ActivePane: "bottomRight",
+	})
+	return book, nil
+}
+
+// letterheadRows is how many rows the banner is given at the top of the sheet.
+// The rows are set to a height that matches the image drawn across the first
+// columns, so nothing is written under it.
+const letterheadRows = 7
+
+// writeLetterhead puts the firm's banner above the report.
+func writeLetterhead(book *excelize.File) error {
+	for row := 1; row <= letterheadRows; row++ {
+		if err := book.SetRowHeight(holdingsSheet, row, 15); err != nil {
+			return err
+		}
+	}
+	scale := 0.72
+	return book.AddPictureFromBytes(holdingsSheet, "A1", &excelize.Picture{
+		Extension: ".png",
+		File:      branding.Letterhead,
+		Format: &excelize.GraphicOptions{
+			ScaleX:          scale,
+			ScaleY:          scale,
+			OffsetX:         4,
+			OffsetY:         4,
+			LockAspectRatio: true,
+			Positioning:     "oneCell",
+		},
+	})
+}
+
 // holdingStyles are the few formats the sheet uses, made once.
 type holdingStyles struct {
-	title, meta, header, group int
-	text, money, rate, price   int
-	percent, date              int
-	subtotal, subtotalMoney    int
-	grand, grandMoney          int
+	title, subtitle, meta    int
+	header, group            int
+	text, money, rate, price int
+	percent, date            int
+	subtotal, subtotalMoney  int
+	grand, grandMoney        int
 }
 
 func newHoldingStyles(book *excelize.File) (holdingStyles, error) {
@@ -118,7 +166,8 @@ func newHoldingStyles(book *excelize.File) (holdingStyles, error) {
 	shaded := &excelize.Fill{Type: "pattern", Pattern: 1, Color: []string{"EFF3F2"}}
 	ruled := &excelize.Border{Type: "top", Color: "9BB0AB", Style: 1}
 
-	define(&styles.title, &excelize.Style{Font: &excelize.Font{Bold: true, Size: 14}})
+	define(&styles.title, &excelize.Style{Font: &excelize.Font{Bold: true, Size: 14, Color: "1B2A5B"}})
+	define(&styles.subtitle, &excelize.Style{Font: &excelize.Font{Bold: true, Size: 11, Color: "2E68A9"}})
 	define(&styles.meta, &excelize.Style{Font: &excelize.Font{Color: "5A6B67"}})
 	define(&styles.header, &excelize.Style{
 		Font:      &excelize.Font{Bold: true, Color: "FFFFFF"},
@@ -165,29 +214,36 @@ func titleWord(value string) string {
 	return strings.ToUpper(lower[:1]) + lower[1:]
 }
 
-// writeHoldingsHeader writes the title block and the column headers, and
-// returns the first row of the body.
+// writeHoldingsHeader writes the title block under the letterhead and the
+// column headers, and returns the row the column headers sit on.
 func writeHoldingsHeader(book *excelize.File, report *services.FundHoldingsReport, styles holdingStyles) int {
-	set := func(cell string, value any, style int) {
+	set := func(row int, value any, style int) {
+		cell, _ := excelize.CoordinatesToCellName(1, row)
 		book.SetCellValue(holdingsSheet, cell, value)
 		book.SetCellStyle(holdingsSheet, cell, cell, style)
 	}
 
-	set("A1", fmt.Sprintf("%s — %s", report.FundCode, report.FundName), styles.title)
-	set("A2", fmt.Sprintf("Portfolio holdings as at %s", report.ValuationDate), styles.meta)
-	set("A3", fmt.Sprintf("Valuation %s · reported in %s · generated %s",
-		strings.ToLower(report.Status), report.Currency, report.GeneratedAt), styles.meta)
+	row := letterheadRows + 2
+	set(row, "INTERNAL PORTFOLIO HOLDINGS REPORT", styles.title)
+	set(row+1, fmt.Sprintf("Valuation Date — %s", report.ValuationDate), styles.subtitle)
+	set(row+2, fmt.Sprintf("Portfolio Name: %s (%s)", report.FundName, report.FundCode), styles.meta)
+	set(row+3, fmt.Sprintf("Currency: %s", report.Currency), styles.meta)
+	set(row+4, fmt.Sprintf("Valuation %s · generated %s",
+		strings.ToLower(report.Status), report.GeneratedAt), styles.meta)
+	row += 5
 	if len(report.Warnings) > 0 {
-		set("A4", "Outside its band: "+strings.Join(report.Warnings, " · "), styles.meta)
+		set(row, "Outside its band: "+strings.Join(report.Warnings, " · "), styles.meta)
+		row++
 	}
 
-	const headerRow = 6
+	headerRow := row + 1
 	for i, column := range holdingsColumns {
 		cell, _ := excelize.CoordinatesToCellName(i+1, headerRow)
-		set(cell, column.header, styles.header)
+		book.SetCellValue(holdingsSheet, cell, column.header)
+		book.SetCellStyle(holdingsSheet, cell, cell, styles.header)
 	}
 	book.SetRowHeight(holdingsSheet, headerRow, 30)
-	return headerRow + 1
+	return headerRow
 }
 
 // writeHoldingsBody writes each region, its classes and their holdings, with

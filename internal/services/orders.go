@@ -136,10 +136,15 @@ type CreateOrderInput struct {
 	AssetClass   string  `json:"asset_class"`
 	Side         string  `json:"side"`
 	Amount       float64 `json:"amount"`
-	PriceRate    float64 `json:"price_rate"`
-	MaturityDate string  `json:"maturity_date"`
-	Counterparty string  `json:"counterparty"`
-	Rationale    string  `json:"rationale"`
+	// What Amount is denominated in; the base currency where it is left out.
+	Currency  string  `json:"currency"`
+	PriceRate float64 `json:"price_rate"`
+	// The date the money is placed. Defaults to today, since an order captured
+	// without one is placed as it is captured.
+	PlacementDate string `json:"placement_date"`
+	MaturityDate  string `json:"maturity_date"`
+	Counterparty  string `json:"counterparty"`
+	Rationale     string `json:"rationale"`
 }
 
 // CreateOrder raises an order and opens the approval it must pass through. The
@@ -164,21 +169,40 @@ func CreateOrder(actor *models.User, input CreateOrderInput) (*models.Order, err
 	if err != nil {
 		return nil, err
 	}
+	placementDate, err := optionalDate(input.PlacementDate)
+	if err != nil {
+		return nil, err
+	}
+	if placementDate == nil {
+		today := time.Now().Format(dateLayout)
+		placementDate = &today
+	}
+	// A placement cannot mature before the day it is placed.
+	if maturityDate != nil && *maturityDate < *placementDate {
+		return nil, BadRequest("The maturity date falls before the placement date")
+	}
+
+	currency, err := orderCurrency(input.Currency)
+	if err != nil {
+		return nil, err
+	}
 
 	order := models.Order{
-		ID:           uuid.NewString(),
-		PortfolioID:  input.PortfolioID,
-		InstrumentID: strings.TrimSpace(input.InstrumentID),
-		AssetClass:   strings.TrimSpace(input.AssetClass),
-		Side:         side,
-		Amount:       input.Amount,
-		PriceRate:    input.PriceRate,
-		MaturityDate: maturityDate,
-		Counterparty: strings.TrimSpace(input.Counterparty),
-		Rationale:    strings.TrimSpace(input.Rationale),
-		Status:       OrderPendingApproval,
-		MakerID:      actor.ID,
-		CreatedAt:    time.Now(),
+		ID:            uuid.NewString(),
+		PortfolioID:   input.PortfolioID,
+		InstrumentID:  strings.TrimSpace(input.InstrumentID),
+		AssetClass:    strings.TrimSpace(input.AssetClass),
+		Side:          side,
+		Amount:        input.Amount,
+		Currency:      currency,
+		PriceRate:     input.PriceRate,
+		PlacementDate: placementDate,
+		MaturityDate:  maturityDate,
+		Counterparty:  strings.TrimSpace(input.Counterparty),
+		Rationale:     strings.TrimSpace(input.Rationale),
+		Status:        OrderPendingApproval,
+		MakerID:       actor.ID,
+		CreatedAt:     time.Now(),
 	}
 
 	err = DB.Transaction(func(tx *gorm.DB) error {
@@ -332,4 +356,20 @@ func loadOrderApproval(orderID string) (*models.Order, *models.ApprovalRequest, 
 	}
 
 	return &order, &approval, nil
+}
+
+// orderCurrency settles what an order's amount is denominated in. The set is
+// the one the rest of the platform prices in, so a holding keyed off an order
+// can be valued against the same rate table.
+func orderCurrency(value string) (string, error) {
+	currency := strings.ToUpper(strings.TrimSpace(value))
+	if currency == "" {
+		return "KES", nil
+	}
+	for _, known := range []string{"KES", "USD", "GBP", "EUR"} {
+		if currency == known {
+			return currency, nil
+		}
+	}
+	return "", BadRequest("Currency must be one of KES, USD, GBP or EUR")
 }
