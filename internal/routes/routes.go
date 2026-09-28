@@ -499,6 +499,8 @@ func registerOrderRoutes(r chi.Router) {
 
 		r.With(auth.RequirePermission(services.PermOrdersRead)).
 			Get("/", handlers.ListOrdersHandler)
+		r.With(auth.RequirePermission(services.PermOrdersRead)).
+			Get("/asset-class-summary", handlers.AssetClassSummaryHandler)
 		r.With(auth.RequirePermission(services.PermOrdersCreate)).
 			Post("/", handlers.CreateOrderHandler)
 

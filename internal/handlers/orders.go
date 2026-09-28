@@ -90,6 +90,22 @@ func RejectOrderHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, approval)
 }
 
+// AssetClassSummaryHandler GET /api/orders/asset-class-summary?class=Fixed+Deposit
+func AssetClassSummaryHandler(w http.ResponseWriter, r *http.Request) {
+	class := strings.TrimSpace(r.URL.Query().Get("class"))
+	if class == "" {
+		writeError(w, services.BadRequest("class is required"))
+		return
+	}
+
+	summary, err := services.AssetClassPlacements(class)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, summary)
+}
+
 // ListApprovalsHandler GET /api/approvals?include_decided=true
 func ListApprovalsHandler(w http.ResponseWriter, r *http.Request) {
 	includeDecided := strings.EqualFold(r.URL.Query().Get("include_decided"), "true")

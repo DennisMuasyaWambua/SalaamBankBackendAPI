@@ -1,6 +1,7 @@
 package services
 
 import (
+	"sort"
 	"time"
 
 	"fundmanagementbackend/internal/models"
@@ -16,7 +17,7 @@ type AllocationSlice struct {
 	Percent    float64 `gorm:"-" json:"percent"`
 }
 
-// CustodianAUM is the ledger AUM of every portfolio a custodian holds.
+// CustodianAUM is the live AUM of every portfolio a custodian holds.
 // CustodianID is blank for portfolios that name no custodian at all; they are
 // gathered under "Unassigned" so the card still accounts for the whole book.
 type CustodianAUM struct {
@@ -78,18 +79,17 @@ func BuildDashboardSummary() (*DashboardSummary, error) {
 		AUMByCustodian: []CustodianAUM{},
 	}
 
-	var totals struct {
-		AUM  float64 `gorm:"column:aum"`
-		Cash float64 `gorm:"column:cash"`
-	}
-	if err := DB.Model(&models.Portfolio{}).
-		Select("COALESCE(SUM(aum), 0) AS aum, COALESCE(SUM(cash_balance), 0) AS cash").
-		Scan(&totals).Error; err != nil {
+	// Live, not a figure someone typed in once: every approved order, in
+	// whatever currency it was placed in, converted to shillings at today's
+	// published rate, plus every portfolio's own cash balance converted the
+	// same way. See aum.go.
+	book, err := computeBookAUM()
+	if err != nil {
 		return nil, err
 	}
-	summary.TotalAUM = totals.AUM
-	summary.CashBalance = totals.Cash
-	summary.InvestedAmount = totals.AUM - totals.Cash
+	summary.TotalAUM = book.Total()
+	summary.InvestedAmount = book.Invested
+	summary.CashBalance = book.Cash
 
 	if err := DB.Model(&models.ClientProfile{}).Count(&summary.ClientCount).Error; err != nil {
 		return nil, err
@@ -116,14 +116,7 @@ func BuildDashboardSummary() (*DashboardSummary, error) {
 		return nil, err
 	}
 
-	if err := DB.Model(&models.Order{}).
-		Select("COALESCE(NULLIF(asset_class, ''), 'Unclassified') AS asset_class, COALESCE(SUM(amount), 0) AS amount").
-		Where("status = ?", OrderApproved).
-		Group("asset_class").
-		Order("amount DESC").
-		Scan(&summary.Allocation).Error; err != nil {
-		return nil, err
-	}
+	summary.Allocation = assetClassTotals(book.OrderAmounts, book.Rates)
 	for i := range summary.Allocation {
 		summary.Allocation[i].Percent = shareOf(summary.Allocation[i].Amount, summary.TotalAUM)
 	}
@@ -135,19 +128,46 @@ func BuildDashboardSummary() (*DashboardSummary, error) {
 
 	// Grouped on the id and the name together: a portfolio created before the
 	// register existed carries a name but no id, and still deserves its own
-	// line rather than being lumped in with the unassigned.
+	// line rather than being lumped in with the unassigned. AUM here is the
+	// same live, converted figure as everywhere else — each portfolio's share
+	// of book.ByPortfolio, rolled up by custodian rather than summed from a
+	// column nothing keeps current.
+	type portfolioCustodian struct {
+		PortfolioID string `gorm:"column:portfolio_id"`
+		CustodianID string `gorm:"column:custodian_id"`
+		Custodian   string `gorm:"column:custodian"`
+	}
+	var portfolioCustodians []portfolioCustodian
 	if err := DB.Model(&models.Portfolio{}).
-		Select("COALESCE(custodian_id, '') AS custodian_id, " +
-			"COALESCE(NULLIF(custodian, ''), 'Unassigned') AS custodian, " +
-			"COUNT(*) AS portfolios, COALESCE(SUM(aum), 0) AS aum").
-		Group("COALESCE(custodian_id, ''), COALESCE(NULLIF(custodian, ''), 'Unassigned')").
-		Order("aum DESC, custodian").
-		Scan(&summary.AUMByCustodian).Error; err != nil {
+		Select("id AS portfolio_id, COALESCE(custodian_id, '') AS custodian_id, " +
+			"COALESCE(NULLIF(custodian, ''), 'Unassigned') AS custodian").
+		Scan(&portfolioCustodians).Error; err != nil {
 		return nil, err
 	}
-	for i := range summary.AUMByCustodian {
-		summary.AUMByCustodian[i].Percent = shareOf(summary.AUMByCustodian[i].AUM, summary.TotalAUM)
+	custodianTotals := map[string]*CustodianAUM{}
+	custodianOrder := []string{}
+	for _, row := range portfolioCustodians {
+		key := row.CustodianID + "\x00" + row.Custodian
+		entry, seen := custodianTotals[key]
+		if !seen {
+			entry = &CustodianAUM{CustodianID: row.CustodianID, Custodian: row.Custodian}
+			custodianTotals[key] = entry
+			custodianOrder = append(custodianOrder, key)
+		}
+		entry.Portfolios++
+		entry.AUM += book.ByPortfolio[row.PortfolioID]
 	}
+	for _, key := range custodianOrder {
+		entry := custodianTotals[key]
+		entry.Percent = shareOf(entry.AUM, summary.TotalAUM)
+		summary.AUMByCustodian = append(summary.AUMByCustodian, *entry)
+	}
+	sort.Slice(summary.AUMByCustodian, func(i, j int) bool {
+		if summary.AUMByCustodian[i].AUM != summary.AUMByCustodian[j].AUM {
+			return summary.AUMByCustodian[i].AUM > summary.AUMByCustodian[j].AUM
+		}
+		return summary.AUMByCustodian[i].Custodian < summary.AUMByCustodian[j].Custodian
+	})
 
 	trend, err := buildProfitTrend(time.Now())
 	if err != nil {

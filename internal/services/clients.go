@@ -92,9 +92,9 @@ type ClientFilters struct {
 }
 
 type portfolioRollup struct {
-	ClientID string  `gorm:"column:client_id"`
-	Count    int64   `gorm:"column:portfolio_count"`
-	AUM      float64 `gorm:"column:total_aum"`
+	ClientID string
+	Count    int64
+	AUM      float64
 }
 
 type documentRollup struct {
@@ -125,12 +125,34 @@ func ListClients(filters ClientFilters) ([]ClientSummary, error) {
 		return nil, err
 	}
 
-	var portfolioRows []portfolioRollup
-	if err := DB.Model(&models.Portfolio{}).
-		Select("client_id, COUNT(*) AS portfolio_count, COALESCE(SUM(aum), 0) AS total_aum").
-		Group("client_id").
-		Scan(&portfolioRows).Error; err != nil {
+	// AUM is live — every approved order converted from its own currency to
+	// KES and summed, plus each portfolio's own cash balance converted the
+	// same way — so a client's total moves with the published rate and with
+	// every order raised, rather than sitting at whatever was recorded when a
+	// portfolio opened.
+	var portfolios []struct {
+		ID       string `gorm:"column:id"`
+		ClientID string `gorm:"column:client_id"`
+	}
+	if err := DB.Model(&models.Portfolio{}).Select("id, client_id").Scan(&portfolios).Error; err != nil {
 		return nil, err
+	}
+	book, err := computeBookAUM()
+	if err != nil {
+		return nil, err
+	}
+
+	rollupByClient := map[string]portfolioRollup{}
+	for _, row := range portfolios {
+		rollup := rollupByClient[row.ClientID]
+		rollup.ClientID = row.ClientID
+		rollup.Count++
+		rollup.AUM += book.ByPortfolio[row.ID]
+		rollupByClient[row.ClientID] = rollup
+	}
+	portfolioRows := make([]portfolioRollup, 0, len(rollupByClient))
+	for _, rollup := range rollupByClient {
+		portfolioRows = append(portfolioRows, rollup)
 	}
 
 	var documentRows []documentRollup

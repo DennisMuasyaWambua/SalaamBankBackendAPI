@@ -14,8 +14,15 @@ import (
 
 // PortfolioSummary carries the owning client's display name alongside the
 // portfolio, which is what the funds register lists.
+//
+// AUM shadows the stored column of the same name (Go's JSON encoding lets an
+// outer field of the same name win over an embedded one): every approved
+// order actually raised against the portfolio, converted from its own
+// currency to KES at today's published rate and summed. What is under
+// management right now, not a figure recorded once and never revisited.
 type PortfolioSummary struct {
 	models.Portfolio
+	AUM                float64                 `json:"aum"`
 	ClientName         string                  `json:"client_name"`
 	ManagerName        string                  `json:"manager_name"`
 	FixedDepositOrders []FixedDepositOrderView `json:"fixed_deposit_orders,omitempty"`
@@ -61,10 +68,16 @@ func ListPortfolios(clientID string) ([]PortfolioSummary, error) {
 		namesByManager[manager.ID] = manager.Name
 	}
 
+	book, err := computeBookAUM()
+	if err != nil {
+		return nil, err
+	}
+
 	summaries := make([]PortfolioSummary, 0, len(portfolios))
 	for _, portfolio := range portfolios {
 		summaries = append(summaries, PortfolioSummary{
 			Portfolio:   portfolio,
+			AUM:         book.ByPortfolio[portfolio.ID],
 			ClientName:  namesByClient[portfolio.ClientID],
 			ManagerName: namesByManager[portfolio.ManagerID],
 		})
@@ -110,8 +123,14 @@ func GetPortfolioSummary(portfolioID string) (*PortfolioSummary, error) {
 		return nil, err
 	}
 
+	rates, err := kesRates()
+	if err != nil {
+		return nil, err
+	}
+
 	return &PortfolioSummary{
 		Portfolio:          *portfolio,
+		AUM:                investedFromOrders(portfolio.Orders, rates) + toKES(portfolio.CashBalance, portfolio.Currency, rates),
 		ClientName:         clientName,
 		ManagerName:        managerName,
 		FixedDepositOrders: fixedDepositOrderViews(portfolio.Orders, time.Now()),
@@ -200,26 +219,35 @@ func DeletePortfolio(actor *models.User, portfolioID string) error {
 }
 
 // PortfolioAllocationBreakdown is one portfolio's approved orders grouped by
-// asset class, each slice's share worked out of that portfolio's own AUM —
+// asset class, each order converted from its own currency to KES before it is
+// summed, each slice's share worked out of that portfolio's own live AUM —
 // the same shape as the dashboard's book-wide allocation, scoped to a single
 // client. It is what the card and detail views draw their pie charts from.
 func PortfolioAllocationBreakdown(portfolioID string) ([]AllocationSlice, error) {
-	portfolio, err := GetPortfolio(portfolioID)
+	var exists int64
+	if err := DB.Model(&models.Portfolio{}).Where("id = ?", portfolioID).Count(&exists).Error; err != nil {
+		return nil, err
+	}
+	if exists == 0 {
+		return nil, NotFound("Portfolio not found")
+	}
+
+	rows, err := fetchApprovedOrderAmounts(portfolioID)
+	if err != nil {
+		return nil, err
+	}
+	rates, err := kesRates()
 	if err != nil {
 		return nil, err
 	}
 
-	slices := []AllocationSlice{}
-	if err := DB.Model(&models.Order{}).
-		Select("COALESCE(NULLIF(asset_class, ''), 'Unclassified') AS asset_class, COALESCE(SUM(amount), 0) AS amount").
-		Where("portfolio_id = ? AND status = ?", portfolioID, OrderApproved).
-		Group("asset_class").
-		Order("amount DESC").
-		Scan(&slices).Error; err != nil {
-		return nil, err
+	slices := assetClassTotals(rows, rates)
+	var total float64
+	for _, slice := range slices {
+		total += slice.Amount
 	}
 	for i := range slices {
-		slices[i].Percent = shareOf(slices[i].Amount, portfolio.AUM)
+		slices[i].Percent = shareOf(slices[i].Amount, total)
 	}
 	return slices, nil
 }
@@ -228,38 +256,38 @@ func PortfolioAllocationBreakdown(portfolioID string) ([]AllocationSlice, error)
 // portfolio at once, keyed by portfolio id — what the card view's donuts read
 // from, in one query rather than one request per card.
 func AllPortfolioAllocationBreakdowns() (map[string][]AllocationSlice, error) {
-	var portfolios []models.Portfolio
-	if err := DB.Select("id", "aum").Find(&portfolios).Error; err != nil {
+	var portfolioIDs []string
+	if err := DB.Model(&models.Portfolio{}).Pluck("id", &portfolioIDs).Error; err != nil {
 		return nil, err
 	}
-	aumByPortfolio := make(map[string]float64, len(portfolios))
-	breakdowns := make(map[string][]AllocationSlice, len(portfolios))
-	for _, portfolio := range portfolios {
-		aumByPortfolio[portfolio.ID] = portfolio.AUM
-		breakdowns[portfolio.ID] = []AllocationSlice{}
+	breakdowns := make(map[string][]AllocationSlice, len(portfolioIDs))
+	for _, id := range portfolioIDs {
+		breakdowns[id] = []AllocationSlice{}
 	}
 
-	type portfolioAssetRow struct {
-		PortfolioID string  `gorm:"column:portfolio_id"`
-		AssetClass  string  `gorm:"column:asset_class"`
-		Amount      float64 `gorm:"column:amount"`
+	rows, err := fetchApprovedOrderAmounts("")
+	if err != nil {
+		return nil, err
 	}
-	var rows []portfolioAssetRow
-	if err := DB.Model(&models.Order{}).
-		Select("portfolio_id, COALESCE(NULLIF(asset_class, ''), 'Unclassified') AS asset_class, COALESCE(SUM(amount), 0) AS amount").
-		Where("status = ?", OrderApproved).
-		Group("portfolio_id, asset_class").
-		Order("amount DESC").
-		Scan(&rows).Error; err != nil {
+	rates, err := kesRates()
+	if err != nil {
 		return nil, err
 	}
 
+	byPortfolio := map[string][]approvedOrderAmount{}
 	for _, row := range rows {
-		breakdowns[row.PortfolioID] = append(breakdowns[row.PortfolioID], AllocationSlice{
-			AssetClass: row.AssetClass,
-			Amount:     row.Amount,
-			Percent:    shareOf(row.Amount, aumByPortfolio[row.PortfolioID]),
-		})
+		byPortfolio[row.PortfolioID] = append(byPortfolio[row.PortfolioID], row)
+	}
+	for portfolioID, portfolioRows := range byPortfolio {
+		slices := assetClassTotals(portfolioRows, rates)
+		var total float64
+		for _, slice := range slices {
+			total += slice.Amount
+		}
+		for i := range slices {
+			slices[i].Percent = shareOf(slices[i].Amount, total)
+		}
+		breakdowns[portfolioID] = slices
 	}
 	return breakdowns, nil
 }

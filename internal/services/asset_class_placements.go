@@ -1,0 +1,106 @@
+package services
+
+// The investment universe, drilled into one asset class: every approved
+// placement raised in it, which portfolio and client it belongs to, which
+// custodian holds it, and the total — converted to KES the same way every
+// other total in this file's family is, so this figure agrees with the
+// dashboard's and the portfolio's own.
+
+// AssetClassPlacement is one approved order in one asset class.
+type AssetClassPlacement struct {
+	OrderID       string  `json:"order_id"`
+	InstrumentID  string  `json:"instrument_id"`
+	Counterparty  string  `json:"counterparty"`
+	PortfolioID   string  `json:"portfolio_id"`
+	PortfolioName string  `json:"portfolio_name"`
+	ClientID      string  `json:"client_id"`
+	ClientName    string  `json:"client_name"`
+	CustodianID   string  `json:"custodian_id"`
+	Custodian     string  `json:"custodian"`
+	Currency      string  `json:"currency"`
+	Amount        float64 `json:"amount"`
+	AmountKES     float64 `json:"amount_kes"`
+	PriceRate     float64 `json:"price_rate"`
+	PlacementDate *string `json:"placement_date"`
+	MaturityDate  *string `json:"maturity_date"`
+}
+
+// AssetClassSummary is the total placed in one asset class, book-wide, and
+// every placement that makes it up. The caller filters by client or
+// custodian client-side — the row already carries both.
+type AssetClassSummary struct {
+	AssetClass string                `json:"asset_class"`
+	TotalKES   float64               `json:"total_kes"`
+	Placements []AssetClassPlacement `json:"placements"`
+}
+
+// assetClassPlacementRow is what the join returns, before conversion.
+type assetClassPlacementRow struct {
+	OrderID       string  `gorm:"column:order_id"`
+	InstrumentID  string  `gorm:"column:instrument_id"`
+	Counterparty  string  `gorm:"column:counterparty"`
+	Currency      string  `gorm:"column:currency"`
+	Amount        float64 `gorm:"column:amount"`
+	PriceRate     float64 `gorm:"column:price_rate"`
+	PlacementDate *string `gorm:"column:placement_date"`
+	MaturityDate  *string `gorm:"column:maturity_date"`
+	PortfolioID   string  `gorm:"column:portfolio_id"`
+	PortfolioName string  `gorm:"column:portfolio_name"`
+	ClientID      string  `gorm:"column:client_id"`
+	CustodianID   string  `gorm:"column:custodian_id"`
+	Custodian     string  `gorm:"column:custodian"`
+}
+
+// AssetClassPlacements is every approved order raised in one asset class —
+// exactly as it was tagged at capture, so it matches what the order form
+// offers — each converted from its own currency to KES.
+func AssetClassPlacements(assetClass string) (*AssetClassSummary, error) {
+	var rows []assetClassPlacementRow
+	err := DB.Table("orders").
+		Select("orders.id AS order_id, orders.instrument_id, orders.counterparty, orders.currency, "+
+			"orders.amount, orders.price_rate, orders.placement_date, orders.maturity_date, "+
+			"portfolios.id AS portfolio_id, portfolios.name AS portfolio_name, portfolios.client_id, "+
+			"COALESCE(portfolios.custodian_id, '') AS custodian_id, "+
+			"COALESCE(NULLIF(portfolios.custodian, ''), 'Unassigned') AS custodian").
+		Joins("JOIN portfolios ON portfolios.id = orders.portfolio_id").
+		Where("orders.asset_class = ? AND orders.status = ?", assetClass, OrderApproved).
+		Order("orders.placement_date DESC NULLS LAST, orders.created_at DESC").
+		Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+
+	rates, err := kesRates()
+	if err != nil {
+		return nil, err
+	}
+	names, err := clientNameLookup()
+	if err != nil {
+		return nil, err
+	}
+
+	summary := &AssetClassSummary{AssetClass: assetClass, Placements: make([]AssetClassPlacement, 0, len(rows))}
+	for _, row := range rows {
+		amountKES := toKES(row.Amount, row.Currency, rates)
+		summary.TotalKES += amountKES
+		summary.Placements = append(summary.Placements, AssetClassPlacement{
+			OrderID:       row.OrderID,
+			InstrumentID:  row.InstrumentID,
+			Counterparty:  row.Counterparty,
+			PortfolioID:   row.PortfolioID,
+			PortfolioName: row.PortfolioName,
+			ClientID:      row.ClientID,
+			ClientName:    names[row.ClientID],
+			CustodianID:   row.CustodianID,
+			Custodian:     row.Custodian,
+			Currency:      row.Currency,
+			Amount:        row.Amount,
+			AmountKES:     round2(amountKES),
+			PriceRate:     row.PriceRate,
+			PlacementDate: row.PlacementDate,
+			MaturityDate:  row.MaturityDate,
+		})
+	}
+	summary.TotalKES = round2(summary.TotalKES)
+	return summary, nil
+}
