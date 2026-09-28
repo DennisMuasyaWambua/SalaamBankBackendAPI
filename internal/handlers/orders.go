@@ -90,6 +90,20 @@ func RejectOrderHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, approval)
 }
 
+// DeleteOrderHandler DELETE /api/orders/{orderID}
+func DeleteOrderHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if err := services.DeleteOrder(r.Context(), actor, chi.URLParam(r, "orderID")); err != nil {
+		writeError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // AssetClassSummaryHandler GET /api/orders/asset-class-summary?class=Fixed+Deposit
 func AssetClassSummaryHandler(w http.ResponseWriter, r *http.Request) {
 	class := strings.TrimSpace(r.URL.Query().Get("class"))

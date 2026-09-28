@@ -515,6 +515,10 @@ func registerOrderRoutes(r chi.Router) {
 			Post("/{orderID}/approve", handlers.ApproveOrderHandler)
 		r.With(auth.RequireAnyPermission(services.PermOrdersCheck, services.PermOrdersApprove)).
 			Post("/{orderID}/reject", handlers.RejectOrderHandler)
+		// Stricter than reject: removes the record entirely rather than
+		// leaving it on file with a decision against it.
+		r.With(auth.RequirePermission(services.PermOrdersApprove)).
+			Delete("/{orderID}", handlers.DeleteOrderHandler)
 
 		// Supporting documents — facility agreements, security, board
 		// resolutions. Whoever may raise an order may file its paperwork;

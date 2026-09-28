@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"time"
@@ -383,6 +384,59 @@ func RejectOrder(actor *models.User, orderID string) (*models.ApprovalRequest, e
 	}
 
 	return approval, nil
+}
+
+// DeleteOrder removes an order raised in error — a test entry, a duplicate,
+// one keyed against the wrong portfolio.
+//
+// Refused once the ledger has posted anything against it: a Transaction
+// carries OrderID for exactly this reason, so investment accounting can show
+// profit received per trade, and deleting the order out from under a posted
+// transaction would orphan it. An order with a posting is rejected instead,
+// which leaves the record in place; one with nothing posted is gone
+// entirely, its own documents and approval request going with it.
+func DeleteOrder(ctx context.Context, actor *models.User, orderID string) error {
+	order, err := getOrder(orderID)
+	if err != nil {
+		return err
+	}
+
+	var postings int64
+	if err := DB.Model(&models.Transaction{}).Where("order_id = ?", order.ID).
+		Count(&postings).Error; err != nil {
+		return err
+	}
+	if postings > 0 {
+		return Conflict("This order has money posted against it in the ledger. Reject it instead; an order with a posting is never deleted.")
+	}
+
+	docs, err := ListOrderDocuments(order.ID)
+	if err != nil {
+		return err
+	}
+	for _, doc := range docs {
+		if err := DeleteOrderDocument(ctx, actor, order.ID, doc.ID); err != nil {
+			return err
+		}
+	}
+
+	err = DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("module = ? AND reference_id = ?", ModuleOrder, order.ID).
+			Delete(&models.ApprovalRequest{}).Error; err != nil {
+			return err
+		}
+		return tx.Delete(&models.Order{}, "id = ?", order.ID).Error
+	})
+	if err != nil {
+		return err
+	}
+
+	reference := order.Counterparty
+	if reference == "" {
+		reference = order.InstrumentID
+	}
+	RecordAudit(actor, AuditModuleOrders, "Deleted order", reference, "")
+	return nil
 }
 
 // ListApprovals returns the outstanding approval queue across modules.
