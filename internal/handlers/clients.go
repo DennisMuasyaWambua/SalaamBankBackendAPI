@@ -74,6 +74,21 @@ func UpdateClientHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, client)
 }
 
+// DeleteClientHandler removes a client whose file never came to anything.
+// DELETE /api/clients/{clientID}
+func DeleteClientHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if err := services.DeleteClient(r.Context(), actor, chi.URLParam(r, "clientID")); err != nil {
+		writeError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // AddBankAccountHandler POST /api/clients/{clientID}/bank-accounts
 func AddBankAccountHandler(w http.ResponseWriter, r *http.Request) {
 	var input services.BankAccountInput

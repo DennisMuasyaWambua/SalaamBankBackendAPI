@@ -183,6 +183,8 @@ func registerClientRoutes(r chi.Router) {
 			r.With(auth.RequirePermission(services.PermClientsWrite)).
 				Patch("/", handlers.UpdateClientHandler)
 			r.With(auth.RequirePermission(services.PermClientsWrite)).
+				Delete("/", handlers.DeleteClientHandler)
+			r.With(auth.RequirePermission(services.PermClientsWrite)).
 				Post("/bank-accounts", handlers.AddBankAccountHandler)
 			// Part D documents checklist. A copy is uploaded into the
 			// document store or recorded by link; verification is a

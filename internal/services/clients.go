@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/mail"
@@ -229,6 +230,109 @@ func loadClient(db *gorm.DB, clientID string) (*models.ClientProfile, error) {
 // GetClient returns one profile with every related record the ERD hangs off it.
 func GetClient(clientID string) (*models.ClientProfile, error) {
 	return loadClient(DB, clientID)
+}
+
+// DeleteClient removes a client whose file never came to anything — the same
+// philosophy as DeletePortfolio: a real record survives, closed rather than
+// erased, and only a draft that never got that far can be deleted outright.
+//
+// Refused outright for an approved client, one with a portfolio, or one
+// carrying a compliance screening, a financial risk assessment, a KYC
+// override history, or a verified document — each of those is a real record
+// regardless of how the onboarding itself ended.
+func DeleteClient(ctx context.Context, actor *models.User, clientID string) error {
+	profile, err := loadClient(DB, clientID)
+	if err != nil {
+		return err
+	}
+
+	if profile.OnboardingStatus == StatusActive {
+		return Conflict("An approved client cannot be deleted. Suspend or reject the client instead; an approved client's file is never erased.")
+	}
+
+	var portfolios int64
+	if err := DB.Model(&models.Portfolio{}).Where("client_id = ?", clientID).
+		Count(&portfolios).Error; err != nil {
+		return err
+	}
+	if portfolios > 0 {
+		return Conflict("This client has a portfolio on file. Delete or close it first; a client with a portfolio is never deleted.")
+	}
+
+	var screenings int64
+	if err := DB.Model(&models.ScreeningRecord{}).Where("client_id = ?", clientID).
+		Count(&screenings).Error; err != nil {
+		return err
+	}
+	if screenings > 0 {
+		return Conflict("This client has a compliance screening on file. That record is kept regardless of the onboarding outcome.")
+	}
+
+	var assessments int64
+	if err := DB.Model(&models.FinancialRiskAssessment{}).Where("client_id = ?", clientID).
+		Count(&assessments).Error; err != nil {
+		return err
+	}
+	if assessments > 0 {
+		return Conflict("This client has a financial risk assessment on file. That record is kept regardless of the onboarding outcome.")
+	}
+
+	var exceptions int64
+	if err := DB.Model(&models.KycException{}).Where("client_id = ?", clientID).
+		Count(&exceptions).Error; err != nil {
+		return err
+	}
+	if exceptions > 0 {
+		return Conflict("This client has a KYC override history on file. That record is kept.")
+	}
+
+	for i := range profile.Documents {
+		if profile.Documents[i].IsVerified {
+			return Conflict("This client has a verified document on file. That record is kept.")
+		}
+	}
+
+	// Each checklist item carries stored bytes of its own, so it goes through
+	// the same removal a single delete uses rather than a raw row delete that
+	// would orphan the file in the store.
+	for _, item := range profile.Documents {
+		if err := DeleteKycDocument(ctx, actor, clientID, item.ChecklistID); err != nil {
+			return err
+		}
+	}
+
+	err = DB.Transaction(func(tx *gorm.DB) error {
+		if profile.CorporateDetails != nil {
+			if err := tx.Where("corporate_id = ?", profile.CorporateDetails.CorporateID).
+				Delete(&models.CorporateBeneficialOwner{}).Error; err != nil {
+				return err
+			}
+			if err := tx.Where("client_id = ?", clientID).
+				Delete(&models.ClientCorporateDetail{}).Error; err != nil {
+				return err
+			}
+		}
+		if err := tx.Where("client_id = ?", clientID).
+			Delete(&models.ClientIndividualDetail{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("client_id = ?", clientID).
+			Delete(&models.ClientBankAccount{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("client_id = ?", clientID).
+			Delete(&models.ClientInvestmentObjective{}).Error; err != nil {
+			return err
+		}
+		return tx.Where("client_id = ?", clientID).Delete(&models.ClientProfile{}).Error
+	})
+	if err != nil {
+		return err
+	}
+
+	RecordAudit(actor, AuditModuleClients, "Deleted client", clientID,
+		fmt.Sprintf("%s — never approved, no portfolio or compliance/financial record on file", clientDisplayName(*profile)))
+	return nil
 }
 
 // normaliseClientDates trims the timestamp the driver hands back for each
