@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -13,12 +14,18 @@ import (
 )
 
 // Order lifecycle. An order executes on capture; the checker/approver stages
-// remain only for one raised before that changed.
+// remain only for one raised before that changed. RolledOver and Liquidated
+// are terminal outcomes a fixed-deposit placement reaches once its term is
+// dealt with — the first replaced by a successor order, the second cashed
+// out with nothing to replace it. Both drop out of every AUM and invested
+// figure the same way Rejected does, being no longer Approved.
 const (
 	OrderPendingApproval = "PENDING_APPROVAL"
 	OrderChecked         = "CHECKED"
 	OrderApproved        = "APPROVED"
 	OrderRejected        = "REJECTED"
+	OrderRolledOver      = "ROLLED_OVER"
+	OrderLiquidated      = "LIQUIDATED"
 )
 
 // Approval stages mirror the order lifecycle on the approvals queue.
@@ -54,8 +61,9 @@ type FixedDepositOrderView struct {
 }
 
 // fixedDepositOrderViews narrows a portfolio's orders to its fixed-deposit
-// placements — a rejected one was never actually placed, so it is left out —
-// each carrying this month's gross profit.
+// placements — a rejected one was never actually placed, so it is left out,
+// but a rolled-over or liquidated one stays, its own term having genuinely
+// run — each carrying this month's gross profit.
 func fixedDepositOrderViews(orders []models.Order, asOf time.Time) []FixedDepositOrderView {
 	views := make([]FixedDepositOrderView, 0, len(orders))
 	for _, order := range orders {
@@ -79,11 +87,16 @@ func fixedDepositOrderViews(orders []models.Order, asOf time.Time) []FixedDeposi
 //
 // Returns nil, not zero, when the order has no placement date to run the
 // calculation from — an order raised before that field was required carries
-// none. Returns zero for a deposit not yet placed, or already matured, as of
-// asOf — it earns nothing outside its own term.
+// none. Returns zero for a deposit not yet placed, already matured as of
+// asOf, or already rolled over or liquidated — none of those earns anything
+// from now on.
 func fixedDepositMonthlyGrossProfit(order models.Order, asOf time.Time) *float64 {
 	if order.PlacementDate == nil {
 		return nil
+	}
+	if order.Status != OrderApproved {
+		zero := 0.0
+		return &zero
 	}
 	placement, err := time.Parse(dateLayout, normaliseDate(*order.PlacementDate))
 	if err != nil {
@@ -216,11 +229,11 @@ type CreateOrderInput struct {
 	Rationale     string `json:"rationale"`
 }
 
-// CreateOrder raises an order and executes it immediately — no separate
-// checker or approver is required, and the caller is recorded against all
-// three roles on the approval record for the audit trail.
-func CreateOrder(actor *models.User, input CreateOrderInput) (*models.Order, error) {
-	if _, err := GetPortfolio(input.PortfolioID); err != nil {
+// buildOrder validates an order's own terms and returns the row ready to
+// insert, not yet written — shared by a fresh capture and the second leg of
+// a rollover, so both are held to exactly the same rules.
+func buildOrder(actor *models.User, portfolioID string, input CreateOrderInput) (*models.Order, error) {
+	if _, err := GetPortfolio(portfolioID); err != nil {
 		return nil, err
 	}
 	if strings.TrimSpace(input.InstrumentID) == "" {
@@ -257,10 +270,9 @@ func CreateOrder(actor *models.User, input CreateOrderInput) (*models.Order, err
 		return nil, err
 	}
 
-	now := time.Now()
-	order := models.Order{
+	return &models.Order{
 		ID:            uuid.NewString(),
-		PortfolioID:   input.PortfolioID,
+		PortfolioID:   portfolioID,
 		InstrumentID:  strings.TrimSpace(input.InstrumentID),
 		AssetClass:    strings.TrimSpace(input.AssetClass),
 		Side:          side,
@@ -273,29 +285,149 @@ func CreateOrder(actor *models.User, input CreateOrderInput) (*models.Order, err
 		Rationale:     strings.TrimSpace(input.Rationale),
 		Status:        OrderApproved,
 		MakerID:       actor.ID,
-		CreatedAt:     now,
-	}
+		CreatedAt:     time.Now(),
+	}, nil
+}
 
-	err = DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Omit("Approval").Create(&order).Error; err != nil {
-			return err
-		}
-		approval := models.ApprovalRequest{
-			ID:          uuid.NewString(),
-			ReferenceID: order.ID,
-			Module:      ModuleOrder,
-			Stage:       StageApproved,
-			CheckerID:   &actor.ID,
-			ApproverID:  &actor.ID,
-			ApprovedAt:  &now,
-		}
-		return tx.Create(&approval).Error
-	})
+// insertApprovedOrder writes the order and its already-decided approval
+// record together, within a caller-supplied transaction — the maker is
+// recorded against all three roles, since no separate checker or approver is
+// required any more.
+func insertApprovedOrder(tx *gorm.DB, actor *models.User, order *models.Order) error {
+	if err := tx.Omit("Approval").Create(order).Error; err != nil {
+		return err
+	}
+	approval := models.ApprovalRequest{
+		ID:          uuid.NewString(),
+		ReferenceID: order.ID,
+		Module:      ModuleOrder,
+		Stage:       StageApproved,
+		CheckerID:   &actor.ID,
+		ApproverID:  &actor.ID,
+		ApprovedAt:  &order.CreatedAt,
+	}
+	return tx.Create(&approval).Error
+}
+
+// placementLabel is what a fixed-deposit placement is known by on screen and
+// in the audit trail: the counterparty it was placed with, or the instrument
+// reference when none was stated.
+func placementLabel(order models.Order) string {
+	if order.Counterparty != "" {
+		return order.Counterparty
+	}
+	return order.InstrumentID
+}
+
+// CreateOrder raises an order and executes it immediately — no separate
+// checker or approver is required, and the caller is recorded against all
+// three roles on the approval record for the audit trail.
+func CreateOrder(actor *models.User, input CreateOrderInput) (*models.Order, error) {
+	order, err := buildOrder(actor, input.PortfolioID, input)
 	if err != nil {
 		return nil, err
 	}
 
-	return &order, nil
+	if err := DB.Transaction(func(tx *gorm.DB) error {
+		return insertApprovedOrder(tx, actor, order)
+	}); err != nil {
+		return nil, err
+	}
+
+	return order, nil
+}
+
+// RolloverInput is the successor placement's own terms — everything but the
+// portfolio, asset class and side, which it takes from the placement it is
+// replacing.
+type RolloverInput struct {
+	InstrumentID  string  `json:"instrument_id"`
+	Amount        float64 `json:"amount"`
+	Currency      string  `json:"currency"`
+	PriceRate     float64 `json:"price_rate"`
+	PlacementDate string  `json:"placement_date"`
+	MaturityDate  string  `json:"maturity_date"`
+	Counterparty  string  `json:"counterparty"`
+	Rationale     string  `json:"rationale"`
+}
+
+// RolloverOrder closes out a fixed-deposit placement and raises its
+// successor in the same transaction, the new order's RolloverOfID carrying
+// the link between the two forward. The matured placement's own figures are
+// left exactly as they were; only its status changes, so what it actually
+// earned over its own term is never rewritten.
+func RolloverOrder(actor *models.User, orderID string, input RolloverInput) (*models.Order, error) {
+	order, err := getOrder(orderID)
+	if err != nil {
+		return nil, err
+	}
+	if !strings.EqualFold(order.AssetClass, fixedDepositAssetClass) {
+		return nil, BadRequest("Only a fixed deposit placement can be rolled over")
+	}
+	if order.Status != OrderApproved {
+		return nil, Conflict("This placement is not open, so there is nothing to roll over")
+	}
+
+	successor, err := buildOrder(actor, order.PortfolioID, CreateOrderInput{
+		InstrumentID:  input.InstrumentID,
+		AssetClass:    fixedDepositAssetClass,
+		Side:          order.Side,
+		Amount:        input.Amount,
+		Currency:      input.Currency,
+		PriceRate:     input.PriceRate,
+		PlacementDate: input.PlacementDate,
+		MaturityDate:  input.MaturityDate,
+		Counterparty:  input.Counterparty,
+		Rationale:     input.Rationale,
+	})
+	if err != nil {
+		return nil, err
+	}
+	successor.RolloverOfID = &order.ID
+
+	if err := DB.Transaction(func(tx *gorm.DB) error {
+		if err := insertApprovedOrder(tx, actor, successor); err != nil {
+			return err
+		}
+		return tx.Model(&models.Order{}).Where("id = ?", order.ID).
+			Update("status", OrderRolledOver).Error
+	}); err != nil {
+		return nil, err
+	}
+
+	RecordAudit(actor, AuditModuleOrders, "Rolled over placement",
+		placementLabel(*order),
+		fmt.Sprintf("into %s, %.2f %s", placementLabel(*successor), successor.Amount, successor.Currency))
+	return successor, nil
+}
+
+// LiquidateOrder cashes out a fixed-deposit placement, before or at its own
+// maturity: the placement is closed with nothing to replace it, so what it
+// held joins the portfolio's cash rather than staying invested — Cash is
+// worked out fresh from what is still Approved, so nothing else needs to
+// change for the balance to move. Irreversible: once liquidated, a placement
+// is not reopened, only rolled over or raised afresh.
+func LiquidateOrder(actor *models.User, orderID string) (*models.Order, error) {
+	order, err := getOrder(orderID)
+	if err != nil {
+		return nil, err
+	}
+	if !strings.EqualFold(order.AssetClass, fixedDepositAssetClass) {
+		return nil, BadRequest("Only a fixed deposit placement can be liquidated")
+	}
+	if order.Status != OrderApproved {
+		return nil, Conflict("This placement is not open, so there is nothing to liquidate")
+	}
+
+	if err := DB.Model(&models.Order{}).Where("id = ?", order.ID).
+		Update("status", OrderLiquidated).Error; err != nil {
+		return nil, err
+	}
+	order.Status = OrderLiquidated
+
+	RecordAudit(actor, AuditModuleOrders, "Liquidated placement", placementLabel(*order),
+		fmt.Sprintf("%.2f %s freed to cash", order.Amount, order.Currency))
+	return order, nil
 }
 
 // CheckOrder records the check — kept for an order still sitting in the
@@ -410,6 +542,15 @@ func DeleteOrder(ctx context.Context, actor *models.User, orderID string) error 
 		return Conflict("This order has money posted against it in the ledger. Reject it instead; an order with a posting is never deleted.")
 	}
 
+	var successors int64
+	if err := DB.Model(&models.Order{}).Where("rollover_of_id = ?", order.ID).
+		Count(&successors).Error; err != nil {
+		return err
+	}
+	if successors > 0 {
+		return Conflict("This placement was rolled over into another placement. Delete that one first, or leave both on record.")
+	}
+
 	docs, err := ListOrderDocuments(order.ID)
 	if err != nil {
 		return err
@@ -431,11 +572,7 @@ func DeleteOrder(ctx context.Context, actor *models.User, orderID string) error 
 		return err
 	}
 
-	reference := order.Counterparty
-	if reference == "" {
-		reference = order.InstrumentID
-	}
-	RecordAudit(actor, AuditModuleOrders, "Deleted order", reference, "")
+	RecordAudit(actor, AuditModuleOrders, "Deleted order", placementLabel(*order), "")
 	return nil
 }
 

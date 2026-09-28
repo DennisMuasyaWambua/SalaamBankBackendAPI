@@ -515,6 +515,12 @@ func registerOrderRoutes(r chi.Router) {
 			Post("/{orderID}/approve", handlers.ApproveOrderHandler)
 		r.With(auth.RequireAnyPermission(services.PermOrdersCheck, services.PermOrdersApprove)).
 			Post("/{orderID}/reject", handlers.RejectOrderHandler)
+		// Ordinary management of a placement over its life, the same
+		// authority as raising one in the first place.
+		r.With(auth.RequirePermission(services.PermOrdersCreate)).
+			Post("/{orderID}/rollover", handlers.RolloverOrderHandler)
+		r.With(auth.RequirePermission(services.PermOrdersCreate)).
+			Post("/{orderID}/liquidate", handlers.LiquidateOrderHandler)
 		// Stricter than reject: removes the record entirely rather than
 		// leaving it on file with a decision against it.
 		r.With(auth.RequirePermission(services.PermOrdersApprove)).

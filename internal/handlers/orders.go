@@ -90,6 +90,44 @@ func RejectOrderHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, approval)
 }
 
+// RolloverOrderHandler POST /api/orders/{orderID}/rollover
+func RolloverOrderHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	var input services.RolloverInput
+	if err := decode(r, &input); err != nil {
+		writeError(w, err)
+		return
+	}
+
+	successor, err := services.RolloverOrder(actor, chi.URLParam(r, "orderID"), input)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, successor)
+}
+
+// LiquidateOrderHandler POST /api/orders/{orderID}/liquidate
+func LiquidateOrderHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	order, err := services.LiquidateOrder(actor, chi.URLParam(r, "orderID"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, order)
+}
+
 // DeleteOrderHandler DELETE /api/orders/{orderID}
 func DeleteOrderHandler(w http.ResponseWriter, r *http.Request) {
 	actor, err := currentUser(r)

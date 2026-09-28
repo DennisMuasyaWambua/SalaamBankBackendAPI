@@ -358,6 +358,12 @@ type Order struct {
 	Counterparty string    `gorm:"size:255" json:"counterparty"`
 	Rationale    string    `gorm:"type:text" json:"rationale"`
 	CreatedAt    time.Time `json:"created_at"`
+	// Set on a rollover's second leg, pointing back at the placement it
+	// replaced — nil on every order that is not itself one. The matured
+	// placement is never rewritten, only its status changes, so what it
+	// actually earned over its own term stays on the record exactly as it
+	// was.
+	RolloverOfID *string `gorm:"type:char(36);index" json:"rollover_of_id,omitempty"`
 
 	// Relations
 	Approval ApprovalRequest `gorm:"foreignKey:ReferenceID" json:"approval,omitempty"`
