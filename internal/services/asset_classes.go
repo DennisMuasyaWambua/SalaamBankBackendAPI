@@ -24,8 +24,11 @@ import (
 var defaultAssetClasses = []models.AssetClass{
 	{Code: "CASH", Name: "Cash and near cash", MinPct: 5, TargetPct: 10, MaxPct: 30, IsCashLike: true, SortOrder: 1,
 		Description: "Settlement accounts, call deposits and certificates of deposit."},
-	{Code: "WAKALA_FD", Name: "Wakala fixed deposits", MinPct: 20, TargetPct: 45, MaxPct: 70, SortOrder: 2,
-		Description: "Shariah-compliant term deposits with Islamic banks."},
+	// Name matches fixedDepositAssetClass exactly — every fixed-deposit order
+	// is tagged with that literal string at capture, and the book-wide total
+	// only finds an order by matching this class's name against it.
+	{Code: "WAKALA_FD", Name: "Fixed Deposit", MinPct: 20, TargetPct: 45, MaxPct: 70, SortOrder: 2,
+		Description: "Shariah-compliant term deposits with Islamic banks (Wakala structure)."},
 	{Code: "SUKUK", Name: "Sukuk", MinPct: 0, TargetPct: 20, MaxPct: 40, SortOrder: 3,
 		Description: "Sovereign and corporate sukuk."},
 	{Code: "UNIT_TRUST", Name: "Unit trusts", MinPct: 0, TargetPct: 15, MaxPct: 35, SortOrder: 4,
