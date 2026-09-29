@@ -19,6 +19,17 @@ func ListOrdersHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, orders)
 }
 
+// OrderCaptureSpecsHandler GET /api/orders/capture-spec — how each asset
+// class is captured, which is what the one capture form renders itself from.
+func OrderCaptureSpecsHandler(w http.ResponseWriter, r *http.Request) {
+	specs, err := services.ListOrderCaptureSpecs()
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, specs)
+}
+
 // CreateOrderHandler raises an order and opens its approval.
 // POST /api/orders
 func CreateOrderHandler(w http.ResponseWriter, r *http.Request) {

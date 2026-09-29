@@ -1,0 +1,229 @@
+package services
+
+import (
+	"strings"
+
+	"fundmanagementbackend/internal/models"
+)
+
+// How each asset class is captured.
+//
+// Every order, whatever it is in, has the same core terms: a portfolio, an
+// instrument, a side, an amount in some currency, a rate, the day the money
+// goes out and the day it comes back. Those are columns on the order, and
+// they are why one blotter can hold a sukuk trade, a wakala placement, a
+// property purchase, a special-fund subscription and a financing
+// disbursement side by side.
+//
+// What actually differs between classes is the surrounding detail — a
+// sukuk's issuer and clean price, a placement's bank, a facility's repayment
+// frequency, a property's tenant — and the words the same field goes by: a
+// sukuk's rate is a yield, a placement's is a profit rate, and the amount is
+// a face value in one and a principal in the other. All of that lives here,
+// is served to the capture form, and is what the form renders. Adding a
+// class's terms is a change to this file and nothing else: the form, the
+// blotter and the stored record all follow from it.
+
+// OrderCaptureField is one asset-class-specific term on the capture form.
+type OrderCaptureField struct {
+	Key      string   `json:"key"`
+	Label    string   `json:"label"`
+	Type     string   `json:"type"` // text, number, date or select
+	Options  []string `json:"options,omitempty"`
+	Hint     string   `json:"hint,omitempty"`
+	Required bool     `json:"required"`
+}
+
+// OrderCaptureSpec is everything the capture form needs to raise an order in
+// one asset class: which sides apply, what the shared terms are called here,
+// and the class's own fields.
+type OrderCaptureSpec struct {
+	AssetClass      string              `json:"asset_class"`
+	Sides           []string            `json:"sides"`
+	InstrumentLabel string              `json:"instrument_label"`
+	AmountLabel     string              `json:"amount_label"`
+	RateLabel       string              `json:"rate_label"`
+	PlacementLabel  string              `json:"placement_label"`
+	MaturityLabel   string              `json:"maturity_label"`
+	Fields          []OrderCaptureField `json:"fields"`
+	// Whether the investment universe carries a class of this name. An order
+	// in a class it does not carry is captured and executed normally, but no
+	// amount is reported against any class for it, since the universe finds
+	// an order by matching its own name against the order's asset class.
+	InUniverse bool `json:"in_universe"`
+}
+
+// defaultOrderCaptureSpec is what a class the register carries but this file
+// says nothing about is captured with: the shared terms, in their neutral
+// wording, and no detail of its own.
+var defaultOrderCaptureSpec = OrderCaptureSpec{
+	Sides:           []string{"BUY", "SELL", "PLACE"},
+	InstrumentLabel: "Instrument / reference",
+	AmountLabel:     "Amount",
+	RateLabel:       "Price / rate",
+	PlacementLabel:  "Placement date",
+	MaturityLabel:   "Maturity date",
+}
+
+// orderCaptureSpecs is how each class the firm actually deals in is
+// captured, keyed by the class's name folded to lower case — the same name
+// the order carries and the universe reports against.
+var orderCaptureSpecs = map[string]OrderCaptureSpec{
+	"sukuk": {
+		Sides:           []string{"BUY", "SELL"},
+		InstrumentLabel: "ISIN",
+		AmountLabel:     "Face value",
+		RateLabel:       "Yield %",
+		PlacementLabel:  "Trade date",
+		MaturityLabel:   "Maturity",
+		Fields: []OrderCaptureField{
+			{Key: "issuer", Label: "Issuer", Type: "text", Required: true,
+				Hint: "Sovereign or corporate the paper is issued by."},
+			{Key: "clean_price", Label: "Clean price", Type: "number",
+				Hint: "Price excluding accrued profit, per 100 of face."},
+			{Key: "settlement_date", Label: "Settlement date", Type: "date",
+				Hint: "When the trade settles, where it differs from the trade date."},
+		},
+	},
+	strings.ToLower(fixedDepositAssetClass): {
+		Sides:           []string{"PLACE"},
+		InstrumentLabel: "Placement reference",
+		AmountLabel:     "Principal",
+		RateLabel:       "Profit rate %",
+		PlacementLabel:  "Start date",
+		MaturityLabel:   "Maturity date",
+		Fields: []OrderCaptureField{
+			{Key: "bank", Label: "Bank", Type: "text", Required: true,
+				Hint: "The institution the deposit is placed with, where it is not the custodian."},
+			{Key: "custodian_account", Label: "Custodian account", Type: "text",
+				Hint: "The account at the custodian the placement settles through."},
+		},
+	},
+	"property": {
+		Sides:           []string{"BUY", "SELL"},
+		InstrumentLabel: "Property",
+		AmountLabel:     "Acquisition value",
+		RateLabel:       "Yield %",
+		PlacementLabel:  "Acquisition date",
+		MaturityLabel:   "Expected disposal",
+		Fields: []OrderCaptureField{
+			{Key: "location", Label: "Location", Type: "text", Required: true},
+			{Key: "tenant", Label: "Tenant", Type: "text",
+				Hint: "Where the property is let on acquisition."},
+			{Key: "annual_rent", Label: "Annual rent", Type: "number"},
+			{Key: "rent_frequency", Label: "Rent frequency", Type: "select",
+				Options: []string{"Monthly", "Quarterly", "Semi-Annual", "Annual"}},
+			{Key: "next_valuation", Label: "Next valuation", Type: "date"},
+		},
+	},
+	"special fund": {
+		Sides:           []string{"BUY", "SELL"},
+		InstrumentLabel: "Fund name",
+		AmountLabel:     "Subscription",
+		RateLabel:       "Expected return %",
+		PlacementLabel:  "Subscription date",
+		MaturityLabel:   "Exit date",
+		Fields: []OrderCaptureField{
+			{Key: "fund_type", Label: "Special fund type", Type: "select", Required: true,
+				Options: []string{"Mansa X", "Private Equity Fund", "Infrastructure Fund",
+					"Real Assets Fund", "Other Approved Special Fund"}},
+			{Key: "underlying_asset", Label: "Underlying asset", Type: "text",
+				Hint: "What the fund itself holds, where it is known."},
+			{Key: "expected_profit", Label: "Expected profit", Type: "number",
+				Hint: "In the same currency as the subscription."},
+		},
+	},
+	"private financing": {
+		Sides:           []string{"PLACE"},
+		InstrumentLabel: "Facility reference",
+		AmountLabel:     "Principal",
+		RateLabel:       "Profit rate %",
+		PlacementLabel:  "Disbursement date",
+		MaturityLabel:   "Final repayment",
+		Fields: []OrderCaptureField{
+			{Key: "structure", Label: "Structure", Type: "select", Required: true,
+				Options: []string{"Murabaha", "Ijara", "Musharakah", "Diminishing Musharakah",
+					"Other Approved Structure"}},
+			{Key: "repayments", Label: "Number of repayments", Type: "number", Required: true},
+			{Key: "repayment_frequency", Label: "Repayment frequency", Type: "select",
+				Options: []string{"Monthly", "Quarterly", "Semi-Annual", "Annual"}},
+			{Key: "first_repayment_date", Label: "First repayment date", Type: "date"},
+			{Key: "security", Label: "Security", Type: "text",
+				Hint: "Collateral taken against the facility."},
+		},
+	},
+}
+
+// OrderCaptureSpecFor is how one asset class is captured, falling back to the
+// neutral spec for a class this file says nothing about.
+func OrderCaptureSpecFor(assetClass string) OrderCaptureSpec {
+	assetClass = strings.TrimSpace(assetClass)
+	spec, ok := orderCaptureSpecs[strings.ToLower(assetClass)]
+	if !ok {
+		spec = defaultOrderCaptureSpec
+	}
+	spec.AssetClass = assetClass
+	// A class with no terms of its own still answers with an empty list
+	// rather than null: the form reads this as a list either way.
+	if spec.Fields == nil {
+		spec.Fields = []OrderCaptureField{}
+	}
+	return spec
+}
+
+// ListOrderCaptureSpecs is every class an order may be raised in, in the
+// order the universe lists them, with the classes this file knows how to
+// capture but the universe does not yet carry appended after them. Both are
+// offered: a class missing from the register is still a real thing the firm
+// deals in, and refusing to capture it would only push the order off the
+// system altogether. InUniverse says which is which, so the form can be
+// plain about an order that will not be reported against any class.
+func ListOrderCaptureSpecs() ([]OrderCaptureSpec, error) {
+	classes, err := ListAssetClasses(false)
+	if err != nil {
+		return nil, err
+	}
+
+	specs := make([]OrderCaptureSpec, 0, len(classes)+len(orderCaptureSpecs))
+	seen := make(map[string]bool, len(classes))
+	for _, class := range classes {
+		spec := OrderCaptureSpecFor(class.Name)
+		spec.InUniverse = true
+		specs = append(specs, spec)
+		seen[strings.ToLower(strings.TrimSpace(class.Name))] = true
+	}
+	for _, name := range []string{"Sukuk", fixedDepositAssetClass, "Property", "Special Fund", "Private Financing"} {
+		if seen[strings.ToLower(name)] {
+			continue
+		}
+		specs = append(specs, OrderCaptureSpecFor(name))
+	}
+	return specs, nil
+}
+
+// normaliseOrderDetails keeps an order's detail to exactly what its own class
+// asks for: anything the spec does not name is dropped rather than stored, so
+// a record never carries a field that no screen knows how to read, and a
+// field the class insists on is refused when it is missing.
+func normaliseOrderDetails(assetClass string, details map[string]string) (models.OrderDetails, error) {
+	spec := OrderCaptureSpecFor(assetClass)
+	if len(spec.Fields) == 0 {
+		return nil, nil
+	}
+
+	kept := models.OrderDetails{}
+	for _, field := range spec.Fields {
+		value := strings.TrimSpace(details[field.Key])
+		if value == "" {
+			if field.Required {
+				return nil, BadRequest(field.Label + " is required on a " + spec.AssetClass + " order")
+			}
+			continue
+		}
+		kept[field.Key] = value
+	}
+	if len(kept) == 0 {
+		return nil, nil
+	}
+	return kept, nil
+}

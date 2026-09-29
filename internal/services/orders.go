@@ -227,6 +227,9 @@ type CreateOrderInput struct {
 	MaturityDate  string `json:"maturity_date"`
 	Counterparty  string `json:"counterparty"`
 	Rationale     string `json:"rationale"`
+	// The asset class's own terms, keyed as its capture spec names them.
+	// Anything the spec does not name is dropped; see order_capture.go.
+	Details map[string]string `json:"details"`
 }
 
 // buildOrder validates an order's own terms and returns the row ready to
@@ -270,6 +273,11 @@ func buildOrder(actor *models.User, portfolioID string, input CreateOrderInput) 
 		return nil, err
 	}
 
+	details, err := normaliseOrderDetails(input.AssetClass, input.Details)
+	if err != nil {
+		return nil, err
+	}
+
 	return &models.Order{
 		ID:            uuid.NewString(),
 		PortfolioID:   portfolioID,
@@ -283,6 +291,7 @@ func buildOrder(actor *models.User, portfolioID string, input CreateOrderInput) 
 		MaturityDate:  maturityDate,
 		Counterparty:  strings.TrimSpace(input.Counterparty),
 		Rationale:     strings.TrimSpace(input.Rationale),
+		Details:       details,
 		Status:        OrderApproved,
 		MakerID:       actor.ID,
 		CreatedAt:     time.Now(),
@@ -349,6 +358,10 @@ type RolloverInput struct {
 	MaturityDate  string  `json:"maturity_date"`
 	Counterparty  string  `json:"counterparty"`
 	Rationale     string  `json:"rationale"`
+	// The successor's own class-specific terms. Left out, the matured
+	// placement's are carried forward — a rollover usually keeps the same
+	// bank and settlement account, and re-keying them would invite a typo.
+	Details map[string]string `json:"details"`
 }
 
 // RolloverOrder closes out a fixed-deposit placement and raises its
@@ -368,6 +381,11 @@ func RolloverOrder(actor *models.User, orderID string, input RolloverInput) (*mo
 		return nil, Conflict("This placement is not open, so there is nothing to roll over")
 	}
 
+	details := input.Details
+	if len(details) == 0 {
+		details = order.Details
+	}
+
 	successor, err := buildOrder(actor, order.PortfolioID, CreateOrderInput{
 		InstrumentID:  input.InstrumentID,
 		AssetClass:    fixedDepositAssetClass,
@@ -379,6 +397,7 @@ func RolloverOrder(actor *models.User, orderID string, input RolloverInput) (*mo
 		MaturityDate:  input.MaturityDate,
 		Counterparty:  input.Counterparty,
 		Rationale:     input.Rationale,
+		Details:       details,
 	})
 	if err != nil {
 		return nil, err

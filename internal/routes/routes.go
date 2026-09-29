@@ -503,6 +503,9 @@ func registerOrderRoutes(r chi.Router) {
 			Get("/", handlers.ListOrdersHandler)
 		r.With(auth.RequirePermission(services.PermOrdersRead)).
 			Get("/asset-class-summary", handlers.AssetClassSummaryHandler)
+		// What the capture form needs to raise an order in any one class.
+		r.With(auth.RequirePermission(services.PermOrdersRead)).
+			Get("/capture-spec", handlers.OrderCaptureSpecsHandler)
 		r.With(auth.RequirePermission(services.PermOrdersCreate)).
 			Post("/", handlers.CreateOrderHandler)
 

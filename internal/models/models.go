@@ -1,6 +1,9 @@
 package models
 
 import (
+	"database/sql/driver"
+	"encoding/json"
+	"fmt"
 	"time"
 )
 
@@ -364,9 +367,50 @@ type Order struct {
 	// actually earned over its own term stays on the record exactly as it
 	// was.
 	RolloverOfID *string `gorm:"type:char(36);index" json:"rollover_of_id,omitempty"`
+	// What the order's own asset class asks for over and above the terms
+	// above: a sukuk's issuer and clean price, a placement's bank, a
+	// facility's repayment schedule, a property's tenant. Every class shares
+	// the money, the dates and the counterparty, and differs only here, so
+	// the blotter stays one table however many classes the universe grows
+	// to. Keys are the ones the class's capture spec names; see
+	// services/order_capture.go.
+	Details OrderDetails `gorm:"type:jsonb" json:"details,omitempty"`
 
 	// Relations
 	Approval ApprovalRequest `gorm:"foreignKey:ReferenceID" json:"approval,omitempty"`
+}
+
+// OrderDetails is an order's asset-class-specific terms, stored as one jsonb
+// column rather than a column per class: the universe is a register a user
+// edits, so the set of classes is not known at build time and a schema that
+// had to grow a column per class could never keep up with it.
+type OrderDetails map[string]string
+
+// Value renders the detail bag for the driver, writing SQL NULL rather than
+// an empty object when there is nothing to store.
+func (d OrderDetails) Value() (driver.Value, error) {
+	if len(d) == 0 {
+		return nil, nil
+	}
+	return json.Marshal(d)
+}
+
+// Scan reads the bag back, tolerating a NULL column as the empty bag.
+func (d *OrderDetails) Scan(value any) error {
+	if value == nil {
+		*d = nil
+		return nil
+	}
+	var raw []byte
+	switch typed := value.(type) {
+	case []byte:
+		raw = typed
+	case string:
+		raw = []byte(typed)
+	default:
+		return fmt.Errorf("cannot read order details from %T", value)
+	}
+	return json.Unmarshal(raw, d)
 }
 
 type ApprovalRequest struct {
