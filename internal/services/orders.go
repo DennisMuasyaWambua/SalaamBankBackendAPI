@@ -47,6 +47,11 @@ type OrderSummary struct {
 	MakerName     string                  `json:"maker_name"`
 	Approval      *models.ApprovalRequest `json:"approval"`
 	Documents     int64                   `json:"documents"`
+	// The order's own amount converted to KES at today's published rate — the
+	// same conversion every other total in the app uses (see aum.go) — so the
+	// blotter can be shown in any currency the reader switches to, not just
+	// the one each order happened to be placed in.
+	AmountKES float64 `json:"amount_kes"`
 }
 
 const fixedDepositAssetClass = "Fixed Deposit"
@@ -196,6 +201,11 @@ func ListOrders(status, assetClass string) ([]OrderSummary, error) {
 		documentsByOrder[c.OwnerID] = c.Count
 	}
 
+	rates, err := kesRates()
+	if err != nil {
+		return nil, err
+	}
+
 	summaries := make([]OrderSummary, 0, len(orders))
 	for _, order := range orders {
 		summary := OrderSummary{
@@ -203,6 +213,7 @@ func ListOrders(status, assetClass string) ([]OrderSummary, error) {
 			PortfolioName: portfolioNames[order.PortfolioID],
 			MakerName:     makerNames[order.MakerID],
 			Documents:     documentsByOrder[order.ID],
+			AmountKES:     round2(toKES(order.Amount, order.Currency, rates)),
 		}
 		if approval, found := approvalsByOrder[order.ID]; found {
 			summary.Approval = &approval
