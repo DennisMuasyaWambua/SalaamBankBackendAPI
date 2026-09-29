@@ -66,6 +66,44 @@ func ListAssetClasses(includeInactive bool) ([]models.AssetClass, error) {
 	return classes, nil
 }
 
+// AssetClassView is one line of the universe with what the book has actually
+// placed in it.
+type AssetClassView struct {
+	models.AssetClass
+	AmountKES float64 `json:"amount_kes"`
+}
+
+// ListAssetClassesWithAmounts is ListAssetClasses, each class carrying the
+// book-wide amount placed in it — every approved order tagged with this
+// class's name at capture, converted to KES the same way every other total
+// in the app is, so this figure agrees with the dashboard's and the
+// portfolio's own regardless of what currency any individual order was
+// placed in.
+func ListAssetClassesWithAmounts(includeInactive bool) ([]AssetClassView, error) {
+	classes, err := ListAssetClasses(includeInactive)
+	if err != nil {
+		return nil, err
+	}
+	orderAmounts, err := fetchApprovedOrderAmounts("")
+	if err != nil {
+		return nil, err
+	}
+	rates, err := kesRates()
+	if err != nil {
+		return nil, err
+	}
+	totals := map[string]float64{}
+	for _, slice := range assetClassTotals(orderAmounts, rates) {
+		totals[slice.AssetClass] = slice.Amount
+	}
+
+	views := make([]AssetClassView, 0, len(classes))
+	for _, class := range classes {
+		views = append(views, AssetClassView{AssetClass: class, AmountKES: round2(totals[class.Name])})
+	}
+	return views, nil
+}
+
 type AssetClassInput struct {
 	Code        string   `json:"code"`
 	Name        string   `json:"name"`

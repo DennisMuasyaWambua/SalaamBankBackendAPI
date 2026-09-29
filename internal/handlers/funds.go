@@ -17,7 +17,7 @@ import (
 // ListAssetClassesHandler GET /api/asset-classes?include_inactive=
 func ListAssetClassesHandler(w http.ResponseWriter, r *http.Request) {
 	includeInactive, _ := strconv.ParseBool(r.URL.Query().Get("include_inactive"))
-	classes, err := services.ListAssetClasses(includeInactive)
+	classes, err := services.ListAssetClassesWithAmounts(includeInactive)
 	if err != nil {
 		writeError(w, err)
 		return
