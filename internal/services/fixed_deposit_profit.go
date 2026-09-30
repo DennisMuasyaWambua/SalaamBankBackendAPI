@@ -13,7 +13,8 @@ package services
 //	                bank, once as the final tax due to KRA
 //	custody fee   = principal × custody fee % ÷ 12, a full month's fee in
 //	                any month the deposit is held at all
-//	VAT / excise  = charged on the custody fee, not on the profit
+//	excise duty   = charged on the custody fee, not on the profit
+//	VAT           = charged on the custody fee plus the excise duty on it
 //	net           = gross − every one of those
 //	client share  = net × client share %, the firm taking the remainder
 //
@@ -85,8 +86,8 @@ type ProfitScheduleTerms struct {
 	FinalWithholdingTaxPct float64 `json:"final_withholding_tax_pct"`
 	// Per annum on the principal, charged a twelfth at a time.
 	CustodyFeePct  float64 `json:"custody_fee_pct"`
-	VATPct         float64 `json:"vat_pct"`
 	ExciseDutyPct  float64 `json:"excise_duty_pct"`
+	VATPct         float64 `json:"vat_pct"`
 	ClientSharePct float64 `json:"client_share_pct"`
 	// 360 for a USD placement, 365 for everything else.
 	DayCountBasis int    `json:"day_count_basis"`
@@ -104,12 +105,13 @@ type ProfitScheduleFigures struct {
 	WithholdingTax      float64 `json:"withholding_tax"`
 	FinalWithholdingTax float64 `json:"final_withholding_tax"`
 	CustodyFee          float64 `json:"custody_fee"`
-	VAT                 float64 `json:"vat"`
 	ExciseDuty          float64 `json:"excise_duty"`
-	TotalExpenses       float64 `json:"total_expenses"`
-	NetDistributable    float64 `json:"net_distributable"`
-	ClientShare         float64 `json:"client_share"`
-	FirmShare           float64 `json:"firm_share"`
+	// On the custody fee and the excise duty on it, together.
+	VAT              float64 `json:"vat"`
+	TotalExpenses    float64 `json:"total_expenses"`
+	NetDistributable float64 `json:"net_distributable"`
+	ClientShare      float64 `json:"client_share"`
+	FirmShare        float64 `json:"firm_share"`
 }
 
 // ProfitScheduleMonth is one month of a placement's term.
@@ -193,8 +195,8 @@ func defaultProfitScheduleTerms(currency string) ProfitScheduleTerms {
 		WithholdingTaxPct:      DefaultWithholdingTaxPct,
 		FinalWithholdingTaxPct: DefaultFinalWithholdingTaxPct,
 		CustodyFeePct:          DefaultCustodyFeePct,
-		VATPct:                 DefaultVATPct,
 		ExciseDutyPct:          DefaultExciseDutyPct,
+		VATPct:                 DefaultVATPct,
 		ClientSharePct:         DefaultClientSharePct,
 		DayCountBasis:          basis,
 		DayCount:               DayCountExclusive,
@@ -225,8 +227,8 @@ func termsFor(currency string, details models.OrderDetails) ProfitScheduleTerms 
 	override(detailWithholdingTaxPct, &terms.WithholdingTaxPct)
 	override(detailFinalWithholdingTaxPct, &terms.FinalWithholdingTaxPct)
 	override(detailCustodyFeePct, &terms.CustodyFeePct)
-	override(detailVATPct, &terms.VATPct)
 	override(detailExciseDutyPct, &terms.ExciseDutyPct)
+	override(detailVATPct, &terms.VATPct)
 	override(detailClientSharePct, &terms.ClientSharePct)
 	if strings.EqualFold(strings.TrimSpace(details[detailDayCount]), DayCountInclusive) {
 		terms.DayCount = DayCountInclusive
@@ -303,9 +305,11 @@ func buildProfitMonths(principal, ratePct float64, start, maturity, asOf time.Ti
 		if w.days == 0 {
 			fee = 0
 		}
-		vat := round2(fee * terms.VATPct / 100)
+		// Excise is charged on the custody fee; VAT is then charged on the
+		// fee and that excise together, so the order here is not arbitrary.
 		excise := round2(fee * terms.ExciseDutyPct / 100)
-		expenses := round2(wht + finalWHT + fee + vat + excise)
+		vat := round2((fee + excise) * terms.VATPct / 100)
+		expenses := round2(wht + finalWHT + fee + excise + vat)
 		net := round2(gross - expenses)
 		clientShare := round2(net * terms.ClientSharePct / 100)
 
@@ -320,8 +324,8 @@ func buildProfitMonths(principal, ratePct float64, start, maturity, asOf time.Ti
 				WithholdingTax:      wht,
 				FinalWithholdingTax: finalWHT,
 				CustodyFee:          fee,
-				VAT:                 vat,
 				ExciseDuty:          excise,
+				VAT:                 vat,
 				TotalExpenses:       expenses,
 				NetDistributable:    net,
 				ClientShare:         clientShare,
@@ -343,8 +347,8 @@ func addFigures(total *ProfitScheduleFigures, month ProfitScheduleFigures, rate 
 	total.WithholdingTax += month.WithholdingTax * rate
 	total.FinalWithholdingTax += month.FinalWithholdingTax * rate
 	total.CustodyFee += month.CustodyFee * rate
-	total.VAT += month.VAT * rate
 	total.ExciseDuty += month.ExciseDuty * rate
+	total.VAT += month.VAT * rate
 	total.TotalExpenses += month.TotalExpenses * rate
 	total.NetDistributable += month.NetDistributable * rate
 	total.ClientShare += month.ClientShare * rate
@@ -356,8 +360,8 @@ func roundFigures(figures ProfitScheduleFigures) ProfitScheduleFigures {
 	figures.WithholdingTax = round2(figures.WithholdingTax)
 	figures.FinalWithholdingTax = round2(figures.FinalWithholdingTax)
 	figures.CustodyFee = round2(figures.CustodyFee)
-	figures.VAT = round2(figures.VAT)
 	figures.ExciseDuty = round2(figures.ExciseDuty)
+	figures.VAT = round2(figures.VAT)
 	figures.TotalExpenses = round2(figures.TotalExpenses)
 	figures.NetDistributable = round2(figures.NetDistributable)
 	figures.ClientShare = round2(figures.ClientShare)

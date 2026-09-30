@@ -113,12 +113,12 @@ func TestBuildProfitMonthsDeductionsAndSharing(t *testing.T) {
 		{"withholding at source", january.WithholdingTax, 531.25},
 		{"final withholding", january.FinalWithholdingTax, 531.25},
 		{"custody fee", january.CustodyFee, 83.33},
-		{"VAT on the fee", january.VAT, 13.33},
 		{"excise on the fee", january.ExciseDuty, 16.67},
-		{"total expenses", january.TotalExpenses, 1175.83},
-		{"net distributable", january.NetDistributable, 2365.84},
-		{"client share", january.ClientShare, 1892.67},
-		{"firm share", january.FirmShare, 473.17},
+		{"VAT on the fee plus its excise", january.VAT, 16.00},
+		{"total expenses", january.TotalExpenses, 1178.50},
+		{"net distributable", january.NetDistributable, 2363.17},
+		{"client share", january.ClientShare, 1890.54},
+		{"firm share", january.FirmShare, 472.63},
 	} {
 		if check.got != check.want {
 			t.Errorf("January %s = %.2f, want %.2f", check.name, check.got, check.want)
@@ -126,6 +126,21 @@ func TestBuildProfitMonthsDeductionsAndSharing(t *testing.T) {
 	}
 	if round2(january.ClientShare+january.FirmShare) != january.NetDistributable {
 		t.Error("the two shares must add back to the net distributable profit")
+	}
+}
+
+// VAT is charged on the custody fee and the excise duty on it together, not
+// on the fee alone — so it is more than the fee times the VAT rate.
+func TestBuildProfitMonthsChargesVATOnTheFeePlusItsExcise(t *testing.T) {
+	january := exampleMonths(t)[0]
+	terms := defaultProfitScheduleTerms("USD")
+	want := round2((january.CustodyFee + january.ExciseDuty) * terms.VATPct / 100)
+	if january.VAT != want {
+		t.Errorf("VAT = %.2f, want %.2f — (fee %.2f + excise %.2f) at %g%%",
+			january.VAT, want, january.CustodyFee, january.ExciseDuty, terms.VATPct)
+	}
+	if feeOnly := round2(january.CustodyFee * terms.VATPct / 100); january.VAT == feeOnly {
+		t.Error("VAT was charged on the custody fee alone, leaving the excise duty out of its base")
 	}
 }
 

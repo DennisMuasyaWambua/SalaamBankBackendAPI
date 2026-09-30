@@ -1099,8 +1099,8 @@ paths:
         Requires `orders:read`. The profit one fixed deposit earns over its own
         term, month by month: gross profit from the principal, rate and days
         held, then withholding tax at source and as the final tax, the custody
-        fee with VAT and excise on it, and the net split between the client and
-        the firm. `terms` states the rates used, which are the firm's defaults
+        fee with excise duty on it and VAT on the two together, and the net
+        split between the client and the firm. `terms` states the rates used, which are the firm's defaults
         unless the placement carries its own. Refused for an order that is not
         a fixed deposit, was rejected, or carries no start or maturity date.
       parameters:
@@ -5094,8 +5094,14 @@ components:
           type: number
           example: 0.1
           description: Per annum on the principal, charged a twelfth each month.
-        vat_pct: { type: number, example: 16 }
-        excise_duty_pct: { type: number, example: 20 }
+        excise_duty_pct:
+          type: number
+          example: 20
+          description: Charged on the custody fee.
+        vat_pct:
+          type: number
+          example: 16
+          description: Charged on the custody fee plus the excise duty on it.
         client_share_pct: { type: number, example: 80 }
         day_count_basis: { type: integer, enum: [360, 365], description: 360 for USD, 365 otherwise. }
         day_count: { type: string, enum: [exclusive, inclusive] }
@@ -5112,8 +5118,8 @@ components:
         withholding_tax: { type: number }
         final_withholding_tax: { type: number }
         custody_fee: { type: number }
-        vat: { type: number }
         excise_duty: { type: number }
+        vat: { type: number }
         total_expenses: { type: number }
         net_distributable: { type: number }
         client_share: { type: number }
