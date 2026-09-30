@@ -1060,6 +1060,63 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/Forbidden" }
 
+  /api/orders/fixed-deposit-schedule:
+    get:
+      tags: [Orders]
+      summary: Profit schedule for every fixed deposit a client holds
+      description: |
+        Requires `orders:read`. Every approved Wakala fixed deposit the client
+        holds, each with its own month-by-month schedule, plus those months
+        combined on one calendar. The combined figures are in shillings, since
+        a client may hold placements in more than one currency; `currencies`
+        and `mixed_currency` say whether conversion was involved. Omit
+        `client_id` for the whole book. A placement missing the dates the
+        schedule runs between is left out rather than failing the call.
+      parameters:
+        - name: client_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: as_of
+          in: query
+          description: Decides which months count as earned rather than projected. Defaults to today.
+          schema: { type: string, format: date }
+      responses:
+        "200":
+          description: The client's combined fixed-deposit profit schedule
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ClientFixedDepositSchedule" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/orders/{orderID}/profit-schedule:
+    parameters:
+      - { name: orderID, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [Orders]
+      summary: One placement's profit schedule
+      description: |
+        Requires `orders:read`. The profit one fixed deposit earns over its own
+        term, month by month: gross profit from the principal, rate and days
+        held, then withholding tax at source and as the final tax, the custody
+        fee with VAT and excise on it, and the net split between the client and
+        the firm. `terms` states the rates used, which are the firm's defaults
+        unless the placement carries its own. Refused for an order that is not
+        a fixed deposit, was rejected, or carries no start or maturity date.
+      parameters:
+        - name: as_of
+          in: query
+          schema: { type: string, format: date }
+      responses:
+        "200":
+          description: The placement's profit schedule
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FixedDepositProfitSchedule" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
   /api/orders/{orderID}/check:
     parameters:
       - { name: orderID, in: path, required: true, schema: { type: string, format: uuid } }
@@ -5026,6 +5083,105 @@ components:
             approval:
               nullable: true
               allOf: [{ $ref: "#/components/schemas/Approval" }]
+
+    ProfitScheduleTerms:
+      type: object
+      description: The rates one schedule was worked out under.
+      properties:
+        withholding_tax_pct: { type: number, example: 15 }
+        final_withholding_tax_pct: { type: number, example: 15 }
+        custody_fee_pct:
+          type: number
+          example: 0.1
+          description: Per annum on the principal, charged a twelfth each month.
+        vat_pct: { type: number, example: 16 }
+        excise_duty_pct: { type: number, example: 20 }
+        client_share_pct: { type: number, example: 80 }
+        day_count_basis: { type: integer, enum: [360, 365], description: 360 for USD, 365 otherwise. }
+        day_count: { type: string, enum: [exclusive, inclusive] }
+        overridden:
+          type: boolean
+          description: True where the placement carries terms of its own rather than the firm defaults.
+
+    ProfitScheduleFigures:
+      type: object
+      description: What one month, or a run of them, comes to.
+      properties:
+        days: { type: integer }
+        gross_profit: { type: number }
+        withholding_tax: { type: number }
+        final_withholding_tax: { type: number }
+        custody_fee: { type: number }
+        vat: { type: number }
+        excise_duty: { type: number }
+        total_expenses: { type: number }
+        net_distributable: { type: number }
+        client_share: { type: number }
+        firm_share: { type: number }
+
+    ProfitScheduleMonth:
+      allOf:
+        - $ref: "#/components/schemas/ProfitScheduleFigures"
+        - type: object
+          properties:
+            period: { type: string, example: "2026-01" }
+            label: { type: string, example: Jan 2026 }
+            start: { type: string, format: date }
+            end: { type: string, format: date }
+            cumulative_gross: { type: number }
+            elapsed:
+              type: boolean
+              description: True once the month ran to its end on or before the as-of date.
+
+    FixedDepositProfitSchedule:
+      type: object
+      properties:
+        order_id: { type: string, format: uuid }
+        instrument_id: { type: string }
+        counterparty: { type: string }
+        bank: { type: string }
+        portfolio_id: { type: string, format: uuid }
+        portfolio_name: { type: string }
+        client_id: { type: string, format: uuid }
+        client_name: { type: string }
+        custodian: { type: string }
+        currency: { type: string, example: USD }
+        principal: { type: number }
+        principal_kes: { type: number }
+        kes_rate: { type: number, description: Shillings per unit of the placement's currency. }
+        profit_rate: { type: number }
+        placement_date: { type: string, format: date }
+        maturity_date: { type: string, format: date }
+        status: { type: string }
+        as_of: { type: string, format: date }
+        terms: { $ref: "#/components/schemas/ProfitScheduleTerms" }
+        months:
+          type: array
+          items: { $ref: "#/components/schemas/ProfitScheduleMonth" }
+        total: { $ref: "#/components/schemas/ProfitScheduleFigures" }
+        earned_to_date: { $ref: "#/components/schemas/ProfitScheduleFigures" }
+
+    ClientFixedDepositSchedule:
+      type: object
+      properties:
+        client_id: { type: string, format: uuid }
+        client_name: { type: string }
+        asset_class: { type: string, example: Fixed Deposit }
+        as_of: { type: string, format: date }
+        currency: { type: string, example: KES, description: The combined figures are always in shillings. }
+        mixed_currency: { type: boolean }
+        currencies:
+          type: array
+          items: { type: string }
+        principal_kes: { type: number }
+        deposits:
+          type: array
+          items: { $ref: "#/components/schemas/FixedDepositProfitSchedule" }
+        months:
+          type: array
+          items: { $ref: "#/components/schemas/ProfitScheduleMonth" }
+        total: { $ref: "#/components/schemas/ProfitScheduleFigures" }
+        earned_to_date: { $ref: "#/components/schemas/ProfitScheduleFigures" }
 
     Approval:
       type: object

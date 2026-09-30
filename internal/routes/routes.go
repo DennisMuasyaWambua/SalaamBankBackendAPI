@@ -503,6 +503,12 @@ func registerOrderRoutes(r chi.Router) {
 			Get("/", handlers.ListOrdersHandler)
 		r.With(auth.RequirePermission(services.PermOrdersRead)).
 			Get("/asset-class-summary", handlers.AssetClassSummaryHandler)
+		// The profit a placement earns over its own term, month by month:
+		// one deposit's schedule, and every deposit one client holds rolled
+		// up into a single calendar. Both are reading the blotter, so both
+		// sit behind the same permission as the rest of it.
+		r.With(auth.RequirePermission(services.PermOrdersRead)).
+			Get("/fixed-deposit-schedule", handlers.ClientFixedDepositScheduleHandler)
 		// What the capture form needs to raise an order in any one class.
 		r.With(auth.RequirePermission(services.PermOrdersRead)).
 			Get("/capture-spec", handlers.OrderCaptureSpecsHandler)
@@ -532,6 +538,9 @@ func registerOrderRoutes(r chi.Router) {
 		// Supporting documents — facility agreements, security, board
 		// resolutions. Whoever may raise an order may file its paperwork;
 		// whoever may read the blotter may read it.
+		r.With(auth.RequirePermission(services.PermOrdersRead)).
+			Get("/{orderID}/profit-schedule", handlers.FixedDepositProfitScheduleHandler)
+
 		r.With(auth.RequirePermission(services.PermOrdersRead)).
 			Get("/{orderID}/documents", handlers.ListOrderDocumentsHandler)
 		r.With(auth.RequirePermission(services.PermOrdersCreate)).

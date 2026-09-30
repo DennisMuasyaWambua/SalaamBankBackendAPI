@@ -1,0 +1,225 @@
+package services
+
+import (
+	"testing"
+	"time"
+
+	"fundmanagementbackend/internal/models"
+)
+
+// The profit schedule is what a client is actually paid, so the arithmetic is
+// pinned here against a worked example: USD 1,000,000 at 4.25%, placed on
+// 1 January 2026 and maturing 12 August 2026, on the firm's default terms.
+// The calculation is separated from the query, so it is checked without a
+// database.
+
+func day(value string) time.Time {
+	parsed, err := time.Parse(dateLayout, value)
+	if err != nil {
+		panic(err)
+	}
+	return parsed
+}
+
+func exampleMonths(t *testing.T) []ProfitScheduleMonth {
+	t.Helper()
+	terms := defaultProfitScheduleTerms("USD")
+	return buildProfitMonths(1_000_000, 4.25, day("2026-01-01"), day("2026-08-12"), day("2026-07-31"), terms)
+}
+
+func TestBuildProfitMonthsSpansTheWholeTerm(t *testing.T) {
+	months := exampleMonths(t)
+	if len(months) != 8 {
+		t.Fatalf("term runs January to August: want 8 months, got %d", len(months))
+	}
+	if months[0].Period != "2026-01" || months[0].Label != "Jan 2026" {
+		t.Errorf("first month = %s/%s, want 2026-01/Jan 2026", months[0].Period, months[0].Label)
+	}
+	last := months[len(months)-1]
+	if last.Start != "2026-08-01" || last.End != "2026-08-12" {
+		t.Errorf("final month runs %s to %s, want 2026-08-01 to 2026-08-12", last.Start, last.End)
+	}
+}
+
+// Days held is End − Start within the month, the convention the desk stated:
+// a full January is 30 days, not 31.
+func TestBuildProfitMonthsCountsDaysEndMinusStart(t *testing.T) {
+	months := exampleMonths(t)
+	want := []int{30, 27, 30, 29, 30, 29, 30, 11}
+	for i, days := range want {
+		if months[i].Days != days {
+			t.Errorf("%s: %d days, want %d", months[i].Label, months[i].Days, days)
+		}
+	}
+}
+
+func TestBuildProfitMonthsInclusiveDayCountAddsTheFirstDay(t *testing.T) {
+	terms := defaultProfitScheduleTerms("USD")
+	terms.DayCount = DayCountInclusive
+	months := buildProfitMonths(1_000_000, 4.25, day("2026-01-01"), day("2026-08-12"), day("2026-07-31"), terms)
+	if months[0].Days != 31 {
+		t.Errorf("inclusive January = %d days, want 31", months[0].Days)
+	}
+}
+
+// Gross is principal × rate × days ÷ basis, at Act/360 for a USD placement.
+func TestBuildProfitMonthsGrossProfit(t *testing.T) {
+	months := exampleMonths(t)
+	if got := months[0].GrossProfit; got != 3541.67 {
+		t.Errorf("January gross = %.2f, want 3541.67", got)
+	}
+	if got := months[1].GrossProfit; got != 3187.50 {
+		t.Errorf("February gross = %.2f, want 3187.50", got)
+	}
+}
+
+// KES places at Act/365, so the same principal and rate earn less per day.
+func TestBuildProfitMonthsUsesActThreeSixtyFiveOutsideUSD(t *testing.T) {
+	terms := defaultProfitScheduleTerms("KES")
+	if terms.DayCountBasis != 365 {
+		t.Fatalf("KES basis = %d, want 365", terms.DayCountBasis)
+	}
+	months := buildProfitMonths(1_000_000, 4.25, day("2026-01-01"), day("2026-08-12"), day("2026-07-31"), terms)
+	if got := months[0].GrossProfit; got != 3493.15 {
+		t.Errorf("January gross at Act/365 = %.2f, want 3493.15", got)
+	}
+}
+
+// The months must add to exactly what the whole term earns: the final month
+// absorbs every cent of rounding the earlier ones shed.
+func TestBuildProfitMonthsAddUpToTheTermExactly(t *testing.T) {
+	months := exampleMonths(t)
+	total := 0.0
+	for _, month := range months {
+		total = round2(total + month.GrossProfit)
+	}
+	// 216 days at 4.25% on a million, Act/360.
+	if total != 25_500.00 {
+		t.Errorf("term gross = %.2f, want 25500.00", total)
+	}
+	if last := months[len(months)-1]; last.CumulativeGross != total {
+		t.Errorf("cumulative on the final month = %.2f, want %.2f", last.CumulativeGross, total)
+	}
+}
+
+// Every deduction, on one month, to the cent.
+func TestBuildProfitMonthsDeductionsAndSharing(t *testing.T) {
+	january := exampleMonths(t)[0]
+	for _, check := range []struct {
+		name string
+		got  float64
+		want float64
+	}{
+		{"withholding at source", january.WithholdingTax, 531.25},
+		{"final withholding", january.FinalWithholdingTax, 531.25},
+		{"custody fee", january.CustodyFee, 83.33},
+		{"VAT on the fee", january.VAT, 13.33},
+		{"excise on the fee", january.ExciseDuty, 16.67},
+		{"total expenses", january.TotalExpenses, 1175.83},
+		{"net distributable", january.NetDistributable, 2365.84},
+		{"client share", january.ClientShare, 1892.67},
+		{"firm share", january.FirmShare, 473.17},
+	} {
+		if check.got != check.want {
+			t.Errorf("January %s = %.2f, want %.2f", check.name, check.got, check.want)
+		}
+	}
+	if round2(january.ClientShare+january.FirmShare) != january.NetDistributable {
+		t.Error("the two shares must add back to the net distributable profit")
+	}
+}
+
+// The custody fee is charged on the principal, not the profit, so it is the
+// same in a 27-day month as a 30-day one.
+func TestBuildProfitMonthsChargesAFullCustodyFeeEachMonth(t *testing.T) {
+	months := exampleMonths(t)
+	for _, month := range months {
+		if month.CustodyFee != 83.33 {
+			t.Errorf("%s custody fee = %.2f, want 83.33", month.Label, month.CustodyFee)
+		}
+	}
+}
+
+// Elapsed splits what has been earned from what is still projected.
+func TestSummariseMonthsSeparatesEarnedFromProjected(t *testing.T) {
+	months := exampleMonths(t) // as-of 31 July 2026
+	for i, month := range months {
+		want := i < 7
+		if month.Elapsed != want {
+			t.Errorf("%s elapsed = %v, want %v", month.Label, month.Elapsed, want)
+		}
+	}
+	total, earned := summariseMonths(months, 1)
+	if total.GrossProfit != 25_500.00 {
+		t.Errorf("total gross = %.2f, want 25500.00", total.GrossProfit)
+	}
+	if earned.GrossProfit != 24_201.40 {
+		t.Errorf("earned to 31 July = %.2f, want 24201.40", earned.GrossProfit)
+	}
+	if total.Days != 216 || earned.Days != 205 {
+		t.Errorf("days total/earned = %d/%d, want 216/205", total.Days, earned.Days)
+	}
+}
+
+// Converting at a rate scales every figure, which is how a client's
+// placements in different currencies are combined into shillings.
+func TestSummariseMonthsConvertsAtTheGivenRate(t *testing.T) {
+	months := exampleMonths(t)
+	total, _ := summariseMonths(months, 129.5)
+	if want := round2(25_500.00 * 129.5); total.GrossProfit != want {
+		t.Errorf("converted gross = %.2f, want %.2f", total.GrossProfit, want)
+	}
+}
+
+// A placement with nothing to compute from yields no schedule rather than a
+// misleading one.
+func TestBuildProfitMonthsRefusesATermThatNeverRuns(t *testing.T) {
+	terms := defaultProfitScheduleTerms("KES")
+	if got := buildProfitMonths(1_000_000, 4.25, day("2026-08-12"), day("2026-01-01"), day("2026-07-31"), terms); len(got) != 0 {
+		t.Errorf("maturity before start: want no months, got %d", len(got))
+	}
+	if got := buildProfitMonths(0, 4.25, day("2026-01-01"), day("2026-08-12"), day("2026-07-31"), terms); len(got) != 0 {
+		t.Errorf("no principal: want no months, got %d", len(got))
+	}
+}
+
+func TestTermsForTakesThePlacementsOwnRatesOverTheFirmDefaults(t *testing.T) {
+	terms := termsFor("KES", models.OrderDetails{
+		detailCustodyFeePct:  "0.25",
+		detailClientSharePct: "70",
+		detailDayCount:       "inclusive",
+	})
+	if terms.CustodyFeePct != 0.25 {
+		t.Errorf("custody fee = %v, want 0.25", terms.CustodyFeePct)
+	}
+	if terms.ClientSharePct != 70 {
+		t.Errorf("client share = %v, want 70", terms.ClientSharePct)
+	}
+	if terms.DayCount != DayCountInclusive {
+		t.Errorf("day count = %q, want inclusive", terms.DayCount)
+	}
+	if !terms.Overridden {
+		t.Error("a placement carrying its own terms must be reported as overridden")
+	}
+	// Untouched keys stay on the firm's terms.
+	if terms.VATPct != DefaultVATPct {
+		t.Errorf("VAT = %v, want the firm default %v", terms.VATPct, DefaultVATPct)
+	}
+}
+
+func TestTermsForIgnoresAFigureItCannotUse(t *testing.T) {
+	terms := termsFor("KES", models.OrderDetails{
+		detailClientSharePct: "one hundred and ten",
+		detailVATPct:         "160",
+		detailCustodyFeePct:  "",
+	})
+	if terms.ClientSharePct != DefaultClientSharePct {
+		t.Errorf("unparseable share applied: %v", terms.ClientSharePct)
+	}
+	if terms.VATPct != DefaultVATPct {
+		t.Errorf("out-of-range VAT applied: %v", terms.VATPct)
+	}
+	if terms.Overridden {
+		t.Error("nothing usable was supplied, so the schedule is on the firm's terms")
+	}
+}

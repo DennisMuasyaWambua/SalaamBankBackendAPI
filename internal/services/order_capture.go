@@ -97,6 +97,19 @@ var orderCaptureSpecs = map[string]OrderCaptureSpec{
 				Hint: "The institution the deposit is placed with, where it is not the custodian."},
 			{Key: "custodian_account", Label: "Custodian account", Type: "text",
 				Hint: "The account at the custodian the placement settles through."},
+			// The commercial terms the profit schedule is worked out under.
+			// Each is optional: left blank, the placement is scheduled on the
+			// firm's own terms, which is the ordinary case. They are captured
+			// here rather than set firm-wide because a deposit negotiated at a
+			// different custody fee, or shared with the client on different
+			// terms, must be worked out on its own — see
+			// services/fixed_deposit_profit.go.
+			{Key: "custody_fee_pct", Label: "Custody fee % p.a.", Type: "number",
+				Hint: "Charged on the principal, a twelfth each month. Blank uses the firm's 0.1%."},
+			{Key: "withholding_tax_pct", Label: "Withholding tax %", Type: "number",
+				Hint: "Deducted from gross profit. Blank uses the statutory 15%."},
+			{Key: "client_share_pct", Label: "Client share % of net profit", Type: "number",
+				Hint: "The firm takes the remainder. Blank uses the standard 80%."},
 		},
 	},
 	"property": {

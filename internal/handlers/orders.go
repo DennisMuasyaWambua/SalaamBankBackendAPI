@@ -180,3 +180,31 @@ func ListApprovalsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, approvals)
 }
+
+// FixedDepositProfitScheduleHandler is one placement's month-by-month profit
+// schedule.
+// GET /api/orders/{orderID}/profit-schedule?as_of=YYYY-MM-DD
+func FixedDepositProfitScheduleHandler(w http.ResponseWriter, r *http.Request) {
+	schedule, err := services.FixedDepositProfitScheduleFor(
+		chi.URLParam(r, "orderID"), r.URL.Query().Get("as_of"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, schedule)
+}
+
+// ClientFixedDepositScheduleHandler is every fixed deposit one client holds,
+// each with its own schedule and the months combined in shillings. Without a
+// client the whole book answers, which is what the asset-class screen shows
+// before a client is picked.
+// GET /api/orders/fixed-deposit-schedule?client_id=&as_of=
+func ClientFixedDepositScheduleHandler(w http.ResponseWriter, r *http.Request) {
+	schedule, err := services.ClientFixedDepositProfitSchedule(
+		r.URL.Query().Get("client_id"), r.URL.Query().Get("as_of"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, schedule)
+}

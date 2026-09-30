@@ -1,0 +1,668 @@
+package services
+
+// The profit schedule a Wakala fixed deposit earns over its own term, month
+// by month, and the same schedule rolled up for one client across every
+// placement they hold.
+//
+// The arithmetic is the desk's, stated once here so the placement screen,
+// the investment universe and any report all quote the same figure:
+//
+//	gross profit  = principal × annual profit rate × days held in the month
+//	                ÷ the currency's day-count basis (360 USD, 365 otherwise)
+//	withholding   = gross × WHT %, deducted twice — once at source by the
+//	                bank, once as the final tax due to KRA
+//	custody fee   = principal × custody fee % ÷ 12, a full month's fee in
+//	                any month the deposit is held at all
+//	VAT / excise  = charged on the custody fee, not on the profit
+//	net           = gross − every one of those
+//	client share  = net × client share %, the firm taking the remainder
+//
+// Days held is End − Start within the month: a deposit placed on 1 January
+// and running past month end is credited 30 days for January, not 31. That
+// is the convention the desk specified; a placement captured with
+// day_count=inclusive is counted End − Start + 1 instead.
+//
+// Every rate is a firm default that one placement may override, by carrying
+// the key named against it in the order's own details bag — so a deposit
+// negotiated at a different custody fee, or shared with the client on
+// different terms, is worked out on its own terms rather than the firm's.
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math"
+	"net/http"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"fundmanagementbackend/internal/models"
+)
+
+// Firm default terms, in percent. These are what a placement is worked out
+// under unless its own details bag says otherwise.
+const (
+	DefaultWithholdingTaxPct      = 15.0
+	DefaultFinalWithholdingTaxPct = 15.0
+	DefaultCustodyFeePct          = 0.1
+	DefaultVATPct                 = 16.0
+	DefaultExciseDutyPct          = 20.0
+	DefaultClientSharePct         = 80.0
+)
+
+// Day-count conventions. Exclusive is End − Start, the desk's stated rule;
+// inclusive counts the first day too.
+const (
+	DayCountExclusive = "exclusive"
+	DayCountInclusive = "inclusive"
+)
+
+// maxScheduleMonths caps how long a term the schedule will expand, so a
+// placement captured with a maturity centuries out cannot be used to ask
+// the server for an unbounded response.
+const maxScheduleMonths = 600
+
+// The detail keys a placement overrides its terms with. Blank or unparseable
+// leaves the firm default in place — a half-typed figure must never silently
+// change what a client is paid.
+const (
+	detailWithholdingTaxPct      = "withholding_tax_pct"
+	detailFinalWithholdingTaxPct = "final_withholding_tax_pct"
+	detailCustodyFeePct          = "custody_fee_pct"
+	detailVATPct                 = "vat_pct"
+	detailExciseDutyPct          = "excise_duty_pct"
+	detailClientSharePct         = "client_share_pct"
+	detailDayCount               = "day_count"
+)
+
+// ProfitScheduleTerms are the rates one schedule was worked out under, and
+// travel with it so a screen never has to assume which ones were applied.
+type ProfitScheduleTerms struct {
+	WithholdingTaxPct      float64 `json:"withholding_tax_pct"`
+	FinalWithholdingTaxPct float64 `json:"final_withholding_tax_pct"`
+	// Per annum on the principal, charged a twelfth at a time.
+	CustodyFeePct  float64 `json:"custody_fee_pct"`
+	VATPct         float64 `json:"vat_pct"`
+	ExciseDutyPct  float64 `json:"excise_duty_pct"`
+	ClientSharePct float64 `json:"client_share_pct"`
+	// 360 for a USD placement, 365 for everything else.
+	DayCountBasis int    `json:"day_count_basis"`
+	DayCount      string `json:"day_count"`
+	// True where the placement carries terms of its own rather than the
+	// firm defaults, so the screen can say so.
+	Overridden bool `json:"overridden"`
+}
+
+// ProfitScheduleFigures is what one month, or a run of them, comes to. The
+// same shape serves a row, a total and the earned-to-date figure.
+type ProfitScheduleFigures struct {
+	Days                int     `json:"days"`
+	GrossProfit         float64 `json:"gross_profit"`
+	WithholdingTax      float64 `json:"withholding_tax"`
+	FinalWithholdingTax float64 `json:"final_withholding_tax"`
+	CustodyFee          float64 `json:"custody_fee"`
+	VAT                 float64 `json:"vat"`
+	ExciseDuty          float64 `json:"excise_duty"`
+	TotalExpenses       float64 `json:"total_expenses"`
+	NetDistributable    float64 `json:"net_distributable"`
+	ClientShare         float64 `json:"client_share"`
+	FirmShare           float64 `json:"firm_share"`
+}
+
+// ProfitScheduleMonth is one month of a placement's term.
+type ProfitScheduleMonth struct {
+	Period string `json:"period"` // 2026-01
+	Label  string `json:"label"`  // Jan 2026
+	// The days actually covered within the month: the later of the month's
+	// first day and the placement date, to the earlier of its last day and
+	// maturity.
+	Start string `json:"start"`
+	End   string `json:"end"`
+	ProfitScheduleFigures
+	CumulativeGross float64 `json:"cumulative_gross"`
+	// True once the month has run to its end on or before the as-of date —
+	// what has been earned, as against what is still projected.
+	Elapsed bool `json:"elapsed"`
+}
+
+// FixedDepositProfitSchedule is one placement's whole term.
+type FixedDepositProfitSchedule struct {
+	OrderID       string  `json:"order_id"`
+	InstrumentID  string  `json:"instrument_id"`
+	Counterparty  string  `json:"counterparty"`
+	Bank          string  `json:"bank"`
+	PortfolioID   string  `json:"portfolio_id"`
+	PortfolioName string  `json:"portfolio_name"`
+	ClientID      string  `json:"client_id"`
+	ClientName    string  `json:"client_name"`
+	Custodian     string  `json:"custodian"`
+	Currency      string  `json:"currency"`
+	Principal     float64 `json:"principal"`
+	PrincipalKES  float64 `json:"principal_kes"`
+	// Shillings per unit of the placement's currency, as the schedule was
+	// converted at; 1 for a KES placement.
+	KESRate       float64 `json:"kes_rate"`
+	ProfitRate    float64 `json:"profit_rate"`
+	PlacementDate string  `json:"placement_date"`
+	MaturityDate  string  `json:"maturity_date"`
+	Status        string  `json:"status"`
+	AsOf          string  `json:"as_of"`
+
+	Terms  ProfitScheduleTerms   `json:"terms"`
+	Months []ProfitScheduleMonth `json:"months"`
+	// The whole term, and the part of it already run.
+	Total        ProfitScheduleFigures `json:"total"`
+	EarnedToDate ProfitScheduleFigures `json:"earned_to_date"`
+}
+
+// ClientFixedDepositSchedule is every placement one client holds, each with
+// its own schedule, plus the months combined — converted to shillings, since
+// a client may hold placements in more than one currency and only a common
+// currency can be added up.
+type ClientFixedDepositSchedule struct {
+	ClientID   string `json:"client_id"`
+	ClientName string `json:"client_name"`
+	AssetClass string `json:"asset_class"`
+	AsOf       string `json:"as_of"`
+	Currency   string `json:"currency"` // always KES: the combined figures
+	// True where the placements span more than one currency, so the screen
+	// can say the combined column is converted rather than added.
+	MixedCurrency bool     `json:"mixed_currency"`
+	Currencies    []string `json:"currencies"`
+
+	PrincipalKES float64                      `json:"principal_kes"`
+	Deposits     []FixedDepositProfitSchedule `json:"deposits"`
+	Months       []ProfitScheduleMonth        `json:"months"`
+	Total        ProfitScheduleFigures        `json:"total"`
+	EarnedToDate ProfitScheduleFigures        `json:"earned_to_date"`
+}
+
+/* ---- Terms ---- */
+
+// defaultProfitScheduleTerms are the firm's, for a placement in the given
+// currency.
+func defaultProfitScheduleTerms(currency string) ProfitScheduleTerms {
+	basis := 365
+	if strings.EqualFold(strings.TrimSpace(currency), "USD") {
+		basis = 360
+	}
+	return ProfitScheduleTerms{
+		WithholdingTaxPct:      DefaultWithholdingTaxPct,
+		FinalWithholdingTaxPct: DefaultFinalWithholdingTaxPct,
+		CustodyFeePct:          DefaultCustodyFeePct,
+		VATPct:                 DefaultVATPct,
+		ExciseDutyPct:          DefaultExciseDutyPct,
+		ClientSharePct:         DefaultClientSharePct,
+		DayCountBasis:          basis,
+		DayCount:               DayCountExclusive,
+	}
+}
+
+// termsFor reads whatever the placement states for itself over the firm
+// defaults. A percentage outside 0–100 is refused rather than applied: it
+// would otherwise pay a client more than the deposit earned, or less than
+// nothing.
+func termsFor(currency string, details models.OrderDetails) ProfitScheduleTerms {
+	terms := defaultProfitScheduleTerms(currency)
+	if len(details) == 0 {
+		return terms
+	}
+	override := func(key string, target *float64) {
+		raw := strings.TrimSpace(details[key])
+		if raw == "" {
+			return
+		}
+		value, err := strconv.ParseFloat(strings.TrimSuffix(raw, "%"), 64)
+		if err != nil || value < 0 || value > 100 {
+			return
+		}
+		*target = value
+		terms.Overridden = true
+	}
+	override(detailWithholdingTaxPct, &terms.WithholdingTaxPct)
+	override(detailFinalWithholdingTaxPct, &terms.FinalWithholdingTaxPct)
+	override(detailCustodyFeePct, &terms.CustodyFeePct)
+	override(detailVATPct, &terms.VATPct)
+	override(detailExciseDutyPct, &terms.ExciseDutyPct)
+	override(detailClientSharePct, &terms.ClientSharePct)
+	if strings.EqualFold(strings.TrimSpace(details[detailDayCount]), DayCountInclusive) {
+		terms.DayCount = DayCountInclusive
+		terms.Overridden = true
+	}
+	return terms
+}
+
+/* ---- The schedule itself ---- */
+
+var monthNames = [...]string{"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+	"Jul", "Aug", "Sep", "Oct", "Nov", "Dec"}
+
+// buildProfitMonths expands one placement's term. Kept free of the database
+// so the arithmetic can be checked on its own.
+//
+// The last month absorbs the rounding: every earlier month is rounded to the
+// cent on its own, and the final one is whatever is left of the term's total,
+// so the months add to exactly what the whole term earns rather than to a
+// figure a cent or two out from it.
+func buildProfitMonths(principal, ratePct float64, start, maturity, asOf time.Time, terms ProfitScheduleTerms) []ProfitScheduleMonth {
+	if !maturity.After(start) || principal <= 0 {
+		return []ProfitScheduleMonth{}
+	}
+	basis := float64(terms.DayCountBasis)
+	if basis <= 0 {
+		basis = 365
+	}
+
+	type window struct {
+		start, end time.Time
+		days       int
+	}
+	windows := make([]window, 0, 12)
+	totalDays := 0
+	cursor := time.Date(start.Year(), start.Month(), 1, 0, 0, 0, 0, time.UTC)
+	for len(windows) < maxScheduleMonths && !cursor.After(maturity) {
+		monthEnd := cursor.AddDate(0, 1, -1)
+		from, to := cursor, monthEnd
+		if from.Before(start) {
+			from = start
+		}
+		if to.After(maturity) {
+			to = maturity
+		}
+		days := int(math.Round(to.Sub(from).Hours() / 24))
+		if terms.DayCount == DayCountInclusive {
+			days++
+		}
+		if days < 0 {
+			days = 0
+		}
+		windows = append(windows, window{start: from, end: to, days: days})
+		totalDays += days
+		cursor = cursor.AddDate(0, 1, 0)
+	}
+
+	termGross := round2(principal * (ratePct / 100) * float64(totalDays) / basis)
+	monthlyFee := round2(principal * (terms.CustodyFeePct / 100) / 12)
+
+	months := make([]ProfitScheduleMonth, 0, len(windows))
+	runningGross, cumulative := 0.0, 0.0
+	for i, w := range windows {
+		gross := round2(principal * (ratePct / 100) * float64(w.days) / basis)
+		if i == len(windows)-1 {
+			gross = round2(termGross - runningGross)
+		}
+		runningGross = round2(runningGross + gross)
+		cumulative = runningGross
+
+		wht := round2(gross * terms.WithholdingTaxPct / 100)
+		finalWHT := round2(gross * terms.FinalWithholdingTaxPct / 100)
+		fee := monthlyFee
+		if w.days == 0 {
+			fee = 0
+		}
+		vat := round2(fee * terms.VATPct / 100)
+		excise := round2(fee * terms.ExciseDutyPct / 100)
+		expenses := round2(wht + finalWHT + fee + vat + excise)
+		net := round2(gross - expenses)
+		clientShare := round2(net * terms.ClientSharePct / 100)
+
+		months = append(months, ProfitScheduleMonth{
+			Period: w.start.Format("2006-01"),
+			Label:  fmt.Sprintf("%s %d", monthNames[int(w.start.Month())-1], w.start.Year()),
+			Start:  w.start.Format(dateLayout),
+			End:    w.end.Format(dateLayout),
+			ProfitScheduleFigures: ProfitScheduleFigures{
+				Days:                w.days,
+				GrossProfit:         gross,
+				WithholdingTax:      wht,
+				FinalWithholdingTax: finalWHT,
+				CustodyFee:          fee,
+				VAT:                 vat,
+				ExciseDuty:          excise,
+				TotalExpenses:       expenses,
+				NetDistributable:    net,
+				ClientShare:         clientShare,
+				FirmShare:           round2(net - clientShare),
+			},
+			CumulativeGross: cumulative,
+			Elapsed:         !w.end.After(asOf),
+		})
+	}
+	return months
+}
+
+// addFigures accumulates one month into a running total, scaled by rate so
+// the same function serves both a placement's own total and a client's
+// combined one in shillings.
+func addFigures(total *ProfitScheduleFigures, month ProfitScheduleFigures, rate float64) {
+	total.Days += month.Days
+	total.GrossProfit += month.GrossProfit * rate
+	total.WithholdingTax += month.WithholdingTax * rate
+	total.FinalWithholdingTax += month.FinalWithholdingTax * rate
+	total.CustodyFee += month.CustodyFee * rate
+	total.VAT += month.VAT * rate
+	total.ExciseDuty += month.ExciseDuty * rate
+	total.TotalExpenses += month.TotalExpenses * rate
+	total.NetDistributable += month.NetDistributable * rate
+	total.ClientShare += month.ClientShare * rate
+	total.FirmShare += month.FirmShare * rate
+}
+
+func roundFigures(figures ProfitScheduleFigures) ProfitScheduleFigures {
+	figures.GrossProfit = round2(figures.GrossProfit)
+	figures.WithholdingTax = round2(figures.WithholdingTax)
+	figures.FinalWithholdingTax = round2(figures.FinalWithholdingTax)
+	figures.CustodyFee = round2(figures.CustodyFee)
+	figures.VAT = round2(figures.VAT)
+	figures.ExciseDuty = round2(figures.ExciseDuty)
+	figures.TotalExpenses = round2(figures.TotalExpenses)
+	figures.NetDistributable = round2(figures.NetDistributable)
+	figures.ClientShare = round2(figures.ClientShare)
+	figures.FirmShare = round2(figures.FirmShare)
+	return figures
+}
+
+// summariseMonths totals a schedule twice over: the whole term, and only the
+// months that have already run.
+func summariseMonths(months []ProfitScheduleMonth, rate float64) (total, earned ProfitScheduleFigures) {
+	for _, month := range months {
+		addFigures(&total, month.ProfitScheduleFigures, rate)
+		if month.Elapsed {
+			addFigures(&earned, month.ProfitScheduleFigures, rate)
+		}
+	}
+	return roundFigures(total), roundFigures(earned)
+}
+
+/* ---- Loading a placement ---- */
+
+// scheduleOrderRow is one placement with the names its schedule is headed by.
+type scheduleOrderRow struct {
+	OrderID       string  `gorm:"column:order_id"`
+	InstrumentID  string  `gorm:"column:instrument_id"`
+	Counterparty  string  `gorm:"column:counterparty"`
+	AssetClass    string  `gorm:"column:asset_class"`
+	Currency      string  `gorm:"column:currency"`
+	Amount        float64 `gorm:"column:amount"`
+	PriceRate     float64 `gorm:"column:price_rate"`
+	Status        string  `gorm:"column:status"`
+	PlacementDate *string `gorm:"column:placement_date"`
+	MaturityDate  *string `gorm:"column:maturity_date"`
+	// The details bag comes back raw: this is a joined row rather than a
+	// model, so the driver hands the jsonb column over without the order
+	// model's own decoding.
+	Details       []byte `gorm:"column:details"`
+	PortfolioID   string `gorm:"column:portfolio_id"`
+	PortfolioName string `gorm:"column:portfolio_name"`
+	ClientID      string `gorm:"column:client_id"`
+	Custodian     string `gorm:"column:custodian"`
+}
+
+// orderDetails decodes the raw bag, treating anything unreadable as empty:
+// the terms fall back to the firm's, which is what a placement carrying no
+// details of its own is worked out on anyway.
+func (row scheduleOrderRow) orderDetails() models.OrderDetails {
+	if len(row.Details) == 0 {
+		return nil
+	}
+	var details models.OrderDetails
+	if err := json.Unmarshal(row.Details, &details); err != nil {
+		slog.Warn("Placement details could not be read; scheduling it on the firm's standard terms",
+			"order", row.OrderID, "error", err)
+		return nil
+	}
+	return details
+}
+
+const scheduleOrderSelect = "orders.id AS order_id, orders.instrument_id, orders.counterparty, " +
+	"orders.asset_class, orders.currency, orders.amount, orders.price_rate, orders.status, " +
+	"orders.placement_date, orders.maturity_date, orders.details, " +
+	"portfolios.id AS portfolio_id, portfolios.name AS portfolio_name, portfolios.client_id, " +
+	"COALESCE(NULLIF(portfolios.custodian, ''), 'Unassigned') AS custodian"
+
+// resolveAsOf reads the caller's as-of date, defaulting to today. The date
+// only decides which months count as already earned; it never changes the
+// schedule itself.
+func resolveAsOf(asOf string) (time.Time, error) {
+	asOf = strings.TrimSpace(asOf)
+	if asOf == "" {
+		now := time.Now().UTC()
+		return time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC), nil
+	}
+	parsed, err := time.Parse(dateLayout, normaliseDate(asOf))
+	if err != nil {
+		return time.Time{}, BadRequest("as_of must be a date formatted YYYY-MM-DD")
+	}
+	return parsed, nil
+}
+
+// scheduleFor works one loaded placement up into its schedule. Returns a
+// service error the caller can pass straight back when the placement carries
+// nothing to compute from.
+func scheduleFor(row scheduleOrderRow, names map[string]string, rates map[string]float64, asOf time.Time) (*FixedDepositProfitSchedule, error) {
+	if row.PlacementDate == nil || strings.TrimSpace(*row.PlacementDate) == "" {
+		return nil, BadRequest("This placement carries no start date, so there is nothing to run a profit schedule from")
+	}
+	if row.MaturityDate == nil || strings.TrimSpace(*row.MaturityDate) == "" {
+		return nil, BadRequest("This placement carries no maturity date, so its profit schedule has no end to run to")
+	}
+	start, err := time.Parse(dateLayout, normaliseDate(*row.PlacementDate))
+	if err != nil {
+		return nil, BadRequest("This placement's start date is not a date the schedule can be run from")
+	}
+	maturity, err := time.Parse(dateLayout, normaliseDate(*row.MaturityDate))
+	if err != nil {
+		return nil, BadRequest("This placement's maturity date is not a date the schedule can be run to")
+	}
+	if !maturity.After(start) {
+		return nil, BadRequest("This placement matures on or before it starts, so there is no term to schedule")
+	}
+	if row.Amount <= 0 {
+		return nil, BadRequest("This placement carries no principal, so there is no profit to schedule")
+	}
+
+	details := row.orderDetails()
+	terms := termsFor(row.Currency, details)
+	rate := round2(row.PriceRate)
+	months := buildProfitMonths(row.Amount, rate, start, maturity, asOf, terms)
+	total, earned := summariseMonths(months, 1)
+
+	kesRate := 1.0
+	if currency := strings.ToUpper(strings.TrimSpace(row.Currency)); currency != "" && currency != baseCurrency {
+		if published, ok := rates[currency]; ok && published > 0 {
+			kesRate = published
+		}
+	}
+
+	return &FixedDepositProfitSchedule{
+		OrderID:       row.OrderID,
+		InstrumentID:  row.InstrumentID,
+		Counterparty:  row.Counterparty,
+		Bank:          strings.TrimSpace(details["bank"]),
+		PortfolioID:   row.PortfolioID,
+		PortfolioName: row.PortfolioName,
+		ClientID:      row.ClientID,
+		ClientName:    names[row.ClientID],
+		Custodian:     row.Custodian,
+		Currency:      row.Currency,
+		Principal:     row.Amount,
+		PrincipalKES:  round2(row.Amount * kesRate),
+		KESRate:       kesRate,
+		ProfitRate:    rate,
+		PlacementDate: start.Format(dateLayout),
+		MaturityDate:  maturity.Format(dateLayout),
+		Status:        row.Status,
+		AsOf:          asOf.Format(dateLayout),
+		Terms:         terms,
+		Months:        months,
+		Total:         total,
+		EarnedToDate:  earned,
+	}, nil
+}
+
+// FixedDepositProfitScheduleFor is one placement's schedule, by order id.
+func FixedDepositProfitScheduleFor(orderID, asOf string) (*FixedDepositProfitSchedule, error) {
+	at, err := resolveAsOf(asOf)
+	if err != nil {
+		return nil, err
+	}
+
+	var rows []scheduleOrderRow
+	err = DB.Table("orders").Select(scheduleOrderSelect).
+		Joins("JOIN portfolios ON portfolios.id = orders.portfolio_id").
+		Where("orders.id = ?", orderID).Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		return nil, NotFound("Placement not found")
+	}
+	row := rows[0]
+	if !strings.EqualFold(row.AssetClass, fixedDepositAssetClass) {
+		return nil, BadRequest("Only a fixed deposit placement earns a profit schedule")
+	}
+	if row.Status == OrderRejected {
+		return nil, BadRequest("This placement was rejected, so it never ran and earned nothing")
+	}
+
+	rates, err := kesRates()
+	if err != nil {
+		return nil, err
+	}
+	names, err := clientNameLookup()
+	if err != nil {
+		return nil, err
+	}
+	return scheduleFor(row, names, rates, at)
+}
+
+// ClientFixedDepositProfitSchedule is every fixed deposit one client holds,
+// each with its own schedule, and the months combined in shillings. Pass an
+// empty client id for the whole book.
+//
+// A placement carrying no dates to run a schedule from is left out rather
+// than failing the call: one incomplete order must not hide a client's other
+// placements from them.
+func ClientFixedDepositProfitSchedule(clientID, asOf string) (*ClientFixedDepositSchedule, error) {
+	at, err := resolveAsOf(asOf)
+	if err != nil {
+		return nil, err
+	}
+
+	query := DB.Table("orders").Select(scheduleOrderSelect).
+		Joins("JOIN portfolios ON portfolios.id = orders.portfolio_id").
+		Where("orders.asset_class = ? AND orders.status = ?", fixedDepositAssetClass, OrderApproved)
+	if clientID = strings.TrimSpace(clientID); clientID != "" {
+		query = query.Where("portfolios.client_id = ?", clientID)
+	}
+	var rows []scheduleOrderRow
+	if err := query.Order("orders.placement_date, orders.created_at").Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+
+	rates, err := kesRates()
+	if err != nil {
+		return nil, err
+	}
+	names, err := clientNameLookup()
+	if err != nil {
+		return nil, err
+	}
+
+	result := &ClientFixedDepositSchedule{
+		ClientID:   clientID,
+		ClientName: names[clientID],
+		AssetClass: fixedDepositAssetClass,
+		AsOf:       at.Format(dateLayout),
+		Currency:   baseCurrency,
+		Deposits:   make([]FixedDepositProfitSchedule, 0, len(rows)),
+		Months:     []ProfitScheduleMonth{},
+	}
+
+	// Combined months, keyed by period so placements with different terms
+	// still line up on the calendar.
+	combined := map[string]*ProfitScheduleMonth{}
+	currencies := map[string]bool{}
+	for _, row := range rows {
+		schedule, err := scheduleFor(row, names, rates, at)
+		if err != nil {
+			var incomplete *Error
+			if errors.As(err, &incomplete) && incomplete.Status == http.StatusBadRequest {
+				continue
+			}
+			return nil, err
+		}
+		result.Deposits = append(result.Deposits, *schedule)
+		result.PrincipalKES += schedule.PrincipalKES
+		currencies[strings.ToUpper(strings.TrimSpace(schedule.Currency))] = true
+
+		for _, month := range schedule.Months {
+			entry, ok := combined[month.Period]
+			if !ok {
+				entry = &ProfitScheduleMonth{
+					Period: month.Period, Label: month.Label,
+					Start: month.Start, End: month.End, Elapsed: month.Elapsed,
+				}
+				combined[month.Period] = entry
+			}
+			// The combined row spans every placement running that month, so
+			// it opens on the earliest start and closes on the latest end,
+			// and counts as earned only once every one of them has run.
+			if month.Start < entry.Start {
+				entry.Start = month.Start
+			}
+			if month.End > entry.End {
+				entry.End = month.End
+			}
+			entry.Elapsed = entry.Elapsed && month.Elapsed
+			// Days on a combined row is the longest any one placement was
+			// held that month, not the sum: a client holding three deposits
+			// through January held them for January, not for ninety days.
+			longest := entry.Days
+			addFigures(&entry.ProfitScheduleFigures, month.ProfitScheduleFigures, schedule.KESRate)
+			if month.Days > longest {
+				longest = month.Days
+			}
+			entry.Days = longest
+		}
+	}
+
+	periods := make([]string, 0, len(combined))
+	for period := range combined {
+		periods = append(periods, period)
+	}
+	sort.Strings(periods)
+
+	cumulative := 0.0
+	for _, period := range periods {
+		entry := combined[period]
+		entry.ProfitScheduleFigures = roundFigures(entry.ProfitScheduleFigures)
+		cumulative = round2(cumulative + entry.GrossProfit)
+		entry.CumulativeGross = cumulative
+		result.Months = append(result.Months, *entry)
+		addFigures(&result.Total, entry.ProfitScheduleFigures, 1)
+		if entry.Elapsed {
+			addFigures(&result.EarnedToDate, entry.ProfitScheduleFigures, 1)
+		}
+	}
+	// Days on the roll-up would only be a sum of unlike things; the months
+	// themselves carry the day counts that mean something.
+	result.Total.Days, result.EarnedToDate.Days = 0, 0
+	result.Total = roundFigures(result.Total)
+	result.EarnedToDate = roundFigures(result.EarnedToDate)
+	result.PrincipalKES = round2(result.PrincipalKES)
+
+	result.Currencies = make([]string, 0, len(currencies))
+	for currency := range currencies {
+		if currency != "" {
+			result.Currencies = append(result.Currencies, currency)
+		}
+	}
+	sort.Strings(result.Currencies)
+	result.MixedCurrency = len(result.Currencies) > 1
+
+	return result, nil
+}
