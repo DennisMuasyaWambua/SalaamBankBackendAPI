@@ -12,7 +12,9 @@ package services
 //	withholding   = gross × WHT %, deducted twice — once at source by the
 //	                bank, once as the final tax due to KRA
 //	custody fee   = principal × custody fee % ÷ 12, a full month's fee in
-//	                any month the deposit is held at all
+//	                any month the deposit is held at all, except the final
+//	                month of the term — the one running to maturity — which
+//	                carries no custody fee at all
 //	excise duty   = charged on the custody fee, not on the profit
 //	VAT           = charged on the custody fee plus the excise duty on it
 //	net           = gross − every one of those
@@ -301,8 +303,11 @@ func buildProfitMonths(principal, ratePct float64, start, maturity, asOf time.Ti
 
 		wht := round2(gross * terms.WithholdingTaxPct / 100)
 		finalWHT := round2(gross * terms.FinalWithholdingTaxPct / 100)
+		// The final month — the one running to maturity — carries no custody
+		// fee, whatever its length; a month with nothing held in it earns no
+		// fee either way.
 		fee := monthlyFee
-		if w.days == 0 {
+		if w.days == 0 || i == len(windows)-1 {
 			fee = 0
 		}
 		// Excise is charged on the custody fee; VAT is then charged on the

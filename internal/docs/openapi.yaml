@@ -1100,7 +1100,10 @@ paths:
         term, month by month: gross profit from the principal, rate and days
         held, then withholding tax at source and as the final tax, the custody
         fee with excise duty on it and VAT on the two together, and the net
-        split between the client and the firm. `terms` states the rates used, which are the firm's defaults
+        split between the client and the firm. The final month of the term —
+        the one running to maturity — carries no custody fee, and so none of
+        the excise duty or VAT charged on it either; every earlier month does.
+        `terms` states the rates used, which are the firm's defaults
         unless the placement carries its own. Refused for an order that is not
         a fixed deposit, was rejected, or carries no start or maturity date.
       parameters:
@@ -5093,7 +5096,10 @@ components:
         custody_fee_pct:
           type: number
           example: 0.1
-          description: Per annum on the principal, charged a twelfth each month.
+          description: >-
+            Per annum on the principal, charged a twelfth each month, except
+            the final month of the term (the one running to maturity), which
+            is fee-exempt.
         excise_duty_pct:
           type: number
           example: 20

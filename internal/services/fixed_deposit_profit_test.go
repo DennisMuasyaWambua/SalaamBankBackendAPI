@@ -145,13 +145,56 @@ func TestBuildProfitMonthsChargesVATOnTheFeePlusItsExcise(t *testing.T) {
 }
 
 // The custody fee is charged on the principal, not the profit, so it is the
-// same in a 27-day month as a 30-day one.
-func TestBuildProfitMonthsChargesAFullCustodyFeeEachMonth(t *testing.T) {
+// same in a 27-day month as a 30-day one — except the final month of the
+// term, which is fee-exempt however many days it runs.
+func TestBuildProfitMonthsChargesAFullCustodyFeeEachMonthExceptTheLast(t *testing.T) {
 	months := exampleMonths(t)
-	for _, month := range months {
+	for _, month := range months[:len(months)-1] {
 		if month.CustodyFee != 83.33 {
 			t.Errorf("%s custody fee = %.2f, want 83.33", month.Label, month.CustodyFee)
 		}
+	}
+	last := months[len(months)-1]
+	if last.CustodyFee != 0 {
+		t.Errorf("%s (final month) custody fee = %.2f, want 0 — the month running to maturity is fee-exempt", last.Label, last.CustodyFee)
+	}
+}
+
+// Waiving the final month's custody fee waives the excise and VAT charged on
+// it too — both are computed from the fee, so an exempt fee of 0 leaves
+// nothing for either to be charged on.
+func TestBuildProfitMonthsFinalMonthCarriesNoFeeExciseOrVAT(t *testing.T) {
+	months := exampleMonths(t)
+	last := months[len(months)-1]
+	for _, check := range []struct {
+		name string
+		got  float64
+	}{
+		{"custody fee", last.CustodyFee},
+		{"excise duty", last.ExciseDuty},
+		{"VAT", last.VAT},
+	} {
+		if check.got != 0 {
+			t.Errorf("final month %s = %.2f, want 0", check.name, check.got)
+		}
+	}
+	// Withholding tax is charged on gross profit, not on the fee, so the
+	// final month still carries it.
+	if last.WithholdingTax == 0 {
+		t.Error("final month withholding tax = 0 — should still be charged on gross profit")
+	}
+}
+
+// A term of a single month is entirely its own final month, so it too is
+// fee-exempt rather than charged a fee it would otherwise never repeat.
+func TestBuildProfitMonthsSingleMonthTermIsFeeExempt(t *testing.T) {
+	terms := defaultProfitScheduleTerms("KES")
+	months := buildProfitMonths(1_000_000, 10, day("2026-03-01"), day("2026-03-20"), day("2026-03-31"), terms)
+	if len(months) != 1 {
+		t.Fatalf("want a single month, got %d", len(months))
+	}
+	if months[0].CustodyFee != 0 {
+		t.Errorf("custody fee = %.2f, want 0", months[0].CustodyFee)
 	}
 }
 
