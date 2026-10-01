@@ -2,6 +2,7 @@ package services
 
 import (
 	"fmt"
+	"log/slog"
 	"time"
 
 	"fundmanagementbackend/internal/mail"
@@ -16,6 +17,10 @@ type EmailPortfolioReportInput struct {
 	RecipientEmail string `json:"recipient_email"`
 	SignerName     string `json:"signer_name"`
 	SignedAt       string `json:"signed_at"` // ISO 8601, as captured on the sign pad
+	// The client the report was scoped to on screen, blank for the whole
+	// book. The attachment is built to match, so a client-scoped statement
+	// cannot go out carrying every other client's portfolios.
+	ClientID string `json:"client_id"`
 }
 
 // EmailPortfolioReport rebuilds the portfolio statement PDF and emails it to
@@ -30,6 +35,18 @@ func EmailPortfolioReport(actor *models.User, input EmailPortfolioReportInput) e
 		return BadRequest("Recipient email is required")
 	}
 
+	// Outbound mail logs the message and reports success when SMTP is not
+	// configured. That suits the password-reset sweep, where nothing is
+	// waiting on it, but not this: someone asked for a report to reach a
+	// named recipient and would otherwise be told it had been sent when it
+	// never left the building.
+	if !mail.Configured() {
+		slog.Error("Report email refused: outbound mail is not configured",
+			"recipient", recipient, "actor", actor.Email)
+		return ServiceUnavailable("Outbound email is not configured on this server, so the " +
+			"report could not be sent. Set SMTP_HOST and the SMTP credentials, then try again.")
+	}
+
 	signedAt := input.SignedAt
 	if signedAt == "" {
 		signedAt = time.Now().Format(time.RFC1123)
@@ -39,9 +56,9 @@ func EmailPortfolioReport(actor *models.User, input EmailPortfolioReportInput) e
 		signerName = actor.Name
 	}
 
-	// "" lists every portfolio, same scope PortfolioStatementPDFHandler uses
-	// for the on-demand download of this same statement.
-	portfolios, err := ListPortfolios("")
+	// Scoped to the client the signer was looking at; "" is the whole book,
+	// the same scope the on-demand download of this statement uses.
+	portfolios, err := ListPortfolios(input.ClientID)
 	if err != nil {
 		return err
 	}
@@ -57,8 +74,23 @@ func EmailPortfolioReport(actor *models.User, input EmailPortfolioReportInput) e
 			Custodian:  p.Custodian,
 		})
 	}
+	// The statement is headed by whose holdings it covers — the client when
+	// it is scoped to one, not whoever happened to sign it.
+	heading := "All portfolios"
+	if input.ClientID != "" {
+		names, err := clientNameLookup()
+		if err != nil {
+			return err
+		}
+		if name := names[input.ClientID]; name != "" {
+			heading = name
+		} else if len(portfolios) > 0 {
+			heading = portfolios[0].ClientName
+		}
+	}
+
 	document, err := pdf.BuildPortfolioStatementPDF(pdf.StatementData{
-		ClientName:  actor.Name,
+		ClientName:  heading,
 		GeneratedAt: time.Now(),
 		Portfolios:  rows,
 		Allocation:  []pdf.AllocationSlice{},

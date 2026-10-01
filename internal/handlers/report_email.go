@@ -18,6 +18,12 @@ func EmailPortfolioReportHandler(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	// The signing panel carries the report's client scope in the query, the
+	// same way the on-screen report does, so the attachment covers exactly
+	// what the signer had in front of them.
+	if input.ClientID == "" {
+		input.ClientID = r.URL.Query().Get("client")
+	}
 	if err := services.EmailPortfolioReport(actor, input); err != nil {
 		writeError(w, err)
 		return
