@@ -55,6 +55,10 @@ func registerOperationsRoutes(r chi.Router) {
 		// Email the signed statement to whichever address the signer enters.
 		r.With(auth.RequirePermission(services.PermReportsGenerate)).
 			Post("/portfolios/email", handlers.EmailPortfolioReportHandler)
+
+		// The profit the holdings generated, by month, quarter, half or year.
+		r.With(auth.RequirePermission(services.PermReportsGenerate)).
+			Get("/portfolios/profit", handlers.PortfolioProfitReportHandler)
 	})
 	// ...rest unchanged
 	r.Route("/reconciliation", func(r chi.Router) {
