@@ -36,6 +36,7 @@ func RegisterRoutes(r *chi.Mux) {
 		registerSearchRoutes(r)
 		registerAuditRoutes(r)
 		registerAdminRoutes(r)
+		registerSignRoutes(r) // <--- Added DocuSeal signing routes
 	})
 }
 
@@ -46,8 +47,12 @@ func registerOperationsRoutes(r chi.Router) {
 			Get("/", handlers.ListReportsHandler)
 		r.With(auth.RequirePermission(services.PermReportsGenerate)).
 			Get("/{kind}", handlers.GenerateReportHandler)
-	})
 
+		// New: the portfolio statement PDF, built server-side.
+		r.With(auth.RequirePermission(services.PermReportsGenerate)).
+			Get("/portfolios/pdf", handlers.PortfolioStatementPDFHandler)
+	})
+	// ...rest unchanged
 	r.Route("/reconciliation", func(r chi.Router) {
 		r.Use(auth.Authenticate)
 		r.With(auth.RequirePermission(services.PermPortfoliosRead)).
@@ -58,6 +63,15 @@ func registerOperationsRoutes(r chi.Router) {
 		r.Use(auth.Authenticate)
 		r.With(auth.RequirePermission(services.PermPortfoliosRead)).
 			Post("/run", handlers.RunValuationHandler)
+	})
+}
+
+// registerSignRoutes wires DocuSeal signature session endpoints for reports and documents.
+func registerSignRoutes(r chi.Router) {
+	r.Route("/sign", func(r chi.Router) {
+		r.Use(auth.Authenticate)
+		r.With(auth.RequirePermission(services.PermReportsGenerate)).
+			Post("/sessions", handlers.CreateSignSessionHandler)
 	})
 }
 
@@ -106,12 +120,6 @@ func registerAccountingRoutes(r chi.Router) {
 }
 
 // registerFXRoutes exposes the published exchange rates.
-//
-// This is the one authenticated route that names no permission, and
-// deliberately: the figures are a central bank's public daily publication, not
-// client or position data, and every screen that renders money may need them.
-// Gating them behind a domain permission would only mean a role could see an
-// amount but not the rate it was converted at.
 func registerFXRoutes(r chi.Router) {
 	r.Route("/fx", func(r chi.Router) {
 		r.Use(auth.Authenticate)
@@ -143,14 +151,9 @@ func registerAuthRoutes(r chi.Router) {
 		r.Post("/register", handlers.ManualRegistrationHandler)
 		r.Post("/login", handlers.LoginHandler)
 
-		// Password reset: request a link, then redeem it. Both are public — the
-		// token in the second call is the credential.
 		r.Post("/forgot-password", handlers.ForgotPasswordHandler)
 		r.Post("/reset-password", handlers.ResetPasswordHandler)
 
-		// Microsoft (Entra ID) sign-in: the browser is redirected through these
-		// two, then the frontend server redeems the handoff code over a back
-		// channel.
 		r.Get("/oauth/microsoft", handlers.OauthStartHandler)
 		r.Get("/oauth/microsoft/callback", handlers.OauthCallbackHandler)
 		r.Post("/oauth/exchange", handlers.OauthExchangeHandler)
@@ -515,9 +518,6 @@ func registerOrderRoutes(r chi.Router) {
 		r.With(auth.RequirePermission(services.PermOrdersCreate)).
 			Post("/", handlers.CreateOrderHandler)
 
-		// Maker, checker and approver are separate permissions on purpose; the
-		// service layer additionally refuses to let one person hold two of the
-		// three roles on the same order.
 		r.With(auth.RequirePermission(services.PermOrdersCheck)).
 			Post("/{orderID}/check", handlers.CheckOrderHandler)
 		r.With(auth.RequirePermission(services.PermOrdersApprove)).

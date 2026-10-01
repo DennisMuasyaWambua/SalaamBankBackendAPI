@@ -7,3 +7,4 @@ tmp/
 
 # Local document store (DOCUMENT_STORE_DIR default)
 data/
+.env.local
