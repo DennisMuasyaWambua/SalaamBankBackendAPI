@@ -1,61 +1,87 @@
 package services
 
 import (
-	"bytes"
 	"fmt"
-	"html/template"
 	"time"
 
+	"fundmanagementbackend/internal/mail"
 	"fundmanagementbackend/internal/models"
+	"fundmanagementbackend/internal/services/pdf"
 )
 
-// EmailPortfolioReportInput is what the frontend posts when the signer asks
-// for a copy of the signed Portfolio Statement.
+// EmailPortfolioReportInput is what the frontend posts once the signer has
+// finished signing on the pad, asking the signed-off Portfolio Statement to
+// be emailed to whichever address the user enters.
 type EmailPortfolioReportInput struct {
-	SignerName string `json:"signer_name"`
-	SignedAt   string `json:"signed_at"` // ISO 8601, as captured on the sign pad
+	RecipientEmail string `json:"recipient_email"`
+	SignerName     string `json:"signer_name"`
+	SignedAt       string `json:"signed_at"` // ISO 8601, as captured on the sign pad
 }
 
-const portfolioReportEmailTemplate = `
-<h2>Portfolio Statement</h2>
-<p>Signed by <strong>{{.SignerName}}</strong> on {{.SignedAt}}.</p>
-<p>This is a confirmation copy. Open the Reporting Centre in the app for the
-full statement with each client's asset-class breakdown.</p>
-`
-
-// EmailPortfolioReport sends the signed-off confirmation to the caller's own
-// registered email address — never an address supplied by the request body,
-// so this cannot be used to send mail to anyone else.
+// EmailPortfolioReport rebuilds the portfolio statement PDF and emails it to
+// the caller-supplied recipient, with a short note recording who signed it
+// and when.
 func EmailPortfolioReport(actor *models.User, input EmailPortfolioReportInput) error {
-	if actor.Email == "" {
-		return BadRequest("Your account has no registered email")
+	var recipient string
+	if err := setEmail(&recipient, input.RecipientEmail, "Recipient email"); err != nil {
+		return err
+	}
+	if recipient == "" {
+		return BadRequest("Recipient email is required")
 	}
 
 	signedAt := input.SignedAt
 	if signedAt == "" {
 		signedAt = time.Now().Format(time.RFC1123)
 	}
+	signerName := input.SignerName
+	if signerName == "" {
+		signerName = actor.Name
+	}
 
-	tmpl, err := template.New("report-email").Parse(portfolioReportEmailTemplate)
+	// "" lists every portfolio, same scope PortfolioStatementPDFHandler uses
+	// for the on-demand download of this same statement.
+	portfolios, err := ListPortfolios("")
 	if err != nil {
 		return err
 	}
-	var body bytes.Buffer
-	if err := tmpl.Execute(&body, map[string]string{
-		"SignerName": input.SignerName,
-		"SignedAt":   signedAt,
-	}); err != nil {
+	rows := make([]pdf.PortfolioRow, 0, len(portfolios))
+	for _, p := range portfolios {
+		rows = append(rows, pdf.PortfolioRow{
+			Name:       p.Name,
+			ClientName: p.ClientName,
+			Mandate:    p.MandateType,
+			Status:     p.Status,
+			Placed:     p.PlacementAmount,
+			AUM:        p.AUM,
+			Custodian:  p.Custodian,
+		})
+	}
+	document, err := pdf.BuildPortfolioStatementPDF(pdf.StatementData{
+		ClientName:  actor.Name,
+		GeneratedAt: time.Now(),
+		Portfolios:  rows,
+		Allocation:  []pdf.AllocationSlice{},
+	})
+	if err != nil {
 		return err
 	}
 
-	// TODO: replace with your real mailer call. Something like:
-	//   err := mailer.SendEmail(actor.Email, "Your signed Portfolio Statement", body.String())
-	//   if err != nil { return err }
-	// Send me the file that defines SendEmail (or equivalent) and I'll wire
-	// this line exactly, matching whatever the KYC alert sweep already uses.
-	_ = body // silence "unused" until the real call replaces this line
+	body := fmt.Sprintf(
+		"The Portfolio Statement signed by %s on %s is attached.\n\n"+
+			"This is an automated message from the Reporting Centre.",
+		signerName, signedAt,
+	)
+	attachment := mail.Attachment{
+		Filename:    "portfolio-statement-" + time.Now().Format("2006-01-02") + ".pdf",
+		ContentType: "application/pdf",
+		Data:        document,
+	}
+	if err := mail.SendWithAttachment(recipient, "Your signed Portfolio Statement", body, attachment); err != nil {
+		return err
+	}
 
 	RecordAudit(actor, AuditModulePortfolios, "Emailed signed report",
-		"portfolio-statement", fmt.Sprintf("Sent to %s", actor.Email))
+		"portfolio-statement", fmt.Sprintf("Sent to %s", recipient))
 	return nil
 }

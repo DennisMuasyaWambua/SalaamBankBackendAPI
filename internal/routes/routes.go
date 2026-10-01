@@ -51,6 +51,10 @@ func registerOperationsRoutes(r chi.Router) {
 		// New: the portfolio statement PDF, built server-side.
 		r.With(auth.RequirePermission(services.PermReportsGenerate)).
 			Get("/portfolios/pdf", handlers.PortfolioStatementPDFHandler)
+
+		// Email the signed statement to whichever address the signer enters.
+		r.With(auth.RequirePermission(services.PermReportsGenerate)).
+			Post("/portfolios/email", handlers.EmailPortfolioReportHandler)
 	})
 	// ...rest unchanged
 	r.Route("/reconciliation", func(r chi.Router) {

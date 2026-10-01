@@ -5,13 +5,17 @@
 package mail
 
 import (
+	"bytes"
 	"crypto/tls"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"log/slog"
+	"mime/multipart"
 	"net"
 	"net/mail"
 	"net/smtp"
+	"net/textproto"
 	"os"
 	"strings"
 	"time"
@@ -110,6 +114,111 @@ func Send(to, subject, body string) error {
 		body,
 	}, "\r\n")
 
+	return deliver(c, to, message)
+}
+
+// Attachment is one file carried alongside a message sent with
+// SendWithAttachment, e.g. a generated PDF statement.
+type Attachment struct {
+	Filename    string
+	ContentType string
+	Data        []byte
+}
+
+// SendWithAttachment delivers one message with a plain-text body plus one or
+// more file attachments, as a multipart/mixed MIME message. Behaves the same
+// as Send when SMTP is unconfigured: logged at WARN, not sent.
+func SendWithAttachment(to, subject, body string, attachments ...Attachment) error {
+	c, err := load()
+	if err != nil {
+		return err
+	}
+
+	if c.host == "" {
+		slog.Warn("SMTP_HOST is not set; message written to log instead of sent",
+			"to", to, "subject", subject, "body", body, "attachments", len(attachments))
+		return nil
+	}
+	if c.from == "" {
+		return errors.New("SMTP_FROM or SMTP_USERNAME must be set")
+	}
+
+	message, err := buildMultipartMessage(c, to, subject, body, attachments)
+	if err != nil {
+		return err
+	}
+
+	return deliver(c, to, message)
+}
+
+// buildMultipartMessage assembles the full RFC message — headers plus a
+// multipart/mixed body carrying the text part and every attachment,
+// base64-encoded — ready to hand to deliver.
+func buildMultipartMessage(c config, to, subject, body string, attachments []Attachment) (string, error) {
+	var parts bytes.Buffer
+	writer := multipart.NewWriter(&parts)
+
+	textPart, err := writer.CreatePart(textproto.MIMEHeader{
+		"Content-Type": {"text/plain; charset=UTF-8"},
+	})
+	if err != nil {
+		return "", err
+	}
+	if _, err := textPart.Write([]byte(body)); err != nil {
+		return "", err
+	}
+
+	for _, a := range attachments {
+		contentType := a.ContentType
+		if contentType == "" {
+			contentType = "application/octet-stream"
+		}
+		part, err := writer.CreatePart(textproto.MIMEHeader{
+			"Content-Type":              {contentType},
+			"Content-Transfer-Encoding": {"base64"},
+			"Content-Disposition":       {fmt.Sprintf(`attachment; filename="%s"`, a.Filename)},
+		})
+		if err != nil {
+			return "", err
+		}
+		if _, err := part.Write(base64Wrap(a.Data)); err != nil {
+			return "", err
+		}
+	}
+
+	if err := writer.Close(); err != nil {
+		return "", err
+	}
+
+	headers := strings.Join([]string{
+		"From: " + c.fromHeader,
+		"To: " + to,
+		"Subject: " + subject,
+		"Date: " + time.Now().Format(time.RFC1123Z),
+		"MIME-Version: 1.0",
+		`Content-Type: multipart/mixed; boundary="` + writer.Boundary() + `"`,
+	}, "\r\n")
+
+	return headers + "\r\n\r\n" + parts.String(), nil
+}
+
+// base64Wrap encodes data as base64, wrapped at 76 characters per line as
+// RFC 2045 requires for a Content-Transfer-Encoding of base64.
+func base64Wrap(data []byte) []byte {
+	const lineLength = 76
+	encoded := base64.StdEncoding.EncodeToString(data)
+	var buf bytes.Buffer
+	for i := 0; i < len(encoded); i += lineLength {
+		end := min(i+lineLength, len(encoded))
+		buf.WriteString(encoded[i:end])
+		buf.WriteString("\r\n")
+	}
+	return buf.Bytes()
+}
+
+// deliver sends the fully-built RFC message over SMTP, choosing implicit TLS
+// for port 465 and STARTTLS (via smtp.SendMail) for everything else.
+func deliver(c config, to, message string) error {
 	var auth smtp.Auth
 	if c.username != "" {
 		auth = smtp.PlainAuth("", c.username, c.password, c.host)
