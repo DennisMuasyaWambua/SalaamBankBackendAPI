@@ -776,6 +776,10 @@ func applyOnboardingProfile(profile *models.ClientProfile, input ClientInput) er
 		return err
 	}
 	setText(&profile.Remarks, input.Remarks)
+	// A client who has been through the process has finished it, whatever
+	// their status reads now: reinstating someone suspended is an ordinary
+	// operational move, and only the first approval is the process's to make.
+	onboarded := profile.OnboardingStage == OnboardingActive
 	if err := setChoice(&profile.OnboardingStatus, input.OnboardingStatus, onboardingStatuses, "Onboarding status"); err != nil {
 		return err
 	}
@@ -791,6 +795,15 @@ func applyOnboardingProfile(profile *models.ClientProfile, input ClientInput) er
 	// set, not the one on file, so amending some other field of a client
 	// approved before signatures were recorded is not refused.
 	if requested, _ := matchChoice(input.OnboardingStatus, onboardingStatuses); requested == StatusActive {
+		// Approving is a decision the onboarding process makes, not a field on
+		// a form: legal approves the file and finance activates it, each from
+		// their own desk. Letting an edit set ACTIVE would hand whoever can
+		// edit a client the power to skip both. A client already on the books
+		// is unaffected — this refuses the jump, not the amendment.
+		if !onboarded && !legacyOnboarding(profile) {
+			return Conflict("A client is approved through the onboarding process, not by editing their file: " +
+				"submit the file for screening, then legal approves it and finance activates it.")
+		}
 		if !profile.DeclarationAccepted || !profile.TermsAccepted {
 			return BadRequest("A client can only be approved (ACTIVE) once the declaration and the terms and conditions have been accepted")
 		}
@@ -935,6 +948,7 @@ func CreateClient(actor *models.User, input ClientInput) (*models.ClientProfile,
 		OnboardingSource: OnboardingSourceNew,
 		RiskTolerance:    RiskModerate,
 		OnboardingStatus: StatusPending,
+		OnboardingStage:  OnboardingCapture,
 		AccountOfficerID: actor.ID,
 	}
 	if err := applyOnboardingProfile(&profile, input); err != nil {

@@ -95,6 +95,7 @@ func SynchronizeDatabase() {
 	}
 	tidyClientIdentifiers()
 	backfillPortfolioStatus()
+	backfillOnboardingStage()
 	ensureClientNumberSequence()
 	backfillClientNumbers()
 	slog.Info("Migrations applied successfully!")
@@ -196,6 +197,41 @@ func backfillPortfolioStatus() {
 			RatingUnassessed).Error; err != nil {
 			slog.Error("Failed to backfill client rating", "column", column, "error", err)
 		}
+	}
+}
+
+// backfillOnboardingStage places clients who predate the onboarding process
+// at the stage their outcome implies, so the pipeline reads the existing book
+// correctly rather than showing everyone as freshly captured.
+//
+// A client already on the books is finished, however they got there; a
+// declined one ended at the decision; a suspended one was active once and is
+// suspended from that. Everything still pending is with the officer, which is
+// where an unfinished file belongs.
+// It corrects a contradiction rather than filling a blank: the column carries
+// a default, so every existing row already reads CAPTURE by the time this
+// runs, and a client who is on the books reading "with the onboarding officer"
+// is the thing to put right. A client still pending is left where they are —
+// CAPTURE is correct for a fresh file, and one already part-way through the
+// process must not be dragged back to the start by a restart.
+func backfillOnboardingStage() {
+	settled := map[string][]string{
+		// On the books, however they got there: the process is behind them.
+		OnboardingActive: {StatusActive, StatusSuspended},
+		// Declined: the process ended at the decision.
+		OnboardingRejected: {StatusRejected},
+	}
+	for stage, statuses := range settled {
+		if err := DB.Exec(`UPDATE client_profiles SET onboarding_stage = ?
+			WHERE onboarding_status IN ? AND onboarding_stage <> ?`,
+			stage, statuses, stage).Error; err != nil {
+			slog.Error("Failed to backfill onboarding stage", "stage", stage, "error", err)
+		}
+	}
+	// A row that somehow carries no stage at all still needs one to sit at.
+	if err := DB.Exec(`UPDATE client_profiles SET onboarding_stage = ?
+		WHERE onboarding_stage IS NULL OR onboarding_stage = ''`, OnboardingCapture).Error; err != nil {
+		slog.Error("Failed to backfill remaining onboarding stages", "error", err)
 	}
 }
 

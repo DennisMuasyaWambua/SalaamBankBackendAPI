@@ -45,6 +45,14 @@ const (
 	PermKycExceptionRequest = "kyc:exception_request"
 	PermKycExceptionApprove = "kyc:exception_approve"
 
+	// The onboarding process. Submitting a file is part of capturing it and
+	// rides on clients:write; the two decisions that follow belong to desks
+	// that do not capture files, which is the point of separating them:
+	// legal approves the onboarding, finance executes the agreement and puts
+	// the client on the books.
+	PermOnboardingApprove  = "onboarding:approve"
+	PermOnboardingActivate = "onboarding:activate"
+
 	// The Board's risk appetite limits: editable by Admin, CEO or Finance
 	// Manager, published with the Board approval recorded.
 	PermRiskAppetiteRead    = "risk_appetite:read"
@@ -98,6 +106,8 @@ var AllPermissions = []string{
 	PermFinancialRiskReview,
 	PermKycExceptionRequest,
 	PermKycExceptionApprove,
+	PermOnboardingApprove,
+	PermOnboardingActivate,
 	PermRiskAppetiteRead,
 	PermRiskAppetiteWrite,
 	PermRiskAppetitePublish,
@@ -164,7 +174,8 @@ var RolePermissions = map[string][]string{
 		PermOrdersRead, PermOrdersCreate, PermApprovalsRead, PermReportsGenerate,
 		PermAccountingRead, PermAccountingPost, PermAuditRead,
 		PermComplianceRiskRead, PermFinancialRiskRead, PermFinancialRiskReview,
-		PermKycExceptionRequest, PermRiskAppetiteRead, PermRiskAppetiteWrite,
+		PermKycExceptionRequest, PermOnboardingActivate,
+		PermRiskAppetiteRead, PermRiskAppetiteWrite,
 		PermRiskAppetitePublish, PermIPSRead, PermIPSWrite, PermIPSPublish,
 		PermAssetClassesWrite, PermFundsRead, PermFundsWrite,
 		PermFundsAssignClients, PermFundsHoldingsWrite,
@@ -181,9 +192,14 @@ var RolePermissions = map[string][]string{
 		PermRiskAppetiteRead, PermIPSRead, PermFundsRead,
 	},
 
+	// Legal approves the onboarding itself: the decision the process puts
+	// between the risk assessment and activation. It reads the file and the
+	// risk work behind it but captures neither, so the desk that approves a
+	// client is never the desk that built their file.
 	RoleLegal: {
 		PermDashboardRead, PermClientsRead, PermComplianceRead, PermAuditRead,
-		PermShariahReview, PermComplianceRiskRead, PermRiskAppetiteRead, PermIPSRead,
+		PermShariahReview, PermComplianceRiskRead, PermFinancialRiskRead,
+		PermOnboardingApprove, PermRiskAppetiteRead, PermIPSRead,
 	},
 
 	RoleAccount: {

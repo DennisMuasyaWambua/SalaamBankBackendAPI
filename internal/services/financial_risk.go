@@ -356,6 +356,11 @@ func ReviewFinancialRisk(actor *models.User, id, decision, note string) (*Financ
 	}
 	RecordAudit(actor, AuditModuleRisk, "Reviewed financial risk assessment", assessment.ID,
 		fmt.Sprintf("Approved: %s (%s), valid to %s", assessment.Result, assessment.Rating, validUntil))
+
+	// This is the assessment the onboarding process waits on: with it
+	// reviewed, a file sitting at that stage goes to legal for approval.
+	advanceOnFinancialRiskReviewed(actor, assessment.ClientID)
+
 	return viewFinancialRisk(&assessment)
 }
 

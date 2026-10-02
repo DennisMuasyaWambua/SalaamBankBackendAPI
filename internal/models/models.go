@@ -174,6 +174,26 @@ type ClientProfile struct {
 	Remarks          string  `gorm:"type:text" json:"remarks"`
 	OnboardingStatus string  `gorm:"size:20;default:'PENDING'" json:"onboarding_status"` // 'PENDING', 'ACTIVE', 'SUSPENDED', 'REJECTED'
 
+	// Where the file sits in the onboarding process, and whose desk it is on.
+	// OnboardingStatus above stays the outcome — PENDING while the process
+	// runs, ACTIVE once it finishes — so everything that reads it is
+	// unaffected; this records the journey rather than the verdict.
+	OnboardingStage string `gorm:"size:30;not null;default:'CAPTURE';index" json:"onboarding_stage"`
+	// Why the file was held or sent back, as the officer who did it put it.
+	OnboardingStageNote string `gorm:"type:text" json:"onboarding_stage_note"`
+
+	// Activation: the client agreement and customer mandate Finance executes
+	// and records once Legal has approved, and before the client is activated.
+	// Separate from the declaration and terms of Parts B and C, which the
+	// client signs on the onboarding form itself.
+	AgreementReference  string     `gorm:"size:100" json:"agreement_reference"`
+	AgreementSignatory  string     `gorm:"size:255" json:"agreement_signatory"`
+	AgreementExecutedOn *string    `gorm:"type:date" json:"agreement_executed_on"`
+	MandateReference    string     `gorm:"size:100" json:"mandate_reference"`
+	MandateRecordedOn   *string    `gorm:"type:date" json:"mandate_recorded_on"`
+	AgreementRecordedBy *int64     `json:"agreement_recorded_by"`
+	AgreementRecordedAt *time.Time `json:"agreement_recorded_at"`
+
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 

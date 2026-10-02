@@ -222,6 +222,19 @@ func registerClientRoutes(r chi.Router) {
 			// optional placement.
 			r.With(auth.RequirePermission(services.PermClientsRead)).
 				Get("/eligibility", handlers.ClientEligibilityHandler)
+			// The onboarding process. Each move sits with the desk that owns
+			// it, so no one role carries a client from capture to activation:
+			// the officer submits, compliance screens and assesses, legal
+			// approves, finance executes the agreement and activates.
+			r.With(auth.RequirePermission(services.PermClientsWrite)).
+				Post("/onboarding/submit", handlers.SubmitClientOnboardingHandler)
+			r.With(auth.RequirePermission(services.PermOnboardingApprove)).
+				Post("/onboarding/decision", handlers.DecideClientOnboardingHandler)
+			r.With(auth.RequirePermission(services.PermOnboardingActivate)).
+				Post("/onboarding/agreement", handlers.RecordClientAgreementHandler)
+			r.With(auth.RequirePermission(services.PermOnboardingActivate)).
+				Post("/onboarding/activate", handlers.ActivateClientHandler)
+
 			r.With(auth.RequirePermission(services.PermKycExceptionRequest)).
 				Post("/kyc-exceptions", handlers.RequestKycExceptionHandler)
 
