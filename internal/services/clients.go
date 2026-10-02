@@ -56,6 +56,13 @@ const (
 	// citizen can be non-resident, and a foreign national can be resident.
 	ResidencyResident        = "RESIDENT"
 	ResidencyForeignNational = "FOREIGN_NATIONAL"
+
+	// Whether the client is domestic or foreign, asked of every client type.
+	// It decides which identity documents the file is held to: a KRA PIN and
+	// a CR12 are Kenyan instruments, and a client who is not Kenyan has
+	// neither to give.
+	OriginLocal   = "LOCAL"
+	OriginForeign = "FOREIGN"
 )
 
 var (
@@ -72,6 +79,7 @@ var (
 	riskLevels         = []string{RiskConservative, RiskModerate, RiskAggressive}
 	onboardingStatuses = []string{StatusPending, StatusActive, StatusSuspended, StatusRejected}
 	residencyStatuses  = []string{ResidencyResident, ResidencyForeignNational}
+	clientOrigins      = []string{OriginLocal, OriginForeign}
 )
 
 // ClientSummary is a client profile plus the figures the clients register shows
@@ -96,6 +104,7 @@ type ClientFilters struct {
 	ClientType string
 	Status     string
 	Source     string // NEW or HARD_COPY
+	Origin     string // LOCAL or FOREIGN
 }
 
 type portfolioRollup struct {
@@ -125,6 +134,9 @@ func ListClients(filters ClientFilters) ([]ClientSummary, error) {
 	}
 	if filters.Source != "" {
 		query = query.Where("onboarding_source = ?", strings.ToUpper(filters.Source))
+	}
+	if filters.Origin != "" {
+		query = query.Where("client_origin = ?", strings.ToUpper(filters.Origin))
 	}
 
 	var profiles []models.ClientProfile
@@ -371,6 +383,11 @@ func normaliseClientDates(profile *models.ClientProfile) {
 type ClientInput struct {
 	// Section 1: client type — INDIVIDUAL, CORPORATE or PENSION.
 	ClientType string `json:"client_type"`
+	// Section 1: LOCAL or FOREIGN. Left blank on an individual it follows
+	// from the residency recorded in Section 2, so the same question is not
+	// asked twice; blank on a corporate it stays as whatever is on file, and
+	// LOCAL on a client being created.
+	ClientOrigin string `json:"client_origin"`
 
 	// How the client is coming onto the system: NEW (the default) for a
 	// client onboarded through this form, HARD_COPY for an existing client
@@ -741,6 +758,10 @@ func applyOnboardingProfile(profile *models.ClientProfile, input ClientInput) er
 		return err
 	}
 
+	if err := applyClientOrigin(profile, input, corporate); err != nil {
+		return err
+	}
+
 	if err := setChoice(&profile.RiskTolerance, input.RiskTolerance, riskLevels, "Risk tolerance"); err != nil {
 		return err
 	}
@@ -812,6 +833,41 @@ func applyOnboardingProfile(profile *models.ClientProfile, input ClientInput) er
 		}
 	}
 	return nil
+}
+
+// applyClientOrigin settles whether the client is domestic or foreign.
+//
+// An individual is asked about their residency in Section 2 already, so the
+// answer is taken from there rather than put to the officer a second time: a
+// foreign national is a foreign client. Stating the origin outright still
+// wins, which is what lets a foreign national resident in Kenya — who does
+// hold a KRA PIN — be recorded as the local client they are.
+//
+// A corporate has no such field to read, so it is stated or left as it is.
+func applyClientOrigin(profile *models.ClientProfile, input ClientInput, corporate bool) error {
+	if strings.TrimSpace(input.ClientOrigin) != "" {
+		return setChoice(&profile.ClientOrigin, input.ClientOrigin, clientOrigins, "Client origin")
+	}
+
+	if !corporate {
+		switch residency, _ := matchChoice(input.ResidencyStatus, residencyStatuses); residency {
+		case ResidencyForeignNational:
+			profile.ClientOrigin = OriginForeign
+		case ResidencyResident:
+			profile.ClientOrigin = OriginLocal
+		}
+	}
+	if profile.ClientOrigin == "" {
+		profile.ClientOrigin = OriginLocal
+	}
+	return nil
+}
+
+// ForeignClient reports a client whose file cannot be held to the Kenyan
+// identity documents — no KRA PIN, and no CR12 for a company registered
+// somewhere else.
+func ForeignClient(profile *models.ClientProfile) bool {
+	return profile.ClientOrigin == OriginForeign
 }
 
 // approving reports whether the input sets the decision to approved.
@@ -949,6 +1005,7 @@ func CreateClient(actor *models.User, input ClientInput) (*models.ClientProfile,
 		RiskTolerance:    RiskModerate,
 		OnboardingStatus: StatusPending,
 		OnboardingStage:  OnboardingCapture,
+		ClientOrigin:     OriginLocal,
 		AccountOfficerID: actor.ID,
 	}
 	if err := applyOnboardingProfile(&profile, input); err != nil {
@@ -1187,7 +1244,7 @@ func AddDocument(clientID string, input DocumentInput) (*models.KycDocumentCheck
 	if err != nil {
 		return nil, err
 	}
-	documentType, err := matchKycDocumentType(profile.ClientType, input.DocumentType)
+	documentType, err := matchKycDocumentType(profile.ClientType, profile.ClientOrigin, input.DocumentType)
 	if err != nil {
 		return nil, err
 	}

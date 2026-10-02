@@ -288,25 +288,38 @@ func TestBankAccountBlockIsOptionalButWholeWhenGiven(t *testing.T) {
 	}
 }
 
-func TestKycChecklistDependsOnClientType(t *testing.T) {
+func TestKycChecklistDependsOnClientTypeAndOrigin(t *testing.T) {
 	cases := []struct {
-		clientType, typed string
-		want              string
-		ok                bool
+		clientType, origin, typed string
+		want                      string
+		ok                        bool
 	}{
-		{ClientTypeIndividual, "kra pin certificate", KycDocKRAPINCertificate, true},
-		{ClientTypeIndividual, "National ID/Passport", KycDocNationalIDPassport, true},
-		{ClientTypeIndividual, "CR12", "", false}, // a company's document
-		{ClientTypeCorporate, "cr12", KycDocCR12, true},
-		{ClientTypeCorporate, "director / beneficial owner id", KycDocDirectorID, true},
-		{ClientTypePension, "National ID / Passport", "", false}, // directors' IDs go under their own type
-		{ClientTypePension, "other", KycDocOther, true},
-		{ClientTypeCorporate, "", "", false},
+		{ClientTypeIndividual, OriginLocal, "kra pin certificate", KycDocKRAPINCertificate, true},
+		{ClientTypeIndividual, OriginLocal, "National ID/Passport", KycDocNationalIDPassport, true},
+		{ClientTypeIndividual, OriginLocal, "CR12", "", false}, // a company's document
+		{ClientTypeCorporate, OriginLocal, "cr12", KycDocCR12, true},
+		{ClientTypeCorporate, OriginLocal, "director / beneficial owner id", KycDocDirectorID, true},
+		{ClientTypePension, OriginLocal, "National ID / Passport", "", false}, // directors' IDs go under their own type
+		{ClientTypePension, OriginLocal, "other", KycDocOther, true},
+		{ClientTypeCorporate, OriginLocal, "", "", false},
+
+		// A KRA PIN is a Kenyan tax registration, so a foreign client is never
+		// asked for the certificate — there is none to file.
+		{ClientTypeIndividual, OriginForeign, "kra pin certificate", "", false},
+		{ClientTypeCorporate, OriginForeign, "kra pin certificate", "", false},
+		// A CR12 comes from the Kenyan registry; a company registered abroad
+		// files its own registrar's certificate instead.
+		{ClientTypeCorporate, OriginForeign, "cr12", "", false},
+		{ClientTypeCorporate, OriginForeign, "certificate of incorporation", KycDocCertificateOfIncorporation, true},
+		{ClientTypeCorporate, OriginLocal, "certificate of incorporation", "", false},
+		// What does not change with origin: the passport, the directors' IDs.
+		{ClientTypeIndividual, OriginForeign, "national id / passport", KycDocNationalIDPassport, true},
+		{ClientTypeCorporate, OriginForeign, "director / beneficial owner id", KycDocDirectorID, true},
 	}
 	for _, c := range cases {
-		got, err := matchKycDocumentType(c.clientType, c.typed)
+		got, err := matchKycDocumentType(c.clientType, c.origin, c.typed)
 		if c.ok && (err != nil || got != c.want) {
-			t.Errorf("%s %q = %q, %v; want %q", c.clientType, c.typed, got, err, c.want)
+			t.Errorf("%s/%s %q = %q, %v; want %q", c.clientType, c.origin, c.typed, got, err, c.want)
 		}
 		if !c.ok {
 			wantBadRequest(t, err, "Document type must be one of")

@@ -96,6 +96,7 @@ func SynchronizeDatabase() {
 	tidyClientIdentifiers()
 	backfillPortfolioStatus()
 	backfillOnboardingStage()
+	backfillClientOrigin()
 	ensureClientNumberSequence()
 	backfillClientNumbers()
 	slog.Info("Migrations applied successfully!")
@@ -232,6 +233,27 @@ func backfillOnboardingStage() {
 	if err := DB.Exec(`UPDATE client_profiles SET onboarding_stage = ?
 		WHERE onboarding_stage IS NULL OR onboarding_stage = ''`, OnboardingCapture).Error; err != nil {
 		slog.Error("Failed to backfill remaining onboarding stages", "error", err)
+	}
+}
+
+// backfillClientOrigin classifies the existing book as domestic or foreign.
+//
+// The column defaults to LOCAL, which is deliberate: every client already on
+// the book was captured under a checklist that asked for a KRA PIN, so
+// treating them as local leaves their files exactly as they are. The one
+// correction is the individual who was recorded as a foreign national — they
+// were being held to a Kenyan tax registration they have no way to obtain,
+// and reading their origin off the residency already on file puts that right.
+func backfillClientOrigin() {
+	if err := DB.Exec(`UPDATE client_profiles SET client_origin = ?
+		WHERE client_origin <> ?
+		  AND client_id IN (SELECT client_id FROM client_individual_details WHERE residency_status = ?)`,
+		OriginForeign, OriginForeign, ResidencyForeignNational).Error; err != nil {
+		slog.Error("Failed to backfill foreign client origin", "error", err)
+	}
+	if err := DB.Exec(`UPDATE client_profiles SET client_origin = ?
+		WHERE client_origin IS NULL OR client_origin = ''`, OriginLocal).Error; err != nil {
+		slog.Error("Failed to backfill remaining client origins", "error", err)
 	}
 }
 

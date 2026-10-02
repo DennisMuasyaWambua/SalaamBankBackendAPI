@@ -120,6 +120,13 @@ type ClientProfile struct {
 	UserID       *int64 `gorm:"unique" json:"user_id"` // Nullable: Links client to portal login user
 	PortalUser   *User  `gorm:"foreignKey:UserID" json:"portal_user,omitempty"`
 	ClientType   string `gorm:"size:20;not null" json:"client_type"` // Section 1: 'INDIVIDUAL', 'CORPORATE' or 'PENSION'
+	// Section 1: whether the client is domestic or foreign — 'LOCAL' or
+	// 'FOREIGN'. Asked of every client type, and what decides which identity
+	// documents their file is held to, since a KRA PIN and a CR12 are Kenyan
+	// instruments a foreign client has no way to produce. For an individual
+	// this follows from the residency recorded in Section 2; a corporate is
+	// local where it is incorporated in Kenya.
+	ClientOrigin string `gorm:"size:10;not null;default:'LOCAL';index" json:"client_origin"`
 
 	// How the client came onto the system: onboarded through this form (NEW),
 	// or an existing client whose hard-copy file was captured after the fact

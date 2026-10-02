@@ -115,6 +115,12 @@ func AssessKyc(profile *models.ClientProfile, today time.Time) KycAssessment {
 	}
 
 	corporate := profile.ClientType != ClientTypeIndividual
+	// A KRA PIN is a Kenyan tax registration and a CR12 comes from the Kenyan
+	// companies registry. A foreign client has neither, so holding their file
+	// to them would leave it permanently short of the threshold — unable to be
+	// submitted, screened or approved — rather than properly scrutinised. What
+	// stands in their place is asked for instead.
+	foreign := ForeignClient(profile)
 	if !corporate {
 		detail := profile.IndividualDetails
 		if detail == nil {
@@ -123,8 +129,14 @@ func AssessKyc(profile *models.ClientProfile, today time.Time) KycAssessment {
 		field("full_legal_name", "Full legal name", detail.FullLegalName)
 		field("date_of_birth", "Date of birth", text(detail.DateOfBirth))
 		field("nationality", "Nationality", detail.Nationality)
-		field("kra_pin", "KRA PIN", text(detail.KRAPIN))
-		field("id_passport_number", "National ID / passport number", text(detail.IDPassportNumber))
+		if !foreign {
+			field("kra_pin", "KRA PIN", text(detail.KRAPIN))
+		}
+		if foreign {
+			field("id_passport_number", "Passport number", text(detail.IDPassportNumber))
+		} else {
+			field("id_passport_number", "National ID / passport number", text(detail.IDPassportNumber))
+		}
 		field("residential_address", "Residential address", detail.ResidentialAddress)
 		field("mobile_number", "Mobile number", detail.MobileNumber)
 		field("email_address", "Email address", detail.EmailAddress)
@@ -138,7 +150,14 @@ func AssessKyc(profile *models.ClientProfile, today time.Time) KycAssessment {
 		field("company_name", "Registered name", detail.CompanyName)
 		field("registration_number", "Registration number", text(detail.RegistrationNumber))
 		field("date_of_incorporation", "Date of incorporation", text(detail.DateOfIncorporation))
-		field("kra_pin", "KRA PIN", text(detail.KRAPIN))
+		if foreign {
+			// Where a foreign company is registered is the thing that decides
+			// which registry its certificate must come from, so it is required
+			// rather than merely noted.
+			field("place_of_incorporation", "Country of incorporation", detail.PlaceOfIncorporation)
+		} else {
+			field("kra_pin", "KRA PIN", text(detail.KRAPIN))
+		}
 		field("registered_office_address", "Registered office address", detail.RegisteredOfficeAddress)
 		field("primary_contact_name", "Primary contact name", detail.PrimaryContactName)
 		field("primary_contact_mobile", "Primary contact mobile", detail.PrimaryContactMobile)
@@ -164,11 +183,22 @@ func AssessKyc(profile *models.ClientProfile, today time.Time) KycAssessment {
 	for _, item := range profile.Documents {
 		byType[item.DocumentType] = append(byType[item.DocumentType], item)
 	}
-	requirements = append(requirements, documentRequirement("document:kra_pin_certificate", KycDocKRAPINCertificate, byType[KycDocKRAPINCertificate], today))
+	if !foreign {
+		requirements = append(requirements, documentRequirement("document:kra_pin_certificate", KycDocKRAPINCertificate, byType[KycDocKRAPINCertificate], today))
+	}
 	if !corporate {
-		requirements = append(requirements, documentRequirement("document:national_id_passport", "Copy of national ID / passport", byType[KycDocNationalIDPassport], today))
+		label := "Copy of national ID / passport"
+		if foreign {
+			label = "Copy of passport"
+		}
+		requirements = append(requirements, documentRequirement("document:national_id_passport", label, byType[KycDocNationalIDPassport], today))
 	} else {
-		requirements = append(requirements, documentRequirement("document:cr12", KycDocCR12, byType[KycDocCR12], today))
+		if foreign {
+			requirements = append(requirements, documentRequirement("document:certificate_of_incorporation",
+				KycDocCertificateOfIncorporation, byType[KycDocCertificateOfIncorporation], today))
+		} else {
+			requirements = append(requirements, documentRequirement("document:cr12", KycDocCR12, byType[KycDocCR12], today))
+		}
 		var owners []models.CorporateBeneficialOwner
 		if profile.CorporateDetails != nil {
 			owners = profile.CorporateDetails.BeneficialOwners

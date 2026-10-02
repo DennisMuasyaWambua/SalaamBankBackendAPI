@@ -16,6 +16,7 @@ func ListClientsHandler(w http.ResponseWriter, r *http.Request) {
 		ClientType: r.URL.Query().Get("type"),
 		Status:     r.URL.Query().Get("status"),
 		Source:     r.URL.Query().Get("source"),
+		Origin:     r.URL.Query().Get("origin"),
 	})
 	if err != nil {
 		writeError(w, err)
