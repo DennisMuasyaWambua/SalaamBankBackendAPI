@@ -246,6 +246,60 @@ func IsFixedRole(name string) bool {
 	return name == RoleAdmin || name == RoleDefaultUser
 }
 
+// defaultsRevision is the day RolePermissions last gained a grant that
+// deployments already running need. A role seeded before it has whatever it
+// is missing from its defaults appended once, and is re-stamped so it is left
+// alone from then on.
+//
+// It exists because the defaults are applied to an editable role exactly once
+// — after which the grants belong to the administrators — so a permission
+// added to the map later reaches nobody but ADMIN, whose grants are rewritten
+// every boot. That is how onboarding:approve and onboarding:activate came to
+// be held by no one but an administrator, leaving the desks the onboarding
+// process is built around unable to approve or activate anything.
+//
+// Bump this when a role's defaults gain something an existing deployment
+// must have.
+var defaultsRevision = time.Date(2026, 10, 2, 0, 0, 0, 0, time.UTC)
+
+// appendMissingDefaults gives a role the defaults it does not already hold.
+// Appending rather than replacing is the whole point: the role's other grants
+// are the administrators', and a boot must not undo their work.
+func appendMissingDefaults(role models.Role, granted []string, catalogue map[string]models.Permission, now time.Time) {
+	var held []models.Permission
+	if err := DB.Model(&role).Association("Permissions").Find(&held); err != nil {
+		slog.Error("Failed to read a role's permissions", "role", role.Name, "error", err)
+		return
+	}
+	holds := make(map[string]bool, len(held))
+	for _, permission := range held {
+		holds[permission.Name] = true
+	}
+
+	additions := make([]models.Permission, 0, len(granted))
+	names := make([]string, 0, len(granted))
+	for _, name := range granted {
+		if holds[name] {
+			continue
+		}
+		if permission, ok := catalogue[name]; ok {
+			additions = append(additions, permission)
+			names = append(names, name)
+		}
+	}
+
+	if len(additions) > 0 {
+		if err := DB.Model(&role).Association("Permissions").Append(additions); err != nil {
+			slog.Error("Failed to append a role's missing defaults", "role", role.Name, "error", err)
+			return
+		}
+		slog.Info("Granted a role the defaults it was missing", "role", role.Name, "permissions", names)
+	}
+	if err := DB.Model(&models.Role{ID: role.ID}).Update("permissions_seeded_at", now).Error; err != nil {
+		slog.Error("Failed to re-stamp role permissions", "role", role.Name, "error", err)
+	}
+}
+
 // SeedPermissions creates the permission catalogue and gives each role its
 // default grants — once. After that the grants are the administrators' to
 // change through the admin API, and a restart leaves their edits alone. The
@@ -273,6 +327,14 @@ func SeedPermissions() {
 		}
 
 		if role.PermissionsSeededAt != nil && !IsFixedRole(role.Name) {
+			// Seeded before a grant was added to the defaults: the role is
+			// missing something the process now depends on, and would never
+			// receive it, since its grants are left alone from the first boot
+			// onwards. Only what is missing is added — nothing is taken away,
+			// so an administrator's own edits survive.
+			if role.PermissionsSeededAt.Before(defaultsRevision) {
+				appendMissingDefaults(role, granted, catalogue, now)
+			}
 			continue
 		}
 

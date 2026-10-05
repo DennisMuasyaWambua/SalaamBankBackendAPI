@@ -61,3 +61,55 @@ func UpdateCustodianHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, custodian)
 }
+
+// UploadCustodianCashStatementHandler POST /api/custodians/{custodianID}/cash-statements
+// takes the custodian's daily cash extract — a CSV naming each portfolio and
+// its reported cash balance — and reconciles it against the ledger on the
+// spot, flagging anything that disagrees.
+func UploadCustodianCashStatementHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, services.MaxDocumentBytes+(1<<20))
+	if err := r.ParseMultipartForm(8 << 20); err != nil {
+		writeMessage(w, http.StatusBadRequest, "Expected a multipart upload with a file part")
+		return
+	}
+	part, header, err := r.FormFile("file")
+	if err != nil {
+		writeMessage(w, http.StatusBadRequest, "Attach the statement in a part named \"file\"")
+		return
+	}
+	defer part.Close()
+
+	result, err := services.ImportCustodianCashStatement(actor, chi.URLParam(r, "custodianID"),
+		r.FormValue("statement_date"), header.Filename, part)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+// ListCustodianCashStatementsHandler GET /api/custodians/{custodianID}/cash-statements
+func ListCustodianCashStatementsHandler(w http.ResponseWriter, r *http.Request) {
+	statements, err := services.ListCustodianCashStatements(chi.URLParam(r, "custodianID"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, statements)
+}
+
+// GetCustodianCashStatementHandler GET /api/custodians/{custodianID}/cash-statements/{statementID}
+func GetCustodianCashStatementHandler(w http.ResponseWriter, r *http.Request) {
+	statement, err := services.GetCustodianCashStatement(chi.URLParam(r, "custodianID"), chi.URLParam(r, "statementID"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, statement)
+}

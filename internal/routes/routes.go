@@ -516,6 +516,16 @@ func registerCustodianRoutes(r chi.Router) {
 			Post("/", handlers.CreateCustodianHandler)
 		r.With(auth.RequirePermission(services.PermPortfoliosWrite)).
 			Patch("/{custodianID}", handlers.UpdateCustodianHandler)
+
+		// The custodian's own daily cash statement, reconciled against the
+		// ledger on upload so a disagreement is caught the day it appears
+		// rather than at the next valuation.
+		r.With(auth.RequirePermission(services.PermPortfoliosWrite)).
+			Post("/{custodianID}/cash-statements", handlers.UploadCustodianCashStatementHandler)
+		r.With(auth.RequirePermission(services.PermPortfoliosRead)).
+			Get("/{custodianID}/cash-statements", handlers.ListCustodianCashStatementsHandler)
+		r.With(auth.RequirePermission(services.PermPortfoliosRead)).
+			Get("/{custodianID}/cash-statements/{statementID}", handlers.GetCustodianCashStatementHandler)
 	})
 }
 

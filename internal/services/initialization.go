@@ -74,6 +74,8 @@ func SynchronizeDatabase() {
 		&models.PortfolioAllocation{},
 		&models.Custodian{},
 		&models.Portfolio{},
+		&models.CustodianCashStatement{},
+		&models.CustodianCashStatementLine{},
 		&models.IPSMandate{},
 		&models.Document{},
 		&models.Property{},
