@@ -444,6 +444,20 @@ func FundHoldingsHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, report)
 }
 
+// FundUnitHoldersHandler GET /api/funds/{fundID}/unit-holders?from=&as_of=
+// is the fund divided among the people who own it: units held, what a unit is
+// worth at the last valuation, and each holder's share of what the fund
+// earned. A from date has joins and exits inside that window flagged.
+func FundUnitHoldersHandler(w http.ResponseWriter, r *http.Request) {
+	statement, err := services.FundUnitHolderStatementFor(chi.URLParam(r, "fundID"),
+		r.URL.Query().Get("from"), r.URL.Query().Get("as_of"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, statement)
+}
+
 // FundHoldingsCSVHandler GET /api/funds/{fundID}/holdings.csv — the report in
 // the columns the custodian extract uses, with profit-rate wording.
 func FundHoldingsCSVHandler(w http.ResponseWriter, r *http.Request) {

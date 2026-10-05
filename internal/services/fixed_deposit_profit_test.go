@@ -102,6 +102,30 @@ func TestBuildProfitMonthsAddUpToTheTermExactly(t *testing.T) {
 	}
 }
 
+// Profit accrues by the day, so the schedule carries a running day count
+// beside the running money: each month's is every day held up to its end,
+// and the last one is the whole term — the 216 days the gross above is
+// worked out over.
+func TestBuildProfitMonthsAccumulatesDaysHeld(t *testing.T) {
+	months := exampleMonths(t)
+	want := []int{30, 57, 87, 116, 146, 175, 205, 216}
+	for i, days := range want {
+		if months[i].CumulativeDays != days {
+			t.Errorf("%s: %d days to date, want %d",
+				months[i].Label, months[i].CumulativeDays, days)
+		}
+	}
+
+	running := 0
+	for _, month := range months {
+		running += month.Days
+		if month.CumulativeDays != running {
+			t.Fatalf("%s: days to date %d does not follow from the months before it (%d)",
+				month.Label, month.CumulativeDays, running)
+		}
+	}
+}
+
 // Every deduction, on one month, to the cent.
 func TestBuildProfitMonthsDeductionsAndSharing(t *testing.T) {
 	january := exampleMonths(t)[0]

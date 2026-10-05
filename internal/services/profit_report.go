@@ -184,11 +184,14 @@ func aggregateProfitPeriods(months []ProfitScheduleMonth, granularity string) []
 
 	rows := make([]ProfitScheduleMonth, 0, len(keys))
 	cumulative := 0.0
+	cumulativeDays := 0
 	for _, key := range keys {
 		entry := buckets[key]
 		entry.ProfitScheduleFigures = roundFigures(entry.ProfitScheduleFigures)
 		cumulative = round2(cumulative + entry.GrossProfit)
 		entry.CumulativeGross = cumulative
+		cumulativeDays += entry.Days
+		entry.CumulativeDays = cumulativeDays
 		rows = append(rows, *entry)
 	}
 	return rows

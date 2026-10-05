@@ -139,8 +139,12 @@ func ListOrders(status, assetClass string) ([]OrderSummary, error) {
 		query = query.Where("lower(asset_class) = lower(?)", assetClass)
 	}
 
+	// Most recently placed first. A blotter is read from the newest placement
+	// down, and the date that matters is when the money went out, not when
+	// someone got round to keying it; an order with no placement date yet
+	// falls back to when it was captured.
 	var orders []models.Order
-	if err := query.Order("created_at DESC").Find(&orders).Error; err != nil {
+	if err := query.Order("placement_date DESC NULLS LAST, created_at DESC").Find(&orders).Error; err != nil {
 		return nil, err
 	}
 	if len(orders) == 0 {

@@ -127,6 +127,11 @@ type ProfitScheduleMonth struct {
 	End   string `json:"end"`
 	ProfitScheduleFigures
 	CumulativeGross float64 `json:"cumulative_gross"`
+	// Days held from the start of the term to the end of this month, so the
+	// schedule reads as an accrual in days as well as in money: profit is
+	// earned by the day, and this is the count the cumulative gross beside
+	// it was worked out over.
+	CumulativeDays int `json:"cumulative_days"`
 	// True once the month has run to its end on or before the as-of date —
 	// what has been earned, as against what is still projected.
 	Elapsed bool `json:"elapsed"`
@@ -293,6 +298,7 @@ func buildProfitMonths(principal, ratePct float64, start, maturity, asOf time.Ti
 
 	months := make([]ProfitScheduleMonth, 0, len(windows))
 	runningGross, cumulative := 0.0, 0.0
+	runningDays := 0
 	for i, w := range windows {
 		gross := round2(principal * (ratePct / 100) * float64(w.days) / basis)
 		if i == len(windows)-1 {
@@ -300,6 +306,7 @@ func buildProfitMonths(principal, ratePct float64, start, maturity, asOf time.Ti
 		}
 		runningGross = round2(runningGross + gross)
 		cumulative = runningGross
+		runningDays += w.days
 
 		wht := round2(gross * terms.WithholdingTaxPct / 100)
 		finalWHT := round2(gross * terms.FinalWithholdingTaxPct / 100)
@@ -337,6 +344,7 @@ func buildProfitMonths(principal, ratePct float64, start, maturity, asOf time.Ti
 				FirmShare:           round2(net - clientShare),
 			},
 			CumulativeGross: cumulative,
+			CumulativeDays:  runningDays,
 			Elapsed:         !w.end.After(asOf),
 		})
 	}
@@ -548,14 +556,36 @@ func FixedDepositProfitScheduleFor(orderID, asOf string) (*FixedDepositProfitSch
 	return scheduleFor(row, names, rates, at)
 }
 
+// scheduleScope narrows the placements a combined schedule is built from.
+// Both blank is the whole book; a fund is scoped by the portfolios invested
+// through it rather than by whoever the client of record is, since a fund's
+// placements belong to its unit holders between them.
+type scheduleScope struct {
+	ClientID string
+	FundID   string
+}
+
 // ClientFixedDepositProfitSchedule is every fixed deposit one client holds,
 // each with its own schedule, and the months combined in shillings. Pass an
 // empty client id for the whole book.
+func ClientFixedDepositProfitSchedule(clientID, asOf string) (*ClientFixedDepositSchedule, error) {
+	return fixedDepositProfitSchedule(scheduleScope{ClientID: strings.TrimSpace(clientID)}, asOf)
+}
+
+// FundFixedDepositProfitSchedule is every fixed deposit held through one
+// fund — what the fund itself earned, before it is divided among the unit
+// holders who own it.
+func FundFixedDepositProfitSchedule(fundID, asOf string) (*ClientFixedDepositSchedule, error) {
+	return fixedDepositProfitSchedule(scheduleScope{FundID: strings.TrimSpace(fundID)}, asOf)
+}
+
+// fixedDepositProfitSchedule builds the combined schedule over whichever
+// placements the scope admits.
 //
 // A placement carrying no dates to run a schedule from is left out rather
 // than failing the call: one incomplete order must not hide a client's other
 // placements from them.
-func ClientFixedDepositProfitSchedule(clientID, asOf string) (*ClientFixedDepositSchedule, error) {
+func fixedDepositProfitSchedule(scope scheduleScope, asOf string) (*ClientFixedDepositSchedule, error) {
 	at, err := resolveAsOf(asOf)
 	if err != nil {
 		return nil, err
@@ -564,11 +594,20 @@ func ClientFixedDepositProfitSchedule(clientID, asOf string) (*ClientFixedDeposi
 	query := DB.Table("orders").Select(scheduleOrderSelect).
 		Joins("JOIN portfolios ON portfolios.id = orders.portfolio_id").
 		Where("orders.asset_class = ? AND orders.status = ?", fixedDepositAssetClass, OrderApproved)
-	if clientID = strings.TrimSpace(clientID); clientID != "" {
+	clientID := scope.ClientID
+	if clientID != "" {
 		query = query.Where("portfolios.client_id = ?", clientID)
 	}
+	if scope.FundID != "" {
+		query = query.Where("portfolios.fund_id = ?", scope.FundID)
+	}
+	// Newest placement first, which is the order the register and the
+	// by-placement list are read in. The months each schedule expands into
+	// are keyed by period and sorted on their own, so this only decides the
+	// order the placements themselves are listed in.
 	var rows []scheduleOrderRow
-	if err := query.Order("orders.placement_date, orders.created_at").Scan(&rows).Error; err != nil {
+	if err := query.Order("orders.placement_date DESC NULLS LAST, orders.created_at DESC").
+		Scan(&rows).Error; err != nil {
 		return nil, err
 	}
 
@@ -646,11 +685,17 @@ func ClientFixedDepositProfitSchedule(clientID, asOf string) (*ClientFixedDeposi
 	sort.Strings(periods)
 
 	cumulative := 0.0
+	cumulativeDays := 0
 	for _, period := range periods {
 		entry := combined[period]
 		entry.ProfitScheduleFigures = roundFigures(entry.ProfitScheduleFigures)
 		cumulative = round2(cumulative + entry.GrossProfit)
 		entry.CumulativeGross = cumulative
+		// Each month contributes the longest any one placement was held in
+		// it, so the running count is calendar days under profit rather than
+		// placement-days summed across holdings.
+		cumulativeDays += entry.Days
+		entry.CumulativeDays = cumulativeDays
 		result.Months = append(result.Months, *entry)
 		addFigures(&result.Total, entry.ProfitScheduleFigures, 1)
 		if entry.Elapsed {

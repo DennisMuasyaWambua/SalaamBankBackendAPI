@@ -501,6 +501,12 @@ func registerFundRoutes(r chi.Router) {
 			Get("/{fundID}/holdings.xlsx", handlers.FundHoldingsExcelHandler)
 		r.With(auth.RequirePermission(services.PermFundsRead)).
 			Get("/{fundID}/holdings.pdf", handlers.FundHoldingsPDFHandler)
+
+		// The fund divided among the people who own it: units held, what a
+		// unit is worth at the last valuation, and each holder's share of
+		// what the fund earned.
+		r.With(auth.RequirePermission(services.PermFundsRead)).
+			Get("/{fundID}/unit-holders", handlers.FundUnitHoldersHandler)
 	})
 }
 
