@@ -41,6 +41,18 @@ const (
 	PermFinancialRiskAssess  = "financial_risk:assess"
 	PermFinancialRiskReview  = "financial_risk:review"
 
+	// The customer AML/CFT/CPF risk assessment run at onboarding, and the
+	// weighted factor grid it scores against.
+	//
+	// Configuring is held apart from assessing on purpose: the weights are
+	// the firm's calibration of its own risk model, and an assessor able to
+	// move them could make any customer score whatever was convenient. Only
+	// administrators and the risk/compliance desk hold aml_risk:configure.
+	PermAmlRiskRead      = "aml_risk:read"
+	PermAmlRiskAssess    = "aml_risk:assess"
+	PermAmlRiskReview    = "aml_risk:review"
+	PermAmlRiskConfigure = "aml_risk:configure"
+
 	// The KYC override for a new client below the threshold.
 	PermKycExceptionRequest = "kyc:exception_request"
 	PermKycExceptionApprove = "kyc:exception_approve"
@@ -104,6 +116,10 @@ var AllPermissions = []string{
 	PermFinancialRiskRead,
 	PermFinancialRiskAssess,
 	PermFinancialRiskReview,
+	PermAmlRiskRead,
+	PermAmlRiskAssess,
+	PermAmlRiskReview,
+	PermAmlRiskConfigure,
 	PermKycExceptionRequest,
 	PermKycExceptionApprove,
 	PermOnboardingApprove,
@@ -152,7 +168,7 @@ var RolePermissions = map[string][]string{
 		PermOrdersApprove, PermApprovalsRead, PermRiskRead, PermComplianceRead,
 		PermReportsGenerate, PermAuditRead, PermAccountingRead,
 		PermComplianceRiskRead, PermFinancialRiskRead, PermFinancialRiskReview,
-		PermKycExceptionApprove, PermRiskAppetiteRead, PermRiskAppetiteWrite,
+		PermKycExceptionApprove, PermAmlRiskRead, PermRiskAppetiteRead, PermRiskAppetiteWrite,
 		PermRiskAppetitePublish, PermIPSRead, PermIPSWrite, PermIPSPublish,
 		PermFundsRead, PermPortfoliosActivate, PermPortfoliosPartialApprove,
 	},
@@ -161,8 +177,8 @@ var RolePermissions = map[string][]string{
 		PermDashboardRead, PermClientsRead, PermPortfoliosRead, PermOrdersRead,
 		PermOrdersApprove, PermApprovalsRead, PermRiskRead, PermComplianceRead,
 		PermReportsGenerate, PermAuditRead, PermAccountingRead,
-		PermComplianceRiskRead, PermFinancialRiskRead, PermRiskAppetiteRead,
-		PermIPSRead, PermFundsRead,
+		PermComplianceRiskRead, PermFinancialRiskRead, PermAmlRiskRead,
+		PermRiskAppetiteRead, PermIPSRead, PermFundsRead,
 	},
 
 	// Accounting mirrors the order blotter's split: the accountant captures a
@@ -174,7 +190,7 @@ var RolePermissions = map[string][]string{
 		PermOrdersRead, PermOrdersCreate, PermApprovalsRead, PermReportsGenerate,
 		PermAccountingRead, PermAccountingPost, PermAuditRead,
 		PermComplianceRiskRead, PermFinancialRiskRead, PermFinancialRiskReview,
-		PermKycExceptionRequest, PermOnboardingActivate,
+		PermKycExceptionRequest, PermAmlRiskRead, PermOnboardingActivate,
 		PermRiskAppetiteRead, PermRiskAppetiteWrite,
 		PermRiskAppetitePublish, PermIPSRead, PermIPSWrite, PermIPSPublish,
 		PermAssetClassesWrite, PermFundsRead, PermFundsWrite,
@@ -183,12 +199,16 @@ var RolePermissions = map[string][]string{
 		PermPortfoliosPartialApprove, PermPortfoliosLegacyImport,
 	},
 
+	// The risk and compliance desk. It runs the customer AML/CFT/CPF
+	// assessment and is one of the two holders — with an administrator — of
+	// the weights that assessment scores against.
 	RoleRisk: {
 		PermDashboardRead, PermClientsRead, PermPortfoliosRead, PermOrdersRead,
 		PermOrdersCheck, PermApprovalsRead, PermRiskRead, PermComplianceRead,
 		PermAccountingRead, PermClientsVerifyKYC,
 		PermComplianceRiskRead, PermComplianceRiskScreen, PermComplianceRiskDecide,
 		PermFinancialRiskRead, PermKycExceptionApprove,
+		PermAmlRiskRead, PermAmlRiskAssess, PermAmlRiskReview, PermAmlRiskConfigure,
 		PermRiskAppetiteRead, PermIPSRead, PermFundsRead,
 	},
 
@@ -198,7 +218,7 @@ var RolePermissions = map[string][]string{
 	// client is never the desk that built their file.
 	RoleLegal: {
 		PermDashboardRead, PermClientsRead, PermComplianceRead, PermAuditRead,
-		PermShariahReview, PermComplianceRiskRead, PermFinancialRiskRead,
+		PermShariahReview, PermComplianceRiskRead, PermFinancialRiskRead, PermAmlRiskRead,
 		PermOnboardingApprove, PermRiskAppetiteRead, PermIPSRead,
 	},
 
@@ -206,7 +226,7 @@ var RolePermissions = map[string][]string{
 		PermDashboardRead, PermClientsRead, PermClientsWrite, PermClientsVerifyKYC,
 		PermPortfoliosRead, PermOrdersRead, PermReportsGenerate,
 		PermAccountingRead, PermAccountingWrite, PermAuditRead,
-		PermFinancialRiskRead, PermFinancialRiskAssess, PermComplianceRiskRead,
+		PermFinancialRiskRead, PermFinancialRiskAssess, PermComplianceRiskRead, PermAmlRiskRead,
 		PermRiskAppetiteRead, PermIPSRead, PermFundsRead, PermFundsHoldingsWrite,
 	},
 
@@ -229,7 +249,7 @@ var RolePermissions = map[string][]string{
 	RoleOnboardingClerk: {
 		PermDashboardRead, PermClientsRead, PermClientsWrite,
 		PermPortfoliosRead, PermComplianceRiskRead, PermFinancialRiskRead,
-		PermKycExceptionRequest, PermPortfoliosLegacyImport, PermFundsRead,
+		PermKycExceptionRequest, PermAmlRiskRead, PermPortfoliosLegacyImport, PermFundsRead,
 	},
 
 	// New sign-ups land here with no domain access until an administrator
@@ -260,7 +280,12 @@ func IsFixedRole(name string) bool {
 //
 // Bump this when a role's defaults gain something an existing deployment
 // must have.
-var defaultsRevision = time.Date(2026, 10, 2, 0, 0, 0, 0, time.UTC)
+//
+// 2026-10-05: the customer AML/CFT/CPF assessment. Without this the risk desk
+// would never receive aml_risk:assess or aml_risk:configure, leaving the
+// assessment the onboarding gate now insists on impossible for anyone but an
+// administrator to make.
+var defaultsRevision = time.Date(2026, 10, 5, 0, 0, 0, 0, time.UTC)
 
 // appendMissingDefaults gives a role the defaults it does not already hold.
 // Appending rather than replacing is the whole point: the role's other grants

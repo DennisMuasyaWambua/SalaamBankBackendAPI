@@ -67,6 +67,9 @@ func main() {
 	// seeded on a fresh install and thereafter maintained through the UI.
 	services.EnsureRiskAppetiteSeeded()
 	services.EnsureAssetClassesSeeded()
+	// The customer AML/CFT/CPF risk grid, laid down from the firm's
+	// assessment template and thereafter retuned by the risk desk.
+	services.EnsureAmlRiskFactorsSeeded()
 
 	// The document store is opened now so an unwritable directory stops the
 	// boot rather than the first upload.

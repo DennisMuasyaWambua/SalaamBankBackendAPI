@@ -249,6 +249,13 @@ func registerClientRoutes(r chi.Router) {
 				Get("/financial-risk", handlers.ListClientFinancialRiskHandler)
 			r.With(auth.RequirePermission(services.PermFinancialRiskAssess)).
 				Post("/financial-risk", handlers.StartFinancialRiskHandler)
+
+			// The customer AML/CFT/CPF assessment, run at onboarding against
+			// the firm's weighted risk grid.
+			r.With(auth.RequirePermission(services.PermAmlRiskRead)).
+				Get("/aml-risk", handlers.ListClientAmlAssessmentsHandler)
+			r.With(auth.RequirePermission(services.PermAmlRiskAssess)).
+				Post("/aml-risk", handlers.StartAmlAssessmentHandler)
 			r.With(auth.RequirePermission(services.PermClientsWrite)).
 				Put("/objectives", handlers.SetObjectivesHandler)
 		})
@@ -432,6 +439,34 @@ func registerRiskRoutes(r chi.Router) {
 			Get("/compliance-queue", handlers.ComplianceQueueHandler)
 		r.With(auth.RequirePermission(services.PermFinancialRiskRead)).
 			Get("/financial-queue", handlers.FinancialQueueHandler)
+	})
+
+	// The customer AML/CFT/CPF risk model: the weighted factor grid, and the
+	// assessments scored against it.
+	//
+	// Reading the grid rides on aml_risk:read, because an assessor has to see
+	// what each factor counts for to rate it honestly. Changing it is held
+	// apart under aml_risk:configure — administrators and the risk/compliance
+	// desk — since the weights decide what every score means.
+	r.Route("/aml-risk", func(r chi.Router) {
+		r.Use(auth.Authenticate)
+
+		r.With(auth.RequirePermission(services.PermAmlRiskRead)).
+			Get("/factors", handlers.ListAmlRiskFactorsHandler)
+		r.With(auth.RequirePermission(services.PermAmlRiskConfigure)).
+			Post("/factors", handlers.CreateAmlRiskFactorHandler)
+		r.With(auth.RequirePermission(services.PermAmlRiskConfigure)).
+			Patch("/factors/{factorID}", handlers.UpdateAmlRiskFactorHandler)
+
+		r.With(auth.RequirePermission(services.PermAmlRiskRead)).
+			Get("/assessments/{assessmentID}", handlers.GetAmlAssessmentHandler)
+		r.With(auth.RequirePermission(services.PermAmlRiskAssess)).
+			Patch("/assessments/{assessmentID}", handlers.UpdateAmlAssessmentHandler)
+		r.With(auth.RequirePermission(services.PermAmlRiskAssess)).
+			Post("/assessments/{assessmentID}/submit", handlers.SubmitAmlAssessmentHandler)
+		// The reviewer is never the preparer; the service enforces that too.
+		r.With(auth.RequirePermission(services.PermAmlRiskReview)).
+			Post("/assessments/{assessmentID}/review", handlers.ReviewAmlAssessmentHandler)
 	})
 
 	// The KYC override for a new client below the threshold. A historical

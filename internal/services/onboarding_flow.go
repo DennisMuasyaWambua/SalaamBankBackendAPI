@@ -227,6 +227,25 @@ func advanceOnScreeningDecision(actor *models.User, clientID, decision string) {
 // advanceOnFinancialRiskReviewed moves a file on once the assessment has been
 // reviewed, and is called from ReviewFinancialRisk for the same reason.
 func advanceOnFinancialRiskReviewed(actor *models.User, clientID string) {
+	advanceOnAssessmentReviewed(actor, clientID, "Financial risk assessment")
+}
+
+// advanceOnAmlRiskReviewed does the same for the customer AML/CFT/CPF
+// assessment, called from ReviewAmlAssessment.
+func advanceOnAmlRiskReviewed(actor *models.User, clientID string) {
+	advanceOnAssessmentReviewed(actor, clientID, "AML/CFT/CPF risk assessment")
+}
+
+// advanceOnAssessmentReviewed moves a file off the assessment stage once
+// both assessments the stage asks for have been reviewed — the AML/CFT/CPF
+// customer assessment and the financial books review. Either officer may
+// finish first, so whichever one does checks for the other rather than
+// assuming it is the last to report.
+//
+// Failures to move are logged rather than returned: the review itself is
+// recorded either way, and a file stuck at a stage is recoverable where a
+// lost review is not.
+func advanceOnAssessmentReviewed(actor *models.User, clientID, what string) {
 	profile, err := loadClient(DB, clientID)
 	if err != nil {
 		slog.Error("Assessment reviewed but the client could not be read to move it on",
@@ -236,11 +255,56 @@ func advanceOnFinancialRiskReviewed(actor *models.User, clientID string) {
 	if legacyOnboarding(profile) || profile.OnboardingStage != OnboardingRiskAssessment {
 		return
 	}
+
+	outstanding, err := outstandingAssessments(clientID)
+	if err != nil {
+		slog.Error("Could not check the client's assessments after a review",
+			"client", clientID, "error", err)
+		return
+	}
+	if len(outstanding) > 0 {
+		note := what + " reviewed — still waiting on " + strings.Join(outstanding, " and ")
+		if err := setStage(DB, actor, profile, OnboardingRiskAssessment, note,
+			"Recorded a reviewed assessment"); err != nil {
+			slog.Error("Could not note the outstanding assessment", "client", clientID, "error", err)
+		}
+		return
+	}
+
 	if err := setStage(DB, actor, profile, OnboardingLegalApproval, "",
-		"Risk assessment reviewed — sent to legal for approval"); err != nil {
+		"Risk assessments reviewed — sent to legal for approval"); err != nil {
 		slog.Error("Could not move the client on after the assessment was reviewed",
 			"client", clientID, "error", err)
 	}
+}
+
+// outstandingAssessments names the assessments the risk stage still wants,
+// so a message can say what is being waited on rather than that something is.
+func outstandingAssessments(clientID string) ([]string, error) {
+	if riskGatesDisabled() {
+		return nil, nil
+	}
+
+	var missing []string
+
+	aml, err := LatestReviewedAmlAssessment(clientID)
+	if err != nil {
+		return nil, err
+	}
+	if aml == nil {
+		missing = append(missing, "the AML/CFT/CPF risk assessment")
+	}
+
+	var reviewed int64
+	if err := DB.Model(&models.FinancialRiskAssessment{}).
+		Where("client_id = ? AND status = ?", clientID, models.FinancialReviewed).
+		Count(&reviewed).Error; err != nil {
+		return nil, err
+	}
+	if reviewed == 0 {
+		missing = append(missing, "the financial risk assessment")
+	}
+	return missing, nil
 }
 
 /* ---- 3. Legal: approve, send back, or reject ---- */
@@ -317,23 +381,20 @@ func DecideClientOnboarding(actor *models.User, clientID string, input Onboardin
 	return profile, nil
 }
 
-// enforceAssessmentGate refuses an approval where the AML, sanctions/PEP,
-// source-of-funds and risk assessment has not been reviewed. The screening
-// says whether the client is who they say they are; this says whether the
-// firm can carry them, and the process asks for both before approval.
+// enforceAssessmentGate refuses an approval where either assessment the risk
+// stage asks for is missing. The screening says whether the client is who
+// they say they are; the AML/CFT/CPF assessment says what financial-crime
+// risk they carry and what due diligence that calls for; the financial
+// assessment says whether the firm can carry them. The process asks for all
+// three before approval.
 func enforceAssessmentGate(profile *models.ClientProfile) error {
-	if riskGatesDisabled() {
-		return nil
-	}
-	var reviewed int64
-	if err := DB.Model(&models.FinancialRiskAssessment{}).
-		Where("client_id = ? AND status = ?", profile.ClientID, models.FinancialReviewed).
-		Count(&reviewed).Error; err != nil {
+	outstanding, err := outstandingAssessments(profile.ClientID)
+	if err != nil {
 		return err
 	}
-	if reviewed == 0 {
-		return BadRequest("This client has no reviewed risk assessment. The AML, sanctions/PEP, " +
-			"source-of-funds and risk assessment is prepared and reviewed before onboarding is approved.")
+	if len(outstanding) > 0 {
+		return BadRequest("This client is missing " + strings.Join(outstanding, " and ") +
+			". Both are prepared and reviewed before onboarding is approved.")
 	}
 	return nil
 }
