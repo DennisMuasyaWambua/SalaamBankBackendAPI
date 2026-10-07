@@ -227,7 +227,8 @@ func clientQuery(db *gorm.DB) *gorm.DB {
 		Preload("Documents.Document").
 		Preload("InvestmentGoals").
 		Preload("AccountOfficer").
-		Preload("PortalUser")
+		Preload("PortalUser").
+		Preload("AmlProfile")
 }
 
 // loadClient reads one fully loaded profile through db, which may be a
@@ -439,6 +440,18 @@ type ClientInput struct {
 	SourceOfFunds string            `json:"source_of_funds"`
 	BankAccount   *BankAccountInput `json:"bank_account"` // for disbursements and withdrawals; POST only
 
+	// AML/CFT/CPF risk inputs. Fixed classification buckets, not risk
+	// judgements — the risk each one carries is the firm's own policy, set
+	// on the AML Risk Model screen. Saving the form recomputes the
+	// customer's AML/CFT/CPF assessment from whichever of these are filled
+	// in, so the figure on the client's file is always what is on it today.
+	IsPEP                  *bool    `json:"is_pep"`
+	SourceOfFundsCategory  string   `json:"source_of_funds_category"`
+	ExpectedProduct        string   `json:"expected_product"`
+	TransactionCountries   string   `json:"transaction_countries"`
+	ExpectedActivityAmount *float64 `json:"expected_activity_amount"`
+	TransactionPattern     string   `json:"transaction_pattern"`
+
 	// Section 4: investment objectives and risk profile.
 	Objectives     []string `json:"objectives"`      // tick all that apply; on PATCH replaces the list
 	OtherObjective string   `json:"other_objective"` // the text behind "Other (please specify)"
@@ -480,6 +493,10 @@ type BeneficialOwnerInput struct {
 	IDPassportNumber    string  `json:"id_passport_number"`
 	ResidentialAddress  string  `json:"residential_address"`
 	OwnershipPercentage float64 `json:"ownership_percentage"`
+	// Whether this director/beneficial owner is a politically exposed
+	// person. Feeds the Political Exposure factor of the customer's
+	// AML/CFT/CPF assessment: any one of them being a PEP is enough.
+	IsPEP bool `json:"is_pep"`
 }
 
 type BankAccountInput struct {
@@ -652,6 +669,53 @@ func applyCorporateDetails(detail *models.ClientCorporateDetail, input ClientInp
 	return nil
 }
 
+// applyAmlProfile writes the AML/CFT/CPF risk inputs onto the client's
+// profile. Every field here is a fixed classification bucket, not a risk
+// judgement — invalid input is refused the same way any other choice field
+// on this form is, but a value simply left blank is left as it was, same as
+// every other field on a PATCH.
+func applyAmlProfile(aml *models.ClientAmlProfile, input ClientInput) error {
+	setFlag(&aml.IsPEP, input.IsPEP)
+	if err := setChoice(&aml.SourceOfFundsCategory, input.SourceOfFundsCategory,
+		models.SourceOfFundsCategories, "Source of funds category"); err != nil {
+		return err
+	}
+	if err := setChoice(&aml.ExpectedProduct, input.ExpectedProduct,
+		models.ExpectedProducts, "Expected product"); err != nil {
+		return err
+	}
+	setText(&aml.TransactionCountries, input.TransactionCountries)
+	if input.ExpectedActivityAmount != nil {
+		if *input.ExpectedActivityAmount < 0 {
+			return BadRequest("Expected activity amount cannot be negative")
+		}
+		aml.ExpectedActivityAmount = *input.ExpectedActivityAmount
+	}
+	if err := setChoice(&aml.TransactionPattern, input.TransactionPattern,
+		models.TransactionPatterns, "Transaction pattern"); err != nil {
+		return err
+	}
+	return nil
+}
+
+// saveAmlProfileTx finds or creates the client's AML input row and writes
+// whatever the save carried onto it, inside the caller's own transaction.
+func saveAmlProfileTx(tx *gorm.DB, clientID string, input ClientInput) error {
+	var aml models.ClientAmlProfile
+	err := tx.Where("client_id = ?", clientID).First(&aml).Error
+	switch {
+	case errors.Is(err, gorm.ErrRecordNotFound):
+		aml = models.ClientAmlProfile{ClientID: clientID}
+	case err != nil:
+		return err
+	}
+	if err := applyAmlProfile(&aml, input); err != nil {
+		return err
+	}
+	aml.UpdatedAt = time.Now()
+	return tx.Save(&aml).Error
+}
+
 // buildBeneficialOwners turns the directors / beneficial owners table into
 // rows. Ownership is a share of the company, so no row may exceed 100% and
 // the rows together may not either; a director with no shares is 0%.
@@ -676,6 +740,7 @@ func buildBeneficialOwners(corporateID string, inputs []BeneficialOwnerInput) ([
 			IDPassportNumber:    strings.TrimSpace(input.IDPassportNumber),
 			ResidentialAddress:  strings.TrimSpace(input.ResidentialAddress),
 			OwnershipPercentage: input.OwnershipPercentage,
+			IsPEP:               input.IsPEP,
 		})
 	}
 	if total > 100.005 {
@@ -1046,6 +1111,11 @@ func CreateClient(actor *models.User, input ClientInput) (*models.ClientProfile,
 		bankAccount.IsPrimary = true // the account on the form is the one disbursements go to
 	}
 
+	aml := models.ClientAmlProfile{ClientID: profile.ClientID}
+	if err := applyAmlProfile(&aml, input); err != nil {
+		return nil, err
+	}
+
 	err = DB.Transaction(func(tx *gorm.DB) error {
 		number, err := nextClientNumber(tx)
 		if err != nil {
@@ -1059,6 +1129,7 @@ func CreateClient(actor *models.User, input ClientInput) (*models.ClientProfile,
 			if err := tx.Create(individual).Error; err != nil {
 				return err
 			}
+			profile.IndividualDetails = individual
 		}
 		if corporate != nil {
 			if err := tx.Omit(clause.Associations).Create(corporate).Error; err != nil {
@@ -1068,7 +1139,9 @@ func CreateClient(actor *models.User, input ClientInput) (*models.ClientProfile,
 				if err := tx.Create(&owners).Error; err != nil {
 					return err
 				}
+				corporate.BeneficialOwners = owners
 			}
+			profile.CorporateDetails = corporate
 		}
 		if len(objectives) > 0 {
 			if err := tx.Create(&objectives).Error; err != nil {
@@ -1079,6 +1152,16 @@ func CreateClient(actor *models.User, input ClientInput) (*models.ClientProfile,
 			if err := tx.Create(bankAccount).Error; err != nil {
 				return err
 			}
+		}
+		aml.UpdatedAt = time.Now()
+		if err := tx.Create(&aml).Error; err != nil {
+			return err
+		}
+		// Onboarding at CAPTURE, which it always is for a client just
+		// created, is exactly when this should compute: the clerk has just
+		// finished (or is still filling in) the file the assessment reads.
+		if _, err := recomputeAmlAssessmentTx(tx, actor, &profile); err != nil {
+			return err
 		}
 		if approving(input) {
 			return enforceOnboardingGate(tx, profile.ClientID)
@@ -1095,7 +1178,7 @@ func CreateClient(actor *models.User, input ClientInput) (*models.ClientProfile,
 // UpdateClient amends any part of the form after onboarding. Fields left out
 // keep their value; the beneficial owners and objectives lists are replaced
 // when sent. The client type is fixed, and bank accounts have their own route.
-func UpdateClient(clientID string, input ClientInput) (*models.ClientProfile, error) {
+func UpdateClient(actor *models.User, clientID string, input ClientInput) (*models.ClientProfile, error) {
 	var profile models.ClientProfile
 	if err := DB.Where("client_id = ?", clientID).First(&profile).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -1161,6 +1244,13 @@ func UpdateClient(clientID string, input ClientInput) (*models.ClientProfile, er
 			if err := tx.Save(&detail).Error; err != nil {
 				return err
 			}
+			profile.IndividualDetails = &detail
+			if err := saveAmlProfileTx(tx, clientID, input); err != nil {
+				return err
+			}
+			if _, err := recomputeAmlAssessmentTx(tx, actor, &profile); err != nil {
+				return err
+			}
 			if approving(input) {
 				return enforceOnboardingGate(tx, clientID)
 			}
@@ -1202,6 +1292,20 @@ func UpdateClient(clientID string, input ClientInput) (*models.ClientProfile, er
 					return err
 				}
 			}
+			detail.BeneficialOwners = owners
+		} else if err := tx.Where("corporate_id = ?", detail.CorporateID).
+			Find(&detail.BeneficialOwners).Error; err != nil {
+			// Owners were not touched this save; loaded as they stand so the
+			// Political Exposure factor still sees all of them, not just
+			// whichever ones happened to be in memory.
+			return err
+		}
+		profile.CorporateDetails = &detail
+		if err := saveAmlProfileTx(tx, clientID, input); err != nil {
+			return err
+		}
+		if _, err := recomputeAmlAssessmentTx(tx, actor, &profile); err != nil {
+			return err
 		}
 		if approving(input) {
 			return enforceOnboardingGate(tx, clientID)

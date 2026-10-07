@@ -61,13 +61,19 @@ func CreateClientHandler(w http.ResponseWriter, r *http.Request) {
 // UpdateClientHandler amends any part of the onboarding form; fields left
 // out keep their value. PATCH /api/clients/{clientID}
 func UpdateClientHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
 	var input services.ClientInput
 	if err := decode(r, &input); err != nil {
 		writeError(w, err)
 		return
 	}
 
-	client, err := services.UpdateClient(chi.URLParam(r, "clientID"), input)
+	client, err := services.UpdateClient(actor, chi.URLParam(r, "clientID"), input)
 	if err != nil {
 		writeError(w, err)
 		return

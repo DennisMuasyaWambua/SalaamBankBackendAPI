@@ -59,8 +59,21 @@ const (
 	AmlAssessmentRejected  = "REJECTED"
 )
 
+// How a factor's rating is worked out from the client's own data, rather
+// than picked by hand.
+const (
+	// LOOKUP matches the captured value against a table of exact values, each
+	// carrying its own rating — "CORPORATE" → 2, "KENYA" → 1, and so on.
+	AmlRuleLookup = "LOOKUP"
+	// THRESHOLD places a number into the first band whose upper bound it does
+	// not exceed — used for Expected Activity Level, the one factor whose
+	// input is an amount rather than a category.
+	AmlRuleThreshold = "THRESHOLD"
+)
+
 // AmlRiskFactor is one line of the risk assessment grid: what is rated, which
-// dimension it belongs to, and what it counts for within that dimension.
+// dimension it belongs to, what it counts for within that dimension, and the
+// rule that turns the client's own data into a rating for it.
 //
 // The code is the stable identity — an assessment records it, so a factor
 // renamed later still reads correctly on an assessment already made. A factor
@@ -75,12 +88,41 @@ type AmlRiskFactor struct {
 	// What this factor counts for against the others in its dimension. A
 	// relative figure, not a percentage: the dimension divides by the total
 	// of its own weights, so doubling every weight changes nothing.
-	Weight    float64   `gorm:"type:decimal(9,4);not null;default:1" json:"weight"`
-	Active    bool      `gorm:"not null;default:true;index" json:"active"`
-	SortOrder int       `json:"sort_order"`
-	UpdatedBy *int64    `json:"updated_by"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	Weight float64 `gorm:"type:decimal(9,4);not null;default:1" json:"weight"`
+	// How the rating is computed — see the AmlRule* constants.
+	RuleType string `gorm:"size:20;not null;default:'LOOKUP'" json:"rule_type"`
+	// The rating applied when the captured value matches nothing in Rules:
+	// a value the firm has not yet classified, or no value captured at all.
+	// Never silently treated as low risk — the firm sets this deliberately,
+	// the same way it sets every other rating here.
+	DefaultRating int                 `gorm:"not null;default:2" json:"default_rating"`
+	Rules         []AmlRiskFactorRule `gorm:"foreignKey:FactorID" json:"rules,omitempty"`
+	Active        bool                `gorm:"not null;default:true;index" json:"active"`
+	SortOrder     int                 `json:"sort_order"`
+	UpdatedBy     *int64              `json:"updated_by"`
+	CreatedAt     time.Time           `json:"created_at"`
+	UpdatedAt     time.Time           `json:"updated_at"`
+}
+
+// AmlRiskFactorRule is one row of a factor's scoring table — the firm's own
+// classification of a value as low, medium or high risk. Replaced as a whole
+// set when the risk desk retunes a factor, the same way the weight is: an
+// assessment already scored keeps the rating it computed, never the rule
+// that would compute it today.
+type AmlRiskFactorRule struct {
+	ID       string `gorm:"type:char(36);primaryKey" json:"id"`
+	FactorID string `gorm:"type:char(36);not null;index" json:"factor_id"`
+	// LOOKUP: compared case-insensitively, trimmed, against the captured
+	// value. Unused for THRESHOLD.
+	MatchValue string `gorm:"size:120" json:"match_value"`
+	// THRESHOLD: the inclusive upper bound of this band. A row with no upper
+	// bound is the catch-all for anything above every other band. Unused for
+	// LOOKUP.
+	UpperBound *float64  `gorm:"type:decimal(18,2)" json:"upper_bound"`
+	Rating     int       `gorm:"not null" json:"rating"`
+	SortOrder  int       `json:"sort_order"`
+	CreatedAt  time.Time `json:"created_at"`
+	UpdatedAt  time.Time `json:"updated_at"`
 }
 
 // AmlRiskAssessment is one customer assessed, at onboarding or on review.
@@ -158,10 +200,101 @@ type AmlRiskAssessmentRating struct {
 	Dimension    string `gorm:"size:20;not null" json:"dimension"`
 	FactorName   string `gorm:"size:160;not null" json:"factor_name"`
 	// The weight the factor carried when this assessment was scored.
-	Weight    float64   `gorm:"type:decimal(9,4);not null" json:"weight"`
-	Rating    int       `gorm:"not null" json:"rating"`
-	Note      string    `gorm:"type:text" json:"note"`
+	Weight float64 `gorm:"type:decimal(9,4);not null" json:"weight"`
+	Rating int     `gorm:"not null" json:"rating"`
+	// What the rating was computed from — the client's own captured value
+	// ("CORPORATE", "KENYA"), or a note that none was on file and the
+	// factor's default rating was applied instead.
+	Basis     string    `gorm:"type:text" json:"basis"`
 	SortOrder int       `json:"sort_order"`
 	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+/* ---- What the client's own file feeds into the assessment -------------- */
+
+// Fixed classification buckets a clerk picks from at onboarding. These are
+// not a risk judgement — naming a bucket is just filing — the risk each one
+// carries is the firm's own policy, set on the AML Risk Model screen as this
+// factor's rules.
+const (
+	SourceOfFundsSalary       = "SALARY"
+	SourceOfFundsBusiness     = "BUSINESS_INCOME"
+	SourceOfFundsInvestment   = "INVESTMENT_INCOME"
+	SourceOfFundsInheritance  = "INHERITANCE_GIFT"
+	SourceOfFundsShareholders = "SHAREHOLDERS_FUNDS"
+	SourceOfFundsLoan         = "LOAN_BORROWING"
+	SourceOfFundsSaleOfAssets = "SALE_OF_ASSETS"
+	SourceOfFundsPension      = "PENSION_RETIREMENT"
+	SourceOfFundsOther        = "OTHER"
+)
+
+// SourceOfFundsCategories is the catalogue, in the order the form offers them.
+var SourceOfFundsCategories = []string{
+	SourceOfFundsSalary, SourceOfFundsBusiness, SourceOfFundsInvestment,
+	SourceOfFundsInheritance, SourceOfFundsShareholders, SourceOfFundsLoan,
+	SourceOfFundsSaleOfAssets, SourceOfFundsPension, SourceOfFundsOther,
+}
+
+// The products expected at onboarding, in the instrument codes the rest of
+// the book already uses (InstrumentFixedDeposit and its siblings), so this
+// classification means the same thing everywhere it appears.
+var ExpectedProducts = []string{
+	InstrumentFixedDeposit, InstrumentSukuk, InstrumentUnitTrust,
+	InstrumentEquity, InstrumentProperty, "OTHER",
+}
+
+const (
+	TransactionPatternRegular   = "REGULAR"
+	TransactionPatternLumpSum   = "LUMP_SUM"
+	TransactionPatternIrregular = "IRREGULAR"
+	TransactionPatternOther     = "OTHER"
+)
+
+// TransactionPatterns is the catalogue, in the order the form offers them.
+var TransactionPatterns = []string{
+	TransactionPatternRegular, TransactionPatternLumpSum,
+	TransactionPatternIrregular, TransactionPatternOther,
+}
+
+// ClientAmlProfile is the AML-specific detail the onboarding form captures
+// alongside Section 2/3 and Section 4 — the inputs the customer's AML/CFT/CPF
+// risk assessment is computed from every time the file is saved. One row per
+// client, for either client type: a classification, not a declaration, so it
+// does not belong to Section 2 or Section 3 specifically.
+type ClientAmlProfile struct {
+	ClientID string `gorm:"type:char(36);primaryKey" json:"client_id"`
+
+	// Whether the client themselves — or, for a corporate, its primary
+	// contact — is a politically exposed person. A corporate's beneficial
+	// owners carry their own flag; the two are combined when the Political
+	// Exposure factor is scored, since either one exposes the firm.
+	IsPEP bool `json:"is_pep"`
+
+	// One of SourceOfFundsCategories. SourceOfFunds on the Section 2/3 detail
+	// stays the free-text description; this is the classification the risk
+	// grid can actually be scored against.
+	SourceOfFundsCategory string `gorm:"size:40" json:"source_of_funds_category"`
+
+	// One of ExpectedProducts — what the client is expected to hold, which
+	// both Product/Service factors are scored against.
+	ExpectedProduct string `gorm:"size:10" json:"expected_product"`
+
+	// Jurisdictions, besides the country of residence/incorporation, the
+	// client's funds are expected to move through. Comma-separated; the
+	// worst-rated of them is what the Countries Involved in Transactions
+	// factor scores.
+	TransactionCountries string `gorm:"type:text" json:"transaction_countries"`
+
+	// What the client expects to place or move through the firm in a year,
+	// in shillings — the amount the Expected Activity Level factor's bands
+	// are set against.
+	ExpectedActivityAmount float64 `gorm:"type:decimal(18,2)" json:"expected_activity_amount"`
+
+	// One of TransactionPatterns — how the client expects to transact, which
+	// the Transaction Behavior factor is scored against. Necessarily the
+	// clerk's best expectation at onboarding: nothing has been transacted yet.
+	TransactionPattern string `gorm:"size:20" json:"transaction_pattern"`
+
 	UpdatedAt time.Time `json:"updated_at"`
 }

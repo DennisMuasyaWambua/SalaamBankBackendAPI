@@ -176,11 +176,48 @@ func SubmitClientForScreening(actor *models.User, clientID string) (*models.Clie
 		return nil, kycGateError(assessment)
 	}
 
+	// The AML/CFT/CPF assessment is computed from the same file on every
+	// save, so by the time the documents are complete it is too — but it
+	// still needs a second pair of eyes before the file can move on. A
+	// draft is sent for review right here rather than making the clerk find
+	// a separate button for it; a rejected one is sent again the same way,
+	// since by then the clerk has corrected whatever the reviewer flagged.
+	if err := ensureAmlAssessmentSubmitted(actor, clientID); err != nil {
+		return nil, err
+	}
+	reviewed, err := LatestReviewedAmlAssessment(clientID)
+	if err != nil {
+		return nil, err
+	}
+	if reviewed == nil && !riskGatesDisabled() {
+		return nil, BadRequest("This client's AML/CFT/CPF assessment has been sent for review. " +
+			"The file moves to screening automatically once the risk desk approves it.")
+	}
+
 	if err := setStage(DB, actor, profile, OnboardingScreening, "",
 		"Submitted client for compliance screening"); err != nil {
 		return nil, err
 	}
 	return profile, nil
+}
+
+// ensureAmlAssessmentSubmitted sends the client's current computed
+// assessment for review if it is sitting as a draft or was previously
+// rejected and has since been recomputed. Already submitted or reviewed, it
+// is left alone.
+func ensureAmlAssessmentSubmitted(actor *models.User, clientID string) error {
+	if riskGatesDisabled() {
+		return nil
+	}
+	latest, err := LatestAmlAssessment(clientID)
+	if err != nil {
+		return err
+	}
+	if latest == nil || latest.Status != models.AmlAssessmentDraft {
+		return nil
+	}
+	_, err = SubmitAmlAssessment(actor, latest.ID)
+	return err
 }
 
 /* ---- 2. Compliance: screening, and the adverse-finding branch ---- */
@@ -224,28 +261,16 @@ func advanceOnScreeningDecision(actor *models.User, clientID, decision string) {
 	go notifyComplianceOfAdverseFinding(*profile, decision)
 }
 
-// advanceOnFinancialRiskReviewed moves a file on once the assessment has been
-// reviewed, and is called from ReviewFinancialRisk for the same reason.
-func advanceOnFinancialRiskReviewed(actor *models.User, clientID string) {
-	advanceOnAssessmentReviewed(actor, clientID, "Financial risk assessment")
-}
-
-// advanceOnAmlRiskReviewed does the same for the customer AML/CFT/CPF
-// assessment, called from ReviewAmlAssessment.
-func advanceOnAmlRiskReviewed(actor *models.User, clientID string) {
-	advanceOnAssessmentReviewed(actor, clientID, "AML/CFT/CPF risk assessment")
-}
-
-// advanceOnAssessmentReviewed moves a file off the assessment stage once
-// both assessments the stage asks for have been reviewed — the AML/CFT/CPF
-// customer assessment and the financial books review. Either officer may
-// finish first, so whichever one does checks for the other rather than
-// assuming it is the last to report.
+// advanceOnFinancialRiskReviewed moves a file off the assessment stage once
+// the financial risk assessment has been reviewed, and is called from
+// ReviewFinancialRisk. The AML/CFT/CPF assessment is never outstanding here:
+// it gates the earlier move from CAPTURE to SCREENING, so a file cannot
+// reach this stage without it already reviewed.
 //
 // Failures to move are logged rather than returned: the review itself is
 // recorded either way, and a file stuck at a stage is recoverable where a
 // lost review is not.
-func advanceOnAssessmentReviewed(actor *models.User, clientID, what string) {
+func advanceOnFinancialRiskReviewed(actor *models.User, clientID string) {
 	profile, err := loadClient(DB, clientID)
 	if err != nil {
 		slog.Error("Assessment reviewed but the client could not be read to move it on",
@@ -255,56 +280,40 @@ func advanceOnAssessmentReviewed(actor *models.User, clientID, what string) {
 	if legacyOnboarding(profile) || profile.OnboardingStage != OnboardingRiskAssessment {
 		return
 	}
-
-	outstanding, err := outstandingAssessments(clientID)
-	if err != nil {
-		slog.Error("Could not check the client's assessments after a review",
-			"client", clientID, "error", err)
-		return
-	}
-	if len(outstanding) > 0 {
-		note := what + " reviewed — still waiting on " + strings.Join(outstanding, " and ")
-		if err := setStage(DB, actor, profile, OnboardingRiskAssessment, note,
-			"Recorded a reviewed assessment"); err != nil {
-			slog.Error("Could not note the outstanding assessment", "client", clientID, "error", err)
-		}
-		return
-	}
-
 	if err := setStage(DB, actor, profile, OnboardingLegalApproval, "",
-		"Risk assessments reviewed — sent to legal for approval"); err != nil {
+		"Financial risk assessment reviewed — sent to legal for approval"); err != nil {
 		slog.Error("Could not move the client on after the assessment was reviewed",
 			"client", clientID, "error", err)
 	}
 }
 
-// outstandingAssessments names the assessments the risk stage still wants,
-// so a message can say what is being waited on rather than that something is.
-func outstandingAssessments(clientID string) ([]string, error) {
-	if riskGatesDisabled() {
-		return nil, nil
-	}
-
-	var missing []string
-
-	aml, err := LatestReviewedAmlAssessment(clientID)
+// advanceOnAmlRiskReviewed moves a file off CAPTURE once its AML/CFT/CPF
+// assessment is approved, provided its KYC documents are also complete —
+// the other half of what SubmitClientForScreening checks. Called from
+// ReviewAmlAssessment. Where the documents are not yet complete the file
+// stays at CAPTURE; the clerk's own submit, once they finish the file, picks
+// up from there.
+func advanceOnAmlRiskReviewed(actor *models.User, clientID string) {
+	profile, err := loadClient(DB, clientID)
 	if err != nil {
-		return nil, err
+		slog.Error("AML assessment reviewed but the client could not be read to move it on",
+			"client", clientID, "error", err)
+		return
 	}
-	if aml == nil {
-		missing = append(missing, "the AML/CFT/CPF risk assessment")
+	if legacyOnboarding(profile) {
+		return
 	}
-
-	var reviewed int64
-	if err := DB.Model(&models.FinancialRiskAssessment{}).
-		Where("client_id = ? AND status = ?", clientID, models.FinancialReviewed).
-		Count(&reviewed).Error; err != nil {
-		return nil, err
+	if profile.OnboardingStage != OnboardingCapture && profile.OnboardingStage != OnboardingOnHold {
+		return
 	}
-	if reviewed == 0 {
-		missing = append(missing, "the financial risk assessment")
+	if kyc := AssessKyc(profile, time.Now()); !kyc.MeetsThreshold {
+		return
 	}
-	return missing, nil
+	if err := setStage(DB, actor, profile, OnboardingScreening, "",
+		"AML/CFT/CPF assessment reviewed — sent for compliance screening"); err != nil {
+		slog.Error("Could not move the client on after the AML assessment was reviewed",
+			"client", clientID, "error", err)
+	}
 }
 
 /* ---- 3. Legal: approve, send back, or reject ---- */
@@ -381,20 +390,26 @@ func DecideClientOnboarding(actor *models.User, clientID string, input Onboardin
 	return profile, nil
 }
 
-// enforceAssessmentGate refuses an approval where either assessment the risk
-// stage asks for is missing. The screening says whether the client is who
-// they say they are; the AML/CFT/CPF assessment says what financial-crime
-// risk they carry and what due diligence that calls for; the financial
-// assessment says whether the firm can carry them. The process asks for all
-// three before approval.
+// enforceAssessmentGate refuses an approval where the financial risk
+// assessment has not been reviewed. The screening says whether the client is
+// who they say they are; the AML/CFT/CPF assessment says what
+// financial-crime risk they carry, and is already guaranteed reviewed by
+// this point — it gates the earlier move from CAPTURE to SCREENING; the
+// financial assessment says whether the firm can carry them, which is the
+// one thing left to check here.
 func enforceAssessmentGate(profile *models.ClientProfile) error {
-	outstanding, err := outstandingAssessments(profile.ClientID)
-	if err != nil {
+	if riskGatesDisabled() {
+		return nil
+	}
+	var reviewed int64
+	if err := DB.Model(&models.FinancialRiskAssessment{}).
+		Where("client_id = ? AND status = ?", profile.ClientID, models.FinancialReviewed).
+		Count(&reviewed).Error; err != nil {
 		return err
 	}
-	if len(outstanding) > 0 {
-		return BadRequest("This client is missing " + strings.Join(outstanding, " and ") +
-			". Both are prepared and reviewed before onboarding is approved.")
+	if reviewed == 0 {
+		return BadRequest("This client has no reviewed financial risk assessment. " +
+			"It is prepared and reviewed before onboarding is approved.")
 	}
 	return nil
 }

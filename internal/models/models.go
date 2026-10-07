@@ -210,6 +210,9 @@ type ClientProfile struct {
 	BankAccounts      []ClientBankAccount         `gorm:"foreignKey:ClientID" json:"bank_accounts,omitempty"`
 	Documents         []KycDocumentChecklist      `gorm:"foreignKey:ClientID" json:"documents,omitempty"`
 	InvestmentGoals   []ClientInvestmentObjective `gorm:"foreignKey:ClientID" json:"investment_goals,omitempty"`
+	// The AML/CFT/CPF risk inputs, read alongside Sections 2–4 and written
+	// back through the same form.
+	AmlProfile *ClientAmlProfile `gorm:"foreignKey:ClientID" json:"aml_profile,omitempty"`
 }
 
 // ClientIndividualDetail is Section 2 of the onboarding form. The KRA PIN and

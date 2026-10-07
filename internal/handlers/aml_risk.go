@@ -44,8 +44,8 @@ func CreateAmlRiskFactorHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 // UpdateAmlRiskFactorHandler PATCH /api/aml-risk/factors/{factorID} — retunes
-// a weight. Behind aml_risk:configure, which only administrators and the
-// risk/compliance desk hold.
+// a weight or default rating. Behind aml_risk:configure, which only
+// administrators and the risk/compliance desk hold.
 func UpdateAmlRiskFactorHandler(w http.ResponseWriter, r *http.Request) {
 	actor, err := currentUser(r)
 	if err != nil {
@@ -65,6 +65,29 @@ func UpdateAmlRiskFactorHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, factor)
 }
 
+// SetAmlRiskFactorRulesHandler PUT /api/aml-risk/factors/{factorID}/rules —
+// replaces a factor's whole scoring table: the firm's policy for what counts
+// as low, medium or high within whatever the factor reads. Behind
+// aml_risk:configure.
+func SetAmlRiskFactorRulesHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	var input []services.AmlFactorRuleInput
+	if err := decode(r, &input); err != nil {
+		writeError(w, err)
+		return
+	}
+	factor, err := services.SetAmlRiskFactorRules(actor, chi.URLParam(r, "factorID"), input)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, factor)
+}
+
 /* ---- The assessments themselves ---- */
 
 // ListClientAmlAssessmentsHandler GET /api/clients/{clientID}/aml-risk
@@ -77,21 +100,23 @@ func ListClientAmlAssessmentsHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, assessments)
 }
 
-// StartAmlAssessmentHandler POST /api/clients/{clientID}/aml-risk — opens an
-// assessment with the grid laid out and the identification block filled from
-// the client's own file.
-func StartAmlAssessmentHandler(w http.ResponseWriter, r *http.Request) {
+// RecomputeAmlAssessmentHandler POST /api/clients/{clientID}/aml-risk —
+// rescans the client's current file and recomputes their assessment. Saving
+// the onboarding form already does this; this exists for when the risk desk
+// retunes a factor and wants an existing draft refreshed against the new
+// policy without the clerk having to resave the form.
+func RecomputeAmlAssessmentHandler(w http.ResponseWriter, r *http.Request) {
 	actor, err := currentUser(r)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	assessment, err := services.StartAmlAssessment(actor, chi.URLParam(r, "clientID"))
+	assessment, err := services.RecomputeAmlAssessment(actor, chi.URLParam(r, "clientID"))
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, assessment)
+	writeJSON(w, http.StatusOK, assessment)
 }
 
 // GetAmlAssessmentHandler GET /api/aml-risk/assessments/{assessmentID}

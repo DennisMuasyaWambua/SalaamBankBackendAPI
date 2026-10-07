@@ -62,6 +62,8 @@ func SynchronizeDatabase() {
 		&models.ScreeningEvidence{},
 		&models.FinancialRiskAssessment{},
 		&models.AmlRiskFactor{},
+		&models.AmlRiskFactorRule{},
+		&models.ClientAmlProfile{},
 		&models.AmlRiskAssessment{},
 		&models.AmlRiskAssessmentRating{},
 		&models.AssetClass{},

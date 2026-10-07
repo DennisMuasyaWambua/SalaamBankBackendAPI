@@ -250,12 +250,14 @@ func registerClientRoutes(r chi.Router) {
 			r.With(auth.RequirePermission(services.PermFinancialRiskAssess)).
 				Post("/financial-risk", handlers.StartFinancialRiskHandler)
 
-			// The customer AML/CFT/CPF assessment, run at onboarding against
-			// the firm's weighted risk grid.
+			// The customer AML/CFT/CPF assessment. Computed from the client's
+			// own file on every save; this read-only history is the record
+			// of that, and the POST is a manual recompute — a refresh
+			// against today's rules, not a hand-rated assessment.
 			r.With(auth.RequirePermission(services.PermAmlRiskRead)).
 				Get("/aml-risk", handlers.ListClientAmlAssessmentsHandler)
 			r.With(auth.RequirePermission(services.PermAmlRiskAssess)).
-				Post("/aml-risk", handlers.StartAmlAssessmentHandler)
+				Post("/aml-risk", handlers.RecomputeAmlAssessmentHandler)
 			r.With(auth.RequirePermission(services.PermClientsWrite)).
 				Put("/objectives", handlers.SetObjectivesHandler)
 		})
@@ -457,6 +459,8 @@ func registerRiskRoutes(r chi.Router) {
 			Post("/factors", handlers.CreateAmlRiskFactorHandler)
 		r.With(auth.RequirePermission(services.PermAmlRiskConfigure)).
 			Patch("/factors/{factorID}", handlers.UpdateAmlRiskFactorHandler)
+		r.With(auth.RequirePermission(services.PermAmlRiskConfigure)).
+			Put("/factors/{factorID}/rules", handlers.SetAmlRiskFactorRulesHandler)
 
 		r.With(auth.RequirePermission(services.PermAmlRiskRead)).
 			Get("/assessments/{assessmentID}", handlers.GetAmlAssessmentHandler)

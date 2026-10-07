@@ -181,6 +181,103 @@ func TestAmlScoreIgnoresUnratedDimensions(t *testing.T) {
 	}
 }
 
+// ratingForLookup matches exact values, case- and whitespace-insensitively,
+// and falls back to the factor's own default for anything unmatched — never
+// silently to "low".
+func TestRatingForLookup(t *testing.T) {
+	rules := []models.AmlRiskFactorRule{
+		{MatchValue: "INDIVIDUAL", Rating: 1},
+		{MatchValue: "CORPORATE", Rating: 2},
+	}
+	if got := ratingForLookup(rules, "corporate", 9); got != 2 {
+		t.Errorf("exact match (case-insensitive) = %d, want 2", got)
+	}
+	if got := ratingForLookup(rules, "  INDIVIDUAL  ", 9); got != 1 {
+		t.Errorf("match with surrounding whitespace = %d, want 1", got)
+	}
+	if got := ratingForLookup(rules, "PENSION", 9); got != 9 {
+		t.Errorf("unmatched value = %d, want the default rating 9", got)
+	}
+	if got := ratingForLookup(rules, "", 9); got != 9 {
+		t.Errorf("blank value = %d, want the default rating 9", got)
+	}
+}
+
+// ratingForThreshold places a value in the first band it does not exceed,
+// and a catch-all row (no upper bound) wins over anything higher than every
+// finite band.
+func TestRatingForThreshold(t *testing.T) {
+	rules := []models.AmlRiskFactorRule{
+		{UpperBound: amlFloat(1_000_000), Rating: 1},
+		{UpperBound: amlFloat(10_000_000), Rating: 2},
+		{UpperBound: nil, Rating: 3},
+	}
+	for _, check := range []struct {
+		amount float64
+		want   int
+	}{
+		{0, 1}, {1_000_000, 1}, {1_000_000.01, 2},
+		{10_000_000, 2}, {10_000_001, 3}, {1_000_000_000, 3},
+	} {
+		if got := ratingForThreshold(rules, check.amount, 9); got != check.want {
+			t.Errorf("amount %v = %d, want %d", check.amount, got, check.want)
+		}
+	}
+	if got := ratingForThreshold(nil, 500, 9); got != 9 {
+		t.Errorf("no rules at all = %d, want the default rating 9", got)
+	}
+}
+
+// Political exposure is a boolean, keyed TRUE/FALSE, not left-alone-means-low:
+// a factor with no rules for either value falls to the configured default,
+// the same as any other unmatched lookup.
+func TestPoliticalExposureIsALookupOnTrueFalse(t *testing.T) {
+	factor := models.AmlRiskFactor{
+		Code: AmlFactorPoliticalExposure, RuleType: models.AmlRuleLookup,
+		DefaultRating: models.AmlRatingMedium,
+		Rules: []models.AmlRiskFactorRule{
+			{MatchValue: "TRUE", Rating: models.AmlRatingHigh},
+			{MatchValue: "FALSE", Rating: models.AmlRatingLow},
+		},
+	}
+	if rating, _ := computeFactorRating(factor, amlScoringContext{IsPEP: true}); rating != models.AmlRatingHigh {
+		t.Errorf("PEP = %d, want HIGH", rating)
+	}
+	if rating, _ := computeFactorRating(factor, amlScoringContext{IsPEP: false}); rating != models.AmlRatingLow {
+		t.Errorf("not PEP = %d, want LOW", rating)
+	}
+}
+
+// Transaction countries takes the worst of the countries actually declared,
+// not an average and not just the first one — the point of the factor is
+// that one bad jurisdiction is enough.
+func TestTransactionCountriesTakesTheWorstDeclared(t *testing.T) {
+	factor := models.AmlRiskFactor{
+		Code: AmlFactorTransactionCountries, RuleType: models.AmlRuleLookup,
+		DefaultRating: models.AmlRatingLow,
+		Rules: []models.AmlRiskFactorRule{
+			{MatchValue: "KENYA", Rating: models.AmlRatingLow},
+			{MatchValue: "UGANDA", Rating: models.AmlRatingMedium},
+			{MatchValue: "NORTH KOREA", Rating: models.AmlRatingHigh},
+		},
+	}
+	rating, basis := computeFactorRating(factor, amlScoringContext{
+		TransactionCountries: "Kenya, Uganda, North Korea",
+	})
+	if rating != models.AmlRatingHigh {
+		t.Errorf("worst of three declared = %d, want HIGH", rating)
+	}
+	if basis == "" {
+		t.Error("basis should name which country drove the rating")
+	}
+
+	// Nothing declared: the factor's own default, not a crash.
+	rating, _ = computeFactorRating(factor, amlScoringContext{})
+	if rating != models.AmlRatingLow {
+		t.Errorf("nothing declared = %d, want the factor's default LOW", rating)
+	}
+}
+
 // Every factor the template carries is seeded, under the dimension it
 // belongs to, so a fresh install assesses the whole grid.
 func TestDefaultAmlFactorsCoverEveryDimension(t *testing.T) {
@@ -188,11 +285,15 @@ func TestDefaultAmlFactorsCoverEveryDimension(t *testing.T) {
 		t.Fatalf("the template carries 9 factors, the defaults carry %d", len(defaultAmlFactors))
 	}
 	counts := map[string]int{}
-	for _, factor := range defaultAmlFactors {
-		if factor.Weight <= 0 {
-			t.Errorf("%s is seeded with a weight of %g", factor.Code, factor.Weight)
+	for _, seed := range defaultAmlFactors {
+		if seed.Factor.Weight <= 0 {
+			t.Errorf("%s is seeded with a weight of %g", seed.Factor.Code, seed.Factor.Weight)
 		}
-		counts[factor.Dimension]++
+		if len(seed.Rules) == 0 && seed.Factor.Code != AmlFactorCountryOfOperation &&
+			seed.Factor.Code != AmlFactorTransactionCountries {
+			t.Errorf("%s is seeded with no rules, so it will always score its default rating", seed.Factor.Code)
+		}
+		counts[seed.Factor.Dimension]++
 	}
 	for _, dimension := range models.AmlDimensions {
 		if counts[dimension] == 0 {

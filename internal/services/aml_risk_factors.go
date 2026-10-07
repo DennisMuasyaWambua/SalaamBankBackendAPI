@@ -1,22 +1,24 @@
 package services
 
-// The risk factors a customer is assessed against, and what each counts for.
+// The risk factors a customer is assessed against, what each counts for, and
+// the rule that turns the customer's own captured data into a rating for it.
 //
 // This is the firm's calibration of its own AML/CFT/CPF risk model, so it is
 // data rather than constants: the risk and compliance desk retunes a weight
-// as its understanding of the book changes, without a release. It is
-// deliberately not the assessor's to touch — the route that writes here asks
-// for aml_risk:configure, which only administrators and the risk/compliance
-// desk hold, because an assessor who could move the weights could make the
-// score come out wherever they wanted.
+// or a rule as its understanding of the book changes, without a release. It
+// is deliberately not the assessor's to touch — the routes that write here
+// ask for aml_risk:configure, which only administrators and the
+// risk/compliance desk hold, because whoever can move a weight or a rating
+// rule can make any customer's score come out wherever suited them.
 //
-// Changing a weight changes what future assessments score. It never changes
-// one already made: an assessment copies the weight each factor carried onto
-// its own rows when it is scored.
+// Changing a weight or a rule changes what a future assessment scores. It
+// never changes one already made: an assessment copies the weight each
+// factor carried, and the rating each rule produced, onto its own rows.
 
 import (
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -28,7 +30,8 @@ import (
 
 // The factor codes the template assesses. Stable identities: an assessment
 // records the code, so renaming a factor later leaves past assessments
-// readable.
+// readable. Each is wired in aml_risk_assessment.go to the one field of the
+// client's own file it is computed from.
 const (
 	AmlFactorCustomerType         = "CUSTOMER_TYPE"
 	AmlFactorSourceOfWealth       = "SOURCE_OF_WEALTH"
@@ -41,85 +44,187 @@ const (
 	AmlFactorTransactionBehaviour = "TRANSACTION_BEHAVIOUR"
 )
 
+// boolToken is the lookup key a true/false input is matched against —
+// POLITICAL_EXPOSURE's rules are keyed "TRUE" and "FALSE".
+func boolToken(value bool) string {
+	if value {
+		return "TRUE"
+	}
+	return "FALSE"
+}
+
+// f is a small helper for literal float pointers in the seed data below.
+func amlFloat(v float64) *float64 { return &v }
+
 // defaultAmlFactors is the grid as the firm's template sets it out, used to
-// seed a fresh install. Every factor starts weighted 1 — equal within its
-// dimension — which scores exactly as the template's plain average does.
-// Retuning happens in the database through the configure route, never here.
-var defaultAmlFactors = []models.AmlRiskFactor{
+// seed a fresh install. Every weight starts equal, which scores exactly as
+// the template's plain average does. The rules below are provisional —
+// placeholders so the grid computes something from the day it is seeded —
+// and are the first thing the risk desk should set to the firm's actual
+// policy on the AML Risk Model screen before relying on this for real
+// customers. Nothing here is a judgement this system is entitled to make on
+// the firm's behalf.
+var defaultAmlFactors = []struct {
+	Factor models.AmlRiskFactor
+	Rules  []models.AmlRiskFactorRule
+}{
 	{
-		Dimension: models.AmlDimensionCustomer, Code: AmlFactorCustomerType,
-		Name:        "Customer Type",
-		Description: "What kind of customer this is — an individual, a corporate, a bank or other financial institution, a trust or a pension scheme — and the inherent risk that carries.",
-		Weight:      1, SortOrder: 10,
+		Factor: models.AmlRiskFactor{
+			Dimension: models.AmlDimensionCustomer, Code: AmlFactorCustomerType,
+			Name:        "Customer Type",
+			Description: "What kind of customer this is — an individual, a corporate, a bank or other financial institution, a trust or a pension scheme — and the inherent risk that carries. Computed from the client type recorded in Section 1.",
+			Weight:      1, SortOrder: 10, RuleType: models.AmlRuleLookup, DefaultRating: models.AmlRatingMedium,
+		},
+		Rules: []models.AmlRiskFactorRule{
+			{MatchValue: "INDIVIDUAL", Rating: models.AmlRatingLow, SortOrder: 10},
+			{MatchValue: "CORPORATE", Rating: models.AmlRatingMedium, SortOrder: 20},
+			{MatchValue: "PENSION", Rating: models.AmlRatingLow, SortOrder: 30},
+		},
 	},
 	{
-		Dimension: models.AmlDimensionCustomer, Code: AmlFactorSourceOfWealth,
-		Name:        "Source of Wealth/Funds",
-		Description: "Where the money being placed came from, and how well that is evidenced.",
-		Weight:      1, SortOrder: 20,
+		Factor: models.AmlRiskFactor{
+			Dimension: models.AmlDimensionCustomer, Code: AmlFactorSourceOfWealth,
+			Name:        "Source of Wealth/Funds",
+			Description: "Where the money being placed came from. Computed from the source-of-funds classification captured at onboarding.",
+			Weight:      1, SortOrder: 20, RuleType: models.AmlRuleLookup, DefaultRating: models.AmlRatingMedium,
+		},
+		Rules: []models.AmlRiskFactorRule{
+			{MatchValue: models.SourceOfFundsSalary, Rating: models.AmlRatingLow, SortOrder: 10},
+			{MatchValue: models.SourceOfFundsPension, Rating: models.AmlRatingLow, SortOrder: 20},
+			{MatchValue: models.SourceOfFundsInvestment, Rating: models.AmlRatingLow, SortOrder: 30},
+			{MatchValue: models.SourceOfFundsShareholders, Rating: models.AmlRatingLow, SortOrder: 40},
+			{MatchValue: models.SourceOfFundsBusiness, Rating: models.AmlRatingMedium, SortOrder: 50},
+			{MatchValue: models.SourceOfFundsSaleOfAssets, Rating: models.AmlRatingMedium, SortOrder: 60},
+			{MatchValue: models.SourceOfFundsInheritance, Rating: models.AmlRatingMedium, SortOrder: 70},
+			{MatchValue: models.SourceOfFundsLoan, Rating: models.AmlRatingMedium, SortOrder: 80},
+			{MatchValue: models.SourceOfFundsOther, Rating: models.AmlRatingMedium, SortOrder: 90},
+		},
 	},
 	{
-		Dimension: models.AmlDimensionCustomer, Code: AmlFactorPoliticalExposure,
-		Name:        "Political Exposure",
-		Description: "Whether the customer, a beneficial owner or a close associate is a politically exposed person.",
-		Weight:      1, SortOrder: 30,
+		Factor: models.AmlRiskFactor{
+			Dimension: models.AmlDimensionCustomer, Code: AmlFactorPoliticalExposure,
+			Name:        "Political Exposure",
+			Description: "Whether the customer — or for a corporate, any beneficial owner — is a politically exposed person.",
+			Weight:      1, SortOrder: 30, RuleType: models.AmlRuleLookup, DefaultRating: models.AmlRatingMedium,
+		},
+		Rules: []models.AmlRiskFactorRule{
+			{MatchValue: "FALSE", Rating: models.AmlRatingLow, SortOrder: 10},
+			{MatchValue: "TRUE", Rating: models.AmlRatingHigh, SortOrder: 20},
+		},
 	},
 	{
-		Dimension: models.AmlDimensionProduct, Code: AmlFactorProductsUsed,
-		Name:        "Investment Products Used",
-		Description: "The products the customer will hold, and how exposed each is to misuse.",
-		Weight:      1, SortOrder: 10,
+		Factor: models.AmlRiskFactor{
+			Dimension: models.AmlDimensionProduct, Code: AmlFactorProductsUsed,
+			Name:        "Investment Products Used",
+			Description: "The products the customer is expected to hold, and how exposed each is to misuse. Computed from the expected product captured at onboarding.",
+			Weight:      1, SortOrder: 10, RuleType: models.AmlRuleLookup, DefaultRating: models.AmlRatingMedium,
+		},
+		Rules: []models.AmlRiskFactorRule{
+			{MatchValue: models.InstrumentFixedDeposit, Rating: models.AmlRatingLow, SortOrder: 10},
+			{MatchValue: models.InstrumentSukuk, Rating: models.AmlRatingLow, SortOrder: 20},
+			{MatchValue: models.InstrumentUnitTrust, Rating: models.AmlRatingMedium, SortOrder: 30},
+			{MatchValue: models.InstrumentEquity, Rating: models.AmlRatingMedium, SortOrder: 40},
+			{MatchValue: models.InstrumentProperty, Rating: models.AmlRatingMedium, SortOrder: 50},
+			{MatchValue: "OTHER", Rating: models.AmlRatingMedium, SortOrder: 60},
+		},
 	},
 	{
-		Dimension: models.AmlDimensionProduct, Code: AmlFactorInstrumentComplex,
-		Name:        "Complexity of Instruments",
-		Description: "How complex the instruments are, and how far that complexity could obscure the beneficial owner or the flow of funds.",
-		Weight:      1, SortOrder: 20,
+		Factor: models.AmlRiskFactor{
+			Dimension: models.AmlDimensionProduct, Code: AmlFactorInstrumentComplex,
+			Name:        "Complexity of Instruments",
+			Description: "How far the instrument's own complexity could obscure the beneficial owner or the flow of funds. Computed from the same expected product.",
+			Weight:      1, SortOrder: 20, RuleType: models.AmlRuleLookup, DefaultRating: models.AmlRatingMedium,
+		},
+		Rules: []models.AmlRiskFactorRule{
+			{MatchValue: models.InstrumentFixedDeposit, Rating: models.AmlRatingLow, SortOrder: 10},
+			{MatchValue: models.InstrumentSukuk, Rating: models.AmlRatingLow, SortOrder: 20},
+			{MatchValue: models.InstrumentUnitTrust, Rating: models.AmlRatingMedium, SortOrder: 30},
+			{MatchValue: models.InstrumentEquity, Rating: models.AmlRatingMedium, SortOrder: 40},
+			{MatchValue: models.InstrumentProperty, Rating: models.AmlRatingHigh, SortOrder: 50},
+			{MatchValue: "OTHER", Rating: models.AmlRatingMedium, SortOrder: 60},
+		},
 	},
 	{
-		Dimension: models.AmlDimensionGeographic, Code: AmlFactorCountryOfOperation,
-		Name:        "Country of Residence/Operation",
-		Description: "Where the customer is resident or operates, against that jurisdiction's AML/CFT standing.",
-		Weight:      1, SortOrder: 10,
+		Factor: models.AmlRiskFactor{
+			Dimension: models.AmlDimensionGeographic, Code: AmlFactorCountryOfOperation,
+			Name:        "Country of Residence/Operation",
+			Description: "Where the customer is resident or incorporated, against that jurisdiction's AML/CFT standing. Computed from the nationality or place of incorporation on file. Unlisted here, PLACEHOLDER — the risk desk must build the real country table.",
+			Weight:      1, SortOrder: 10, RuleType: models.AmlRuleLookup, DefaultRating: models.AmlRatingMedium,
+		},
+		Rules: []models.AmlRiskFactorRule{
+			{MatchValue: "KENYA", Rating: models.AmlRatingLow, SortOrder: 10},
+		},
 	},
 	{
-		Dimension: models.AmlDimensionGeographic, Code: AmlFactorTransactionCountries,
-		Name:        "Countries Involved in Transactions",
-		Description: "The jurisdictions the customer's funds are expected to move through.",
-		Weight:      1, SortOrder: 20,
+		Factor: models.AmlRiskFactor{
+			Dimension: models.AmlDimensionGeographic, Code: AmlFactorTransactionCountries,
+			Name:        "Countries Involved in Transactions",
+			Description: "The jurisdictions the customer's funds are expected to move through, besides where they reside. Computed from what was declared at onboarding; the worst-rated country named decides the factor.",
+			Weight:      1, SortOrder: 20, RuleType: models.AmlRuleLookup, DefaultRating: models.AmlRatingLow,
+		},
+		Rules: []models.AmlRiskFactorRule{
+			{MatchValue: "KENYA", Rating: models.AmlRatingLow, SortOrder: 10},
+		},
 	},
 	{
-		Dimension: models.AmlDimensionTransactional, Code: AmlFactorExpectedActivity,
-		Name:        "Expected Activity Level",
-		Description: "The size and frequency of activity expected, against what the customer's profile would explain.",
-		Weight:      1, SortOrder: 10,
+		Factor: models.AmlRiskFactor{
+			Dimension: models.AmlDimensionTransactional, Code: AmlFactorExpectedActivity,
+			Name:        "Expected Activity Level",
+			Description: "The size of activity expected, against what the customer's profile would explain. Computed from the expected annual amount captured at onboarding.",
+			Weight:      1, SortOrder: 10, RuleType: models.AmlRuleThreshold, DefaultRating: models.AmlRatingMedium,
+		},
+		Rules: []models.AmlRiskFactorRule{
+			{UpperBound: amlFloat(1_000_000), Rating: models.AmlRatingLow, SortOrder: 10},
+			{UpperBound: amlFloat(10_000_000), Rating: models.AmlRatingMedium, SortOrder: 20},
+			{UpperBound: nil, Rating: models.AmlRatingHigh, SortOrder: 30},
+		},
 	},
 	{
-		Dimension: models.AmlDimensionTransactional, Code: AmlFactorTransactionBehaviour,
-		Name:        "Transaction Behavior",
-		Description: "How the customer actually transacts, and whether that matches what was expected of them.",
-		Weight:      1, SortOrder: 20,
+		Factor: models.AmlRiskFactor{
+			Dimension: models.AmlDimensionTransactional, Code: AmlFactorTransactionBehaviour,
+			Name:        "Transaction Behavior",
+			Description: "How the customer expects to transact. Necessarily the clerk's expectation at onboarding — nothing has been transacted yet — computed from the pattern captured on the form.",
+			Weight:      1, SortOrder: 20, RuleType: models.AmlRuleLookup, DefaultRating: models.AmlRatingMedium,
+		},
+		Rules: []models.AmlRiskFactorRule{
+			{MatchValue: models.TransactionPatternRegular, Rating: models.AmlRatingLow, SortOrder: 10},
+			{MatchValue: models.TransactionPatternLumpSum, Rating: models.AmlRatingMedium, SortOrder: 20},
+			{MatchValue: models.TransactionPatternIrregular, Rating: models.AmlRatingHigh, SortOrder: 30},
+			{MatchValue: models.TransactionPatternOther, Rating: models.AmlRatingMedium, SortOrder: 40},
+		},
 	},
 }
 
-// EnsureAmlRiskFactorsSeeded lays down the template's grid on a fresh
-// install. It never touches a catalogue that already has rows: the weights
-// there are the firm's, and a boot must not restate them.
+// EnsureAmlRiskFactorsSeeded lays down the template's grid, with provisional
+// rules, on a fresh install. It never touches a catalogue that already has
+// rows: the weights and rules there are the firm's, and a boot must not
+// restate them.
 func EnsureAmlRiskFactorsSeeded() {
 	var count int64
 	if err := DB.Model(&models.AmlRiskFactor{}).Count(&count).Error; err != nil || count > 0 {
 		return
 	}
 	now := time.Now()
-	rows := make([]models.AmlRiskFactor, 0, len(defaultAmlFactors))
-	for _, factor := range defaultAmlFactors {
+	for _, seed := range defaultAmlFactors {
+		factor := seed.Factor
 		factor.ID = uuid.NewString()
 		factor.Active = true
 		factor.CreatedAt, factor.UpdatedAt = now, now
-		rows = append(rows, factor)
-	}
-	if err := DB.Create(&rows).Error; err != nil {
-		return
+		if err := DB.Create(&factor).Error; err != nil {
+			return
+		}
+		rules := make([]models.AmlRiskFactorRule, 0, len(seed.Rules))
+		for _, rule := range seed.Rules {
+			rule.ID = uuid.NewString()
+			rule.FactorID = factor.ID
+			rule.CreatedAt, rule.UpdatedAt = now, now
+			rules = append(rules, rule)
+		}
+		if len(rules) > 0 {
+			if err := DB.Create(&rules).Error; err != nil {
+				return
+			}
+		}
 	}
 }
 
@@ -141,10 +246,13 @@ type AmlRiskGrid struct {
 	Bands []AmlRiskBand `json:"bands"`
 }
 
-// ListAmlRiskFactors returns the grid. Inactive factors are left out unless
-// asked for: they exist only so past assessments still read.
+// ListAmlRiskFactors returns the grid, each factor with its rules. Inactive
+// factors are left out unless asked for: they exist only so past assessments
+// still read.
 func ListAmlRiskFactors(includeInactive bool) (*AmlRiskGrid, error) {
-	query := DB.Order("sort_order, code")
+	query := DB.Preload("Rules", func(tx *gorm.DB) *gorm.DB {
+		return tx.Order("sort_order")
+	}).Order("sort_order, code")
 	if !includeInactive {
 		query = query.Where("active = ?", true)
 	}
@@ -181,23 +289,27 @@ func ListAmlRiskFactors(includeInactive bool) (*AmlRiskGrid, error) {
 	return grid, nil
 }
 
-// activeAmlFactors is the grid an assessment is built from, in display order.
+// activeAmlFactors is the grid an assessment is scored against, in display
+// order, each with its rules loaded.
 func activeAmlFactors() ([]models.AmlRiskFactor, error) {
 	var factors []models.AmlRiskFactor
-	err := DB.Where("active = ?", true).Order("dimension, sort_order, code").
-		Find(&factors).Error
+	err := DB.Preload("Rules", func(tx *gorm.DB) *gorm.DB {
+		return tx.Order("sort_order")
+	}).Where("active = ?", true).Order("dimension, sort_order, code").Find(&factors).Error
 	return factors, err
 }
 
-// AmlFactorUpdate is what the risk desk may change about a factor. The code
-// and the dimension are not among them: an assessment records the code, and
-// moving a factor between dimensions would restate what past scores meant.
+// AmlFactorUpdate is what the risk desk may change about a factor. The code,
+// dimension and rule type are not among them: an assessment records the
+// code, and changing the rule type out from under a factor would make its
+// existing rules meaningless without a redesign of them anyway.
 type AmlFactorUpdate struct {
-	Name        *string  `json:"name"`
-	Description *string  `json:"description"`
-	Weight      *float64 `json:"weight"`
-	Active      *bool    `json:"active"`
-	SortOrder   *int     `json:"sort_order"`
+	Name          *string  `json:"name"`
+	Description   *string  `json:"description"`
+	Weight        *float64 `json:"weight"`
+	DefaultRating *int     `json:"default_rating"`
+	Active        *bool    `json:"active"`
+	SortOrder     *int     `json:"sort_order"`
 }
 
 // maxAmlFactorWeight caps a weight at something a person can reason about.
@@ -205,20 +317,17 @@ type AmlFactorUpdate struct {
 // neighbours is not a calibration but a mistake.
 const maxAmlFactorWeight = 100
 
-// UpdateAmlRiskFactor retunes one factor. Reserved to the roles holding
-// aml_risk:configure, which the route enforces.
+// UpdateAmlRiskFactor retunes one factor's weight, default rating or active
+// state. Reserved to the roles holding aml_risk:configure, which the route
+// enforces.
 //
 // A dimension is never left with nothing in it: its score is the weighted
-// mean of its factors, so the last active factor cannot be deactivated or
-// weighted to nothing without the dimension ceasing to have a score at all,
-// and the total ceasing to sit on the 4–12 scale the bands are drawn on.
+// mean of its factors, so the last active factor cannot be deactivated
+// without the dimension ceasing to have a score at all, and the total
+// ceasing to sit on the 4–12 scale the bands are drawn on.
 func UpdateAmlRiskFactor(actor *models.User, factorID string, input AmlFactorUpdate) (*models.AmlRiskFactor, error) {
-	var factor models.AmlRiskFactor
-	if err := DB.Where("id = ? OR code = ?", factorID, strings.ToUpper(strings.TrimSpace(factorID))).
-		First(&factor).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, NotFound("Risk factor not found")
-		}
+	factor, err := getAmlRiskFactor(factorID)
+	if err != nil {
 		return nil, err
 	}
 
@@ -260,6 +369,17 @@ func UpdateAmlRiskFactor(actor *models.User, factorID string, input AmlFactorUpd
 			changes = append(changes, fmt.Sprintf("weight %g → %g", factor.Weight, weight))
 		}
 	}
+	if input.DefaultRating != nil {
+		rating := *input.DefaultRating
+		if rating < models.AmlRatingLow || rating > models.AmlRatingHigh {
+			return nil, BadRequest(fmt.Sprintf("The default rating must be %d (low), %d (medium) or %d (high)",
+				models.AmlRatingLow, models.AmlRatingMedium, models.AmlRatingHigh))
+		}
+		if rating != factor.DefaultRating {
+			updates["default_rating"] = rating
+			changes = append(changes, fmt.Sprintf("default rating %d → %d", factor.DefaultRating, rating))
+		}
+	}
 	if input.Active != nil && *input.Active != factor.Active {
 		active = *input.Active
 		updates["active"] = active
@@ -294,26 +414,144 @@ func UpdateAmlRiskFactor(actor *models.User, factorID string, input AmlFactorUpd
 			strings.Join(changes, "; "))
 	}
 
-	var updated models.AmlRiskFactor
-	if err := DB.Where("id = ?", factor.ID).First(&updated).Error; err != nil {
-		return nil, err
-	}
-	return &updated, nil
+	return getAmlRiskFactor(factor.ID)
 }
 
-// CreateAmlRiskFactorInput adds a factor the template did not carry.
+func getAmlRiskFactor(factorID string) (*models.AmlRiskFactor, error) {
+	var factor models.AmlRiskFactor
+	err := DB.Preload("Rules", func(tx *gorm.DB) *gorm.DB { return tx.Order("sort_order") }).
+		Where("id = ? OR code = ?", factorID, strings.ToUpper(strings.TrimSpace(factorID))).
+		First(&factor).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, NotFound("Risk factor not found")
+		}
+		return nil, err
+	}
+	return &factor, nil
+}
+
+// AmlFactorRuleInput is one row of a factor's scoring table as the risk desk
+// edits it.
+type AmlFactorRuleInput struct {
+	// LOOKUP only.
+	MatchValue string `json:"match_value"`
+	// THRESHOLD only; omit for the catch-all band.
+	UpperBound *float64 `json:"upper_bound"`
+	Rating     int      `json:"rating"`
+}
+
+// SetAmlRiskFactorRules replaces a factor's whole scoring table. Reserved to
+// aml_risk:configure. Taken as a whole set rather than row by row, the same
+// way the weights draft is: a table half-updated mid-edit would score
+// whichever customer happened to save a client file in between the two
+// writes on a table that made no sense yet.
+func SetAmlRiskFactorRules(actor *models.User, factorID string, inputs []AmlFactorRuleInput) (*models.AmlRiskFactor, error) {
+	factor, err := getAmlRiskFactor(factorID)
+	if err != nil {
+		return nil, err
+	}
+	if len(inputs) == 0 {
+		return nil, BadRequest("A factor needs at least one rule; set the default rating instead to score everything the same")
+	}
+	if len(inputs) > 200 {
+		return nil, BadRequest("A factor's scoring table is limited to 200 rows")
+	}
+
+	rules := make([]models.AmlRiskFactorRule, 0, len(inputs))
+	now := time.Now()
+	catchAll := false
+	seen := map[string]bool{}
+	for i, input := range inputs {
+		if input.Rating < models.AmlRatingLow || input.Rating > models.AmlRatingHigh {
+			return nil, BadRequest(fmt.Sprintf("Row %d: rating must be %d (low), %d (medium) or %d (high)",
+				i+1, models.AmlRatingLow, models.AmlRatingMedium, models.AmlRatingHigh))
+		}
+		rule := models.AmlRiskFactorRule{
+			ID: uuid.NewString(), FactorID: factor.ID, Rating: input.Rating,
+			SortOrder: i, CreatedAt: now, UpdatedAt: now,
+		}
+		switch factor.RuleType {
+		case models.AmlRuleThreshold:
+			if input.UpperBound == nil {
+				if catchAll {
+					return nil, BadRequest("Only one row may be left with no upper bound — it is the catch-all for everything above the others")
+				}
+				catchAll = true
+			} else if *input.UpperBound < 0 {
+				return nil, BadRequest(fmt.Sprintf("Row %d: the upper bound cannot be negative", i+1))
+			}
+			rule.UpperBound = input.UpperBound
+		default: // LOOKUP
+			value := strings.ToUpper(strings.TrimSpace(input.MatchValue))
+			if value == "" {
+				return nil, BadRequest(fmt.Sprintf("Row %d needs a value to match", i+1))
+			}
+			if seen[value] {
+				return nil, BadRequest(fmt.Sprintf("%q is matched by more than one row", value))
+			}
+			seen[value] = true
+			rule.MatchValue = value
+		}
+		rules = append(rules, rule)
+	}
+	if factor.RuleType == models.AmlRuleThreshold {
+		sort.Slice(rules, func(i, j int) bool {
+			if rules[i].UpperBound == nil {
+				return false
+			}
+			if rules[j].UpperBound == nil {
+				return true
+			}
+			return *rules[i].UpperBound < *rules[j].UpperBound
+		})
+		for i := range rules {
+			rules[i].SortOrder = i
+		}
+	}
+
+	err = DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("factor_id = ?", factor.ID).Delete(&models.AmlRiskFactorRule{}).Error; err != nil {
+			return err
+		}
+		return tx.Create(&rules).Error
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	if err := DB.Model(&models.AmlRiskFactor{}).Where("id = ?", factor.ID).
+		Updates(map[string]any{"updated_at": now, "updated_by": actor.ID}).Error; err != nil {
+		return nil, err
+	}
+
+	RecordAudit(actor, AuditModuleRisk, "Reset AML risk factor rules", factor.Code,
+		fmt.Sprintf("%d row(s)", len(rules)))
+
+	return getAmlRiskFactor(factor.ID)
+}
+
+// CreateAmlRiskFactorInput adds a factor the template did not carry. It
+// starts with no rules — every customer scores it at the default rating
+// until the risk desk builds its table — so a freshly added factor is never
+// silently treated as low risk either.
 type CreateAmlRiskFactorInput struct {
-	Dimension   string  `json:"dimension"`
-	Code        string  `json:"code"`
-	Name        string  `json:"name"`
-	Description string  `json:"description"`
-	Weight      float64 `json:"weight"`
-	SortOrder   int     `json:"sort_order"`
+	Dimension     string  `json:"dimension"`
+	Code          string  `json:"code"`
+	Name          string  `json:"name"`
+	Description   string  `json:"description"`
+	Weight        float64 `json:"weight"`
+	RuleType      string  `json:"rule_type"`
+	DefaultRating int     `json:"default_rating"`
+	SortOrder     int     `json:"sort_order"`
 }
 
 // CreateAmlRiskFactor adds a factor to a dimension. Reserved to the same
-// roles that may retune a weight: adding a factor changes what every future
-// assessment scores just as surely as moving a weight does.
+// roles that may retune a weight or a rule: adding a factor changes what
+// every future assessment scores just as surely as either does. A factor
+// added this way has no field of the client's own file wired to it, so it
+// always scores at its default rating until that wiring is added in code —
+// which the assessment screen says plainly, under "no input captured."
 func CreateAmlRiskFactor(actor *models.User, input CreateAmlRiskFactorInput) (*models.AmlRiskFactor, error) {
 	dimension, ok := matchChoice(input.Dimension, models.AmlDimensions)
 	if !ok {
@@ -337,6 +575,18 @@ func CreateAmlRiskFactor(actor *models.User, input CreateAmlRiskFactorInput) (*m
 	if weight < 0 || weight > maxAmlFactorWeight {
 		return nil, BadRequest(fmt.Sprintf("A weight must be greater than nought and at most %d", maxAmlFactorWeight))
 	}
+	ruleType, ok := matchChoice(input.RuleType, []string{models.AmlRuleLookup, models.AmlRuleThreshold})
+	if !ok {
+		ruleType = models.AmlRuleLookup
+	}
+	defaultRating := input.DefaultRating
+	if defaultRating == 0 {
+		defaultRating = models.AmlRatingMedium
+	}
+	if defaultRating < models.AmlRatingLow || defaultRating > models.AmlRatingHigh {
+		return nil, BadRequest(fmt.Sprintf("The default rating must be %d (low), %d (medium) or %d (high)",
+			models.AmlRatingLow, models.AmlRatingMedium, models.AmlRatingHigh))
+	}
 
 	var clash models.AmlRiskFactor
 	err := DB.Where("code = ?", code).First(&clash).Error
@@ -349,22 +599,24 @@ func CreateAmlRiskFactor(actor *models.User, input CreateAmlRiskFactorInput) (*m
 
 	now := time.Now()
 	factor := models.AmlRiskFactor{
-		ID:          uuid.NewString(),
-		Dimension:   dimension,
-		Code:        code,
-		Name:        name,
-		Description: strings.TrimSpace(input.Description),
-		Weight:      weight,
-		Active:      true,
-		SortOrder:   input.SortOrder,
-		UpdatedBy:   &actor.ID,
-		CreatedAt:   now,
-		UpdatedAt:   now,
+		ID:            uuid.NewString(),
+		Dimension:     dimension,
+		Code:          code,
+		Name:          name,
+		Description:   strings.TrimSpace(input.Description),
+		Weight:        weight,
+		RuleType:      ruleType,
+		DefaultRating: defaultRating,
+		Active:        true,
+		SortOrder:     input.SortOrder,
+		UpdatedBy:     &actor.ID,
+		CreatedAt:     now,
+		UpdatedAt:     now,
 	}
 	if err := DB.Create(&factor).Error; err != nil {
 		return nil, err
 	}
 	RecordAudit(actor, AuditModuleRisk, "Added AML risk factor", factor.Code,
-		fmt.Sprintf("%s, weighted %g", models.AmlDimensionNames[dimension], weight))
+		fmt.Sprintf("%s, weighted %g, no rules yet — scores at the default rating", models.AmlDimensionNames[dimension], weight))
 	return &factor, nil
 }
