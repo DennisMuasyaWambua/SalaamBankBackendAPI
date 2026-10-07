@@ -95,8 +95,12 @@ type AmlRiskFactor struct {
 	// a value the firm has not yet classified, or no value captured at all.
 	// Never silently treated as low risk — the firm sets this deliberately,
 	// the same way it sets every other rating here.
+	// No omitempty: GORM leaves this nil rather than []AmlRiskFactorRule{}
+	// when a factor carries no rules — a freshly created factor always does,
+	// by design — and omitempty on a nil slice drops the key entirely rather
+	// than writing "rules": [], which left the frontend reading undefined.
 	DefaultRating int                 `gorm:"not null;default:2" json:"default_rating"`
-	Rules         []AmlRiskFactorRule `gorm:"foreignKey:FactorID" json:"rules,omitempty"`
+	Rules         []AmlRiskFactorRule `gorm:"foreignKey:FactorID" json:"rules"`
 	Active        bool                `gorm:"not null;default:true;index" json:"active"`
 	SortOrder     int                 `json:"sort_order"`
 	UpdatedBy     *int64              `json:"updated_by"`

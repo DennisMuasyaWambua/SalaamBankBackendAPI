@@ -262,8 +262,9 @@ func ListAmlRiskFactors(includeInactive bool) (*AmlRiskGrid, error) {
 	}
 
 	byDimension := map[string][]models.AmlRiskFactor{}
-	for _, factor := range factors {
-		byDimension[factor.Dimension] = append(byDimension[factor.Dimension], factor)
+	for i := range factors {
+		normaliseFactorRules(&factors[i])
+		byDimension[factors[i].Dimension] = append(byDimension[factors[i].Dimension], factors[i])
 	}
 
 	grid := &AmlRiskGrid{
@@ -296,7 +297,25 @@ func activeAmlFactors() ([]models.AmlRiskFactor, error) {
 	err := DB.Preload("Rules", func(tx *gorm.DB) *gorm.DB {
 		return tx.Order("sort_order")
 	}).Where("active = ?", true).Order("dimension, sort_order, code").Find(&factors).Error
-	return factors, err
+	if err != nil {
+		return nil, err
+	}
+	for i := range factors {
+		normaliseFactorRules(&factors[i])
+	}
+	return factors, nil
+}
+
+// normaliseFactorRules turns the nil slice GORM leaves a factor with no
+// rules bearing into an empty one. A nil slice marshals to JSON "null" —
+// with or without omitempty — and the frontend reads a factor's rules
+// unconditionally as an array, so a freshly created factor (which carries
+// none, by design) would otherwise hand it undefined/null and crash on
+// first read.
+func normaliseFactorRules(factor *models.AmlRiskFactor) {
+	if factor.Rules == nil {
+		factor.Rules = []models.AmlRiskFactorRule{}
+	}
 }
 
 // AmlFactorUpdate is what the risk desk may change about a factor. The code,
@@ -428,6 +447,7 @@ func getAmlRiskFactor(factorID string) (*models.AmlRiskFactor, error) {
 		}
 		return nil, err
 	}
+	normaliseFactorRules(&factor)
 	return &factor, nil
 }
 
@@ -618,5 +638,6 @@ func CreateAmlRiskFactor(actor *models.User, input CreateAmlRiskFactorInput) (*m
 	}
 	RecordAudit(actor, AuditModuleRisk, "Added AML risk factor", factor.Code,
 		fmt.Sprintf("%s, weighted %g, no rules yet — scores at the default rating", models.AmlDimensionNames[dimension], weight))
+	normaliseFactorRules(&factor)
 	return &factor, nil
 }
