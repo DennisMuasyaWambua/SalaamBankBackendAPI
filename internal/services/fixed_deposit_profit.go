@@ -142,6 +142,11 @@ type ProfitScheduleMonth struct {
 	// True once the month has run to its end on or before the as-of date —
 	// what has been earned, as against what is still projected.
 	Elapsed bool `json:"elapsed"`
+	// True once this month's own amount receivable has already been pushed
+	// into cash — see nextUnpushedMonth, which this is read off, so the two
+	// can never disagree about which month is next. Always false on a month
+	// that has not elapsed: nothing pushes ahead of what has actually run.
+	Pushed bool `json:"pushed"`
 }
 
 // FixedDepositProfitSchedule is one placement's whole term.
@@ -172,6 +177,11 @@ type FixedDepositProfitSchedule struct {
 	// The whole term, and the part of it already run.
 	Total        ProfitScheduleFigures `json:"total"`
 	EarnedToDate ProfitScheduleFigures `json:"earned_to_date"`
+	// How much of this placement's profit has already been pushed into
+	// cash, in its own currency. Months carry their own Pushed flag against
+	// this already; it is repeated here for a screen that wants the running
+	// figure without summing the months itself.
+	ProfitReceivedToDate float64 `json:"profit_received_to_date"`
 }
 
 // ClientFixedDepositSchedule is every placement one client holds, each with
@@ -456,6 +466,24 @@ func allUnpushedProfit(months []ProfitScheduleMonth, pushedToDate float64) float
 	return round2(total - pushedToDate)
 }
 
+// markPushedMonths sets Pushed on every month already covered by
+// pushedToDate, on the same cumulative walk nextUnpushedMonth takes — so a
+// screen reading Pushed off each row and a push actually made against the
+// placement can never name a different month as next. Returns a new slice;
+// the one passed in is left as it was.
+func markPushedMonths(months []ProfitScheduleMonth, pushedToDate float64) []ProfitScheduleMonth {
+	marked := make([]ProfitScheduleMonth, len(months))
+	cumulative := 0.0
+	for i, month := range months {
+		if month.Elapsed {
+			cumulative = round2(cumulative + month.AmountReceivable)
+			month.Pushed = cumulative <= pushedToDate+pushTolerance
+		}
+		marked[i] = month
+	}
+	return marked
+}
+
 /* ---- Loading a placement ---- */
 
 // scheduleOrderRow is one placement with the names its schedule is headed by.
@@ -478,6 +506,10 @@ type scheduleOrderRow struct {
 	PortfolioName string `gorm:"column:portfolio_name"`
 	ClientID      string `gorm:"column:client_id"`
 	Custodian     string `gorm:"column:custodian"`
+	// How much of this placement's profit has already been pushed into
+	// cash, in its own currency — see postFixedDepositProfitReceived in
+	// orders.go, the one place that advances it.
+	ProfitReceivedToDate float64 `gorm:"column:profit_received_to_date"`
 }
 
 // orderDetails decodes the raw bag, treating anything unreadable as empty:
@@ -498,7 +530,7 @@ func (row scheduleOrderRow) orderDetails() models.OrderDetails {
 
 const scheduleOrderSelect = "orders.id AS order_id, orders.instrument_id, orders.counterparty, " +
 	"orders.asset_class, orders.currency, orders.amount, orders.price_rate, orders.status, " +
-	"orders.placement_date, orders.maturity_date, orders.details, " +
+	"orders.placement_date, orders.maturity_date, orders.details, orders.profit_received_to_date, " +
 	"portfolios.id AS portfolio_id, portfolios.name AS portfolio_name, portfolios.client_id, " +
 	"COALESCE(NULLIF(portfolios.custodian, ''), 'Unassigned') AS custodian"
 
@@ -547,6 +579,7 @@ func scheduleFor(row scheduleOrderRow, names map[string]string, rates map[string
 	terms := termsFor(row.Currency, details)
 	rate := round2(row.PriceRate)
 	months := buildProfitMonths(row.Amount, rate, start, maturity, asOf, terms)
+	months = markPushedMonths(months, row.ProfitReceivedToDate)
 	total, earned := summariseMonths(months, 1)
 
 	kesRate := 1.0
@@ -557,28 +590,29 @@ func scheduleFor(row scheduleOrderRow, names map[string]string, rates map[string
 	}
 
 	return &FixedDepositProfitSchedule{
-		OrderID:       row.OrderID,
-		InstrumentID:  row.InstrumentID,
-		Counterparty:  row.Counterparty,
-		Bank:          strings.TrimSpace(details["bank"]),
-		PortfolioID:   row.PortfolioID,
-		PortfolioName: row.PortfolioName,
-		ClientID:      row.ClientID,
-		ClientName:    names[row.ClientID],
-		Custodian:     row.Custodian,
-		Currency:      row.Currency,
-		Principal:     row.Amount,
-		PrincipalKES:  round2(row.Amount * kesRate),
-		KESRate:       kesRate,
-		ProfitRate:    rate,
-		PlacementDate: start.Format(dateLayout),
-		MaturityDate:  maturity.Format(dateLayout),
-		Status:        row.Status,
-		AsOf:          asOf.Format(dateLayout),
-		Terms:         terms,
-		Months:        months,
-		Total:         total,
-		EarnedToDate:  earned,
+		OrderID:              row.OrderID,
+		InstrumentID:         row.InstrumentID,
+		Counterparty:         row.Counterparty,
+		Bank:                 strings.TrimSpace(details["bank"]),
+		PortfolioID:          row.PortfolioID,
+		PortfolioName:        row.PortfolioName,
+		ClientID:             row.ClientID,
+		ClientName:           names[row.ClientID],
+		Custodian:            row.Custodian,
+		Currency:             row.Currency,
+		Principal:            row.Amount,
+		PrincipalKES:         round2(row.Amount * kesRate),
+		KESRate:              kesRate,
+		ProfitRate:           rate,
+		PlacementDate:        start.Format(dateLayout),
+		MaturityDate:         maturity.Format(dateLayout),
+		Status:               row.Status,
+		AsOf:                 asOf.Format(dateLayout),
+		Terms:                terms,
+		Months:               months,
+		Total:                total,
+		EarnedToDate:         earned,
+		ProfitReceivedToDate: row.ProfitReceivedToDate,
 	}, nil
 }
 

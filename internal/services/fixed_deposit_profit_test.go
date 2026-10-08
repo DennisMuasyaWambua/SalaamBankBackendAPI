@@ -446,3 +446,69 @@ func TestPushingEveryMonthInTurnAddsUpToAllUnpushedProfit(t *testing.T) {
 		t.Errorf("summed one month at a time = %.2f, want %.2f (allUnpushedProfit from a standing start)", pushed, want)
 	}
 }
+
+/* ---- Marking which months are already pushed ---- */
+
+// markPushedMonths and nextUnpushedMonth must never disagree about which
+// month is next — a screen reading Pushed off each row, and a push actually
+// made against the placement, are reading the same cumulative walk.
+func TestMarkPushedMonthsAgreesWithNextUnpushedMonth(t *testing.T) {
+	months := exampleMonths(t)
+	amounts := elapsedAmounts(t)
+
+	pushed := 0.0
+	for i := range amounts {
+		marked := markPushedMonths(months, pushed)
+
+		for j, month := range marked {
+			wantPushed := j < i // every month before the one about to be pushed
+			if month.Pushed != wantPushed {
+				t.Fatalf("after %d push(es): month %d (%s) pushed = %v, want %v",
+					i, j, month.Period, month.Pushed, wantPushed)
+			}
+		}
+
+		next, period := nextUnpushedMonth(months, pushed)
+		if next != amounts[i] || period != months[i].Period {
+			t.Fatalf("after %d push(es): next = (%.2f, %q), want (%.2f, %q)",
+				i, next, period, amounts[i], months[i].Period)
+		}
+		pushed = round2(pushed + next)
+	}
+
+	// Every elapsed month pushed: all of them read Pushed, and none left
+	// unelapsed is ever marked as though it were.
+	marked := markPushedMonths(months, pushed)
+	for _, month := range marked {
+		if month.Elapsed && !month.Pushed {
+			t.Errorf("%s is elapsed and fully paid for but reads unpushed", month.Period)
+		}
+		if !month.Elapsed && month.Pushed {
+			t.Errorf("%s has not elapsed but reads pushed", month.Period)
+		}
+	}
+}
+
+// A month that has not elapsed is never marked pushed, however large
+// pushedToDate is — nothing pushes ahead of what has actually run.
+func TestMarkPushedMonthsNeverMarksAnUnelapsedMonthPushed(t *testing.T) {
+	months := exampleMonths(t)
+	huge := 1_000_000_000.0 // far more than the whole term could ever earn
+
+	marked := markPushedMonths(months, huge)
+	for _, month := range marked {
+		if !month.Elapsed && month.Pushed {
+			t.Errorf("%s has not elapsed but reads pushed against an oversized pushedToDate", month.Period)
+		}
+	}
+}
+
+// Nothing pushed yet: no month reads Pushed, elapsed or not.
+func TestMarkPushedMonthsWithNothingPushedYet(t *testing.T) {
+	months := exampleMonths(t)
+	for _, month := range markPushedMonths(months, 0) {
+		if month.Pushed {
+			t.Errorf("%s reads pushed with pushedToDate at zero", month.Period)
+		}
+	}
+}
