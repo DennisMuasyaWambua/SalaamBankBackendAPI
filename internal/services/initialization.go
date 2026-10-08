@@ -109,6 +109,8 @@ func SynchronizeDatabase() {
 	backfillClientOrigin()
 	ensureClientNumberSequence()
 	backfillClientNumbers()
+	ensureOrderNumberSequence()
+	backfillOrderNumbers()
 	slog.Info("Migrations applied successfully!")
 }
 
@@ -157,6 +159,55 @@ func backfillClientNumbers() {
 	}
 	if len(clientIDs) > 0 {
 		slog.Info("Backfilled client numbers", "clients", len(clientIDs))
+	}
+}
+
+// ensureOrderNumberSequence creates the sequence an order draws its
+// human-readable number from, on the same reasoning as
+// ensureClientNumberSequence: a plain SQL sequence rather than "SELECT MAX +
+// 1", so two desks raising an order at the same moment can never be handed
+// the same number.
+func ensureOrderNumberSequence() {
+	if err := DB.Exec(`CREATE SEQUENCE IF NOT EXISTS order_number_seq START 1`).Error; err != nil {
+		slog.Error("Failed to create order_number_seq", "error", err)
+	}
+}
+
+// nextOrderNumber draws the next value and formats it the way every order
+// is shown on the blotter: "ODR000001".
+func nextOrderNumber(tx *gorm.DB) (string, error) {
+	var next int64
+	if err := tx.Raw(`SELECT nextval('order_number_seq')`).Scan(&next).Error; err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("ODR%06d", next), nil
+}
+
+// backfillOrderNumbers gives every order that predates this field a number,
+// oldest first, so the blotter reads in the order orders were actually
+// raised rather than however they happen to come back from a query.
+func backfillOrderNumbers() {
+	var orderIDs []string
+	if err := DB.Model(&models.Order{}).
+		Where("order_number IS NULL OR order_number = ''").
+		Order("created_at ASC").
+		Pluck("id", &orderIDs).Error; err != nil {
+		slog.Error("Failed to find orders needing an order number", "error", err)
+		return
+	}
+	for _, orderID := range orderIDs {
+		number, err := nextOrderNumber(DB)
+		if err != nil {
+			slog.Error("Failed to draw an order number", "error", err)
+			return
+		}
+		if err := DB.Model(&models.Order{}).Where("id = ?", orderID).
+			Update("order_number", number).Error; err != nil {
+			slog.Error("Failed to backfill order number", "order_id", orderID, "error", err)
+		}
+	}
+	if len(orderIDs) > 0 {
+		slog.Info("Backfilled order numbers", "orders", len(orderIDs))
 	}
 }
 

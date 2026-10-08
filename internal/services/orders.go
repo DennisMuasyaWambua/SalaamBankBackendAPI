@@ -318,6 +318,12 @@ func buildOrder(actor *models.User, portfolioID string, input CreateOrderInput) 
 // recorded against all three roles, since no separate checker or approver is
 // required any more.
 func insertApprovedOrder(tx *gorm.DB, actor *models.User, order *models.Order) error {
+	number, err := nextOrderNumber(tx)
+	if err != nil {
+		return err
+	}
+	order.OrderNumber = number
+
 	if err := tx.Omit("Approval").Create(order).Error; err != nil {
 		return err
 	}

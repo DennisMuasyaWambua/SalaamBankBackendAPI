@@ -373,7 +373,12 @@ type ClientInvestmentObjective struct {
 }
 
 type Order struct {
-	ID           string  `gorm:"type:char(36);primaryKey" json:"id"`
+	ID string `gorm:"type:char(36);primaryKey" json:"id"`
+	// The human-readable identity of this order — "ODR000001" — assigned
+	// once, in the order orders are actually raised. The ID above is what
+	// every foreign key and URL addresses it by; this is what a person reads
+	// off the blotter and says out loud.
+	OrderNumber  string  `gorm:"size:20;uniqueIndex" json:"order_number"`
 	PortfolioID  string  `gorm:"type:char(36);not null;index" json:"portfolio_id"`
 	InstrumentID string  `gorm:"size:100;not null" json:"instrument_id"` // e.g., ISIN 'XS3072231809'
 	AssetClass   string  `gorm:"size:50" json:"asset_class"`             // Sukuk, FD, Property
