@@ -18,7 +18,7 @@ import (
 // AUM and CashBalance both shadow the stored column of the same name (Go's
 // JSON encoding lets an outer field of the same name win over an embedded
 // one): AUM is the portfolio's placement amount, converted from its own
-// currency to KES at today's published rate — what the client has under
+// currency to USD at today's published rate — what the client has under
 // management, revalued for today's rate whether or not it has been deployed
 // yet. CashBalance is AUM less whatever approved orders have actually
 // invested: the uninvested residual, not the stale cash_balance column. Both
@@ -134,12 +134,12 @@ func GetPortfolioSummary(portfolioID string) (*PortfolioSummary, error) {
 		return nil, err
 	}
 
-	aumKES := toKES(portfolio.PlacementAmount, portfolio.Currency, rates)
-	cashKES := aumKES - investedFromOrders(portfolio.Orders, rates)
+	aumUSD := toUSD(portfolio.PlacementAmount, portfolio.Currency, rates)
+	cashUSD := aumUSD - investedFromOrders(portfolio.Orders, rates)
 	return &PortfolioSummary{
 		Portfolio:          *portfolio,
-		AUM:                aumKES,
-		CashBalance:        cashKES,
+		AUM:                aumUSD,
+		CashBalance:        cashUSD,
 		ClientName:         clientName,
 		ManagerName:        managerName,
 		FixedDepositOrders: fixedDepositOrderViews(portfolio.Orders, time.Now()),

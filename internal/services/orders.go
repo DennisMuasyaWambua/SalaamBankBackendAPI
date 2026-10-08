@@ -217,7 +217,7 @@ func ListOrders(status, assetClass string) ([]OrderSummary, error) {
 			PortfolioName: portfolioNames[order.PortfolioID],
 			MakerName:     makerNames[order.MakerID],
 			Documents:     documentsByOrder[order.ID],
-			AmountKES:     round2(toKES(order.Amount, order.Currency, rates)),
+			AmountKES:     round2(toUSD(order.Amount, order.Currency, rates)),
 		}
 		if approval, found := approvalsByOrder[order.ID]; found {
 			summary.Approval = &approval
@@ -651,9 +651,9 @@ func loadOrderApproval(orderID string) (*models.Order, *models.ApprovalRequest, 
 func orderCurrency(value string) (string, error) {
 	currency := strings.ToUpper(strings.TrimSpace(value))
 	if currency == "" {
-		return "KES", nil
+		return baseCurrency, nil
 	}
-	for _, known := range []string{"KES", "USD", "GBP", "EUR"} {
+	for _, known := range []string{"USD", "KES", "GBP", "EUR"} {
 		if currency == known {
 			return currency, nil
 		}

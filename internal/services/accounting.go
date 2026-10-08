@@ -41,7 +41,7 @@ const (
 
 // baseCurrency is the reporting currency. Every journal entry is written in it;
 // the transaction currency is retained on the transaction for the statement.
-const baseCurrency = "KES"
+const baseCurrency = "USD"
 
 const dateLayout = "2006-01-02"
 

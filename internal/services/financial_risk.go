@@ -115,7 +115,7 @@ func StartFinancialRisk(actor *models.User, clientID string, input StartFinancia
 
 	currency := strings.ToUpper(strings.TrimSpace(input.Currency))
 	if currency == "" {
-		currency = "KES"
+		currency = baseCurrency
 	}
 	checks, _ := json.Marshal(financialChecklist)
 

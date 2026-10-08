@@ -62,26 +62,39 @@ func kesRates() (map[string]float64, error) {
 	return rates, nil
 }
 
-// toKES converts one figure into shillings. A currency CBK has not priced
-// today — the rate table not yet seeded, or one this system does not track —
+// toUSD converts one figure into US dollars — the currency the book is kept
+// in. CBK quotes every currency against the shilling, never directly against
+// the dollar, so a non-dollar figure crosses through shillings: its own
+// KES-per-unit rate divided by the dollar's. KES itself needs no special
+// case — kesRates carries a synthesised entry of 1 for it, so the same
+// cross-rate arithmetic reaches it too.
+//
+// A currency CBK has not priced today — the rate table not yet seeded, one
+// this system does not track, or the dollar's own rate being unavailable —
 // is carried through unconverted rather than dropped: a visibly approximate
 // total beats a dashboard that silently omits a whole placement.
-func toKES(amount float64, currency string, rates map[string]float64) float64 {
+func toUSD(amount float64, currency string, rates map[string]float64) float64 {
 	currency = strings.ToUpper(strings.TrimSpace(currency))
 	if currency == "" || currency == baseCurrency {
 		return amount
 	}
-	if rate, ok := rates[currency]; ok && rate > 0 {
-		return amount * rate
+	kesPerUSD, ok := rates[baseCurrency]
+	if !ok || kesPerUSD <= 0 {
+		slog.Warn("No dollar exchange rate on file; amount carried unconverted into a USD total",
+			"currency", currency, "amount", amount)
+		return amount
 	}
-	slog.Warn("No exchange rate on file; amount carried unconverted into a KES total",
+	if rate, ok := rates[currency]; ok && rate > 0 {
+		return amount * rate / kesPerUSD
+	}
+	slog.Warn("No exchange rate on file; amount carried unconverted into a USD total",
 		"currency", currency, "amount", amount)
 	return amount
 }
 
 // investedFromOrders sums one portfolio's already-loaded orders — the shape
 // GetPortfolio hands back, with Orders preloaded — rather than requerying:
-// each approved order converted from its own currency to KES and summed.
+// each approved order converted from its own currency to USD and summed.
 // This is the invested half of AUM; see bookAUM for the whole of it, cash
 // included.
 func investedFromOrders(orders []models.Order, rates map[string]float64) float64 {
@@ -90,33 +103,33 @@ func investedFromOrders(orders []models.Order, rates map[string]float64) float64
 		if order.Status != OrderApproved {
 			continue
 		}
-		total += toKES(order.Amount, order.Currency, rates)
+		total += toUSD(order.Amount, order.Currency, rates)
 	}
 	return total
 }
 
 // investedByPortfolio is every portfolio's approved placements, converted to
-// KES and summed per portfolio — the invested half of AUM, before its cash
+// USD and summed per portfolio — the invested half of AUM, before its cash
 // balance is added. See bookAUM.
 func investedByPortfolio(rows []approvedOrderAmount, rates map[string]float64) map[string]float64 {
 	totals := make(map[string]float64, len(rows))
 	for _, row := range rows {
-		totals[row.PortfolioID] += toKES(row.Amount, row.Currency, rates)
+		totals[row.PortfolioID] += toUSD(row.Amount, row.Currency, rates)
 	}
 	return totals
 }
 
 // bookAUM is the live, FX-converted picture of the whole book. AUM is what
-// the client placed — converted to KES at today's rate, so it moves with FX
+// the client placed — converted to USD at today's rate, so it moves with FX
 // even when nothing else changes. Cash is what AUM has not yet been put to
 // work as: placed, less whatever approved orders have actually deployed.
 // Everywhere in the app that shows "AUM" or "cash balance" means these — this
 // is the one place they are worked out, so every screen agrees on them.
 type bookAUM struct {
 	// ByPortfolio is each portfolio's own AUM — its placement amount,
-	// converted to KES — in KES.
+	// converted to USD — in USD.
 	ByPortfolio map[string]float64
-	// CashByPortfolio is each portfolio's own cash balance, in KES: AUM less
+	// CashByPortfolio is each portfolio's own cash balance, in USD: AUM less
 	// whatever it has invested via approved orders. Negative means approved
 	// orders exceed what was ever placed — a reconciliation problem worth
 	// surfacing, not a figure to clamp away.
@@ -176,18 +189,18 @@ func computeBookAUM() (*bookAUM, error) {
 		Rates:           rates,
 	}
 	for _, portfolio := range portfolios {
-		aumKES := toKES(portfolio.PlacementAmount, portfolio.Currency, rates)
-		investedKES := invested[portfolio.ID]
-		cashKES := aumKES - investedKES
-		book.ByPortfolio[portfolio.ID] = aumKES
-		book.CashByPortfolio[portfolio.ID] = cashKES
-		book.Invested += investedKES
-		book.Cash += cashKES
+		aumUSD := toUSD(portfolio.PlacementAmount, portfolio.Currency, rates)
+		investedUSD := invested[portfolio.ID]
+		cashUSD := aumUSD - investedUSD
+		book.ByPortfolio[portfolio.ID] = aumUSD
+		book.CashByPortfolio[portfolio.ID] = cashUSD
+		book.Invested += investedUSD
+		book.Cash += cashUSD
 	}
 	return book, nil
 }
 
-// assetClassTotals sums rows by asset class, in KES, ordered largest first —
+// assetClassTotals sums rows by asset class, in USD, ordered largest first —
 // the book-wide split when rows cover every portfolio, or one portfolio's
 // own split when they have already been narrowed to it.
 func assetClassTotals(rows []approvedOrderAmount, rates map[string]float64) []AllocationSlice {
@@ -199,7 +212,7 @@ func assetClassTotals(rows []approvedOrderAmount, rates map[string]float64) []Al
 			seen[row.AssetClass] = true
 			order = append(order, row.AssetClass)
 		}
-		totals[row.AssetClass] += toKES(row.Amount, row.Currency, rates)
+		totals[row.AssetClass] += toUSD(row.Amount, row.Currency, rates)
 	}
 	slices := make([]AllocationSlice, 0, len(order))
 	for _, class := range order {

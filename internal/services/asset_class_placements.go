@@ -81,7 +81,7 @@ func AssetClassPlacements(assetClass string) (*AssetClassSummary, error) {
 
 	summary := &AssetClassSummary{AssetClass: assetClass, Placements: make([]AssetClassPlacement, 0, len(rows))}
 	for _, row := range rows {
-		amountKES := toKES(row.Amount, row.Currency, rates)
+		amountKES := toUSD(row.Amount, row.Currency, rates)
 		summary.TotalKES += amountKES
 		summary.Placements = append(summary.Placements, AssetClassPlacement{
 			OrderID:       row.OrderID,

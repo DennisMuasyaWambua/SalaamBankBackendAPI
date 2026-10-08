@@ -198,15 +198,52 @@ func backfillPortfolioStatus() {
 		WHERE (placement_amount IS NULL OR placement_amount = 0) AND aum > 0`).Error; err != nil {
 		slog.Error("Failed to backfill portfolio placement", "error", err)
 	}
-	if err := DB.Exec(`UPDATE portfolios SET currency = 'KES' WHERE currency IS NULL OR currency = ''`).Error; err != nil {
+	if err := DB.Exec(`UPDATE portfolios SET currency = 'USD' WHERE currency IS NULL OR currency = ''`).Error; err != nil {
 		slog.Error("Failed to backfill portfolio currency", "error", err)
 	}
+	migrateCurrencyColumnDefaultsToUSD()
 	// Clients carry an unassessed rating until a screening or an assessment
 	// says otherwise.
 	for _, column := range []string{"compliance_risk_rating", "financial_risk_rating", "overall_risk_rating"} {
 		if err := DB.Exec(`UPDATE client_profiles SET `+column+` = ? WHERE `+column+` IS NULL OR `+column+` = ''`,
 			RatingUnassessed).Error; err != nil {
 			slog.Error("Failed to backfill client rating", "column", column, "error", err)
+		}
+	}
+}
+
+// migrateCurrencyColumnDefaultsToUSD moves every currency column's own
+// default from the shilling to the dollar, now that the dollar is the
+// currency the book is kept in.
+//
+// GORM's AutoMigrate adds a column it does not find, but it does not alter
+// one it does — so changing the struct tag above only sets the right default
+// on a column this creates fresh. A column already sitting in a database
+// from before this change keeps its old default until told otherwise, which
+// is what this does: it runs on every boot, and setting a default that is
+// already set is a no-op, so it costs nothing to run again.
+//
+// This changes what a future row defaults to if its currency is left
+// unstated. It touches no row already on file — a placement genuinely made
+// in shillings stays recorded in shillings; only a blank going forward reads
+// USD instead of KES.
+func migrateCurrencyColumnDefaultsToUSD() {
+	columns := []struct{ Table, Column string }{
+		{"orders", "currency"},
+		{"portfolios", "currency"},
+		{"transactions", "currency"},
+		{"journal_entries", "currency"},
+		{"invoices", "currency"},
+		{"bills", "currency"},
+		{"financial_risk_assessments", "currency"},
+		{"funds", "base_currency"},
+		{"fund_holdings", "currency"},
+	}
+	for _, column := range columns {
+		stmt := fmt.Sprintf(`ALTER TABLE %s ALTER COLUMN %s SET DEFAULT 'USD'`, column.Table, column.Column)
+		if err := DB.Exec(stmt).Error; err != nil {
+			slog.Error("Failed to move a currency column's default to USD",
+				"table", column.Table, "column", column.Column, "error", err)
 		}
 	}
 }

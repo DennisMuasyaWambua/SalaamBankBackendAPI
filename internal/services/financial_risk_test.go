@@ -237,10 +237,10 @@ func TestFinancialAssessmentRequired(t *testing.T) {
 	if !financialAssessmentRequired(corporate, 1_000) {
 		t.Fatal("a corporate is assessed whatever the placement")
 	}
-	if financialAssessmentRequired(individual, 4_999_999) {
+	if financialAssessmentRequired(individual, 49_999) {
 		t.Fatal("an individual below the floor needs no assessment")
 	}
-	if !financialAssessmentRequired(individual, 5_000_000) {
+	if !financialAssessmentRequired(individual, 50_000) {
 		t.Fatal("an individual at the floor needs one")
 	}
 	if financialAssessmentRequired(historical, 100_000_000) {

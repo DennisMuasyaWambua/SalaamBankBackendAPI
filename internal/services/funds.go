@@ -81,7 +81,7 @@ func CreateFund(actor *models.User, input FundInput) (*models.Fund, error) {
 	}
 	currency := strings.ToUpper(strings.TrimSpace(input.BaseCurrency))
 	if currency == "" {
-		currency = "KES"
+		currency = baseCurrency
 	}
 	inception, err := optionalDate(input.InceptionDate)
 	if err != nil {
@@ -278,11 +278,11 @@ type FundView struct {
 	ParticipantCount int                   `json:"participant_count"`
 	ClassMix         []FundClassMixRow     `json:"class_mix"`
 	LastValuation    *models.FundValuation `json:"last_valuation,omitempty"`
-	// AUMKes is AUM converted from the fund's own base currency to shillings
-	// at today's published rate — a fund priced in USD or GBP still rolls up
-	// into one comparable total, the same conversion every other AUM figure
-	// in the app goes through. See aum.go.
-	AUMKes float64 `json:"aum_kes"`
+	// AUMUsd is AUM converted from the fund's own base currency to US
+	// dollars at today's published rate — a fund priced in KES or GBP still
+	// rolls up into one comparable total, the same conversion every other
+	// AUM figure in the app goes through. See aum.go.
+	AUMUsd float64 `json:"aum_usd"`
 }
 
 // FundClassMixRow is what the fund actually holds in a class against the band
@@ -346,7 +346,7 @@ func GetFund(fundID string) (*FundView, error) {
 	if err != nil {
 		return nil, err
 	}
-	view.AUMKes = toKES(fund.AUM, fund.BaseCurrency, rates)
+	view.AUMUsd = toUSD(fund.AUM, fund.BaseCurrency, rates)
 
 	valuation, err := latestFinalValuation(fund.ID)
 	if err != nil {
@@ -416,7 +416,7 @@ func ListFunds(status, fundType string) ([]FundView, error) {
 			Fund:             fund,
 			ParticipantCount: byFund[fund.ID],
 			ClassMix:         []FundClassMixRow{},
-			AUMKes:           toKES(fund.AUM, fund.BaseCurrency, rates),
+			AUMUsd:           toUSD(fund.AUM, fund.BaseCurrency, rates),
 		}
 
 		valuation, err := latestFinalValuation(fund.ID)
@@ -924,12 +924,12 @@ func buildHolding(fundID string, valuation *models.FundValuation, input HoldingI
 
 	currency := strings.ToUpper(strings.TrimSpace(input.Currency))
 	if currency == "" {
-		currency = "KES"
+		currency = baseCurrency
 	}
 	rate := 1.0
 	if input.ExchangeRate != nil {
 		rate = *input.ExchangeRate
-	} else if currency != "KES" {
+	} else if currency != baseCurrency {
 		// Fall back to the rate table the rest of the platform uses.
 		converted, err := holdingExchangeRate(currency, valuation.ValuationDate)
 		if err != nil {
@@ -1017,11 +1017,34 @@ func derivedFigures(instrument string, input HoldingInput) (marketValue, bookVal
 	return marketValue, bookValue, accruedProfit
 }
 
-// holdingExchangeRate reads shillings per unit of a currency on or before a
-// date, from the rate table the rest of the platform uses.
+// holdingExchangeRate reads the rate to convert one unit of a currency into
+// US dollars — the currency the book is kept in — on or before a date, from
+// the rate table the rest of the platform uses. CBK quotes everything
+// against the shilling, never directly against the dollar, so this crosses
+// through it: the currency's own KES-per-unit rate on that date, divided by
+// the dollar's KES-per-unit rate on the same date.
 func holdingExchangeRate(currency, date string) (float64, error) {
+	kesPerUnit, err := kesPerUnitOn(currency, date)
+	if err != nil {
+		return 0, err
+	}
+	kesPerUSD, err := kesPerUnitOn(baseCurrency, date)
+	if err != nil {
+		return 0, err
+	}
+	return kesPerUnit / kesPerUSD, nil
+}
+
+// kesPerUnitOn reads one currency's published rate on or before a date. The
+// shilling needs no lookup: CBK never publishes a rate for itself, and one
+// unit of it is always worth exactly one shilling.
+func kesPerUnitOn(currency, date string) (float64, error) {
+	currency = strings.ToUpper(strings.TrimSpace(currency))
+	if currency == "KES" {
+		return 1, nil
+	}
 	var rate models.ExchangeRate
-	err := DB.Where("currency = ? AND rate_date <= ?", strings.ToUpper(currency), date).
+	err := DB.Where("currency = ? AND rate_date <= ?", currency, date).
 		Order("rate_date DESC").First(&rate).Error
 	if err != nil {
 		return 0, BadRequest("No exchange rate for " + currency + " on or before " + date)
@@ -1745,7 +1768,7 @@ func measureHoldingLimits(asOf string) error {
 	var cash, foreign float64
 	if err := DB.Raw(`
 		SELECT COALESCE(SUM(CASE WHEN h.instrument_type = ? THEN h.market_value * h.exchange_rate ELSE 0 END), 0),
-		       COALESCE(SUM(CASE WHEN h.currency <> 'KES' THEN h.market_value * h.exchange_rate ELSE 0 END), 0)
+		       COALESCE(SUM(CASE WHEN h.currency <> 'USD' THEN h.market_value * h.exchange_rate ELSE 0 END), 0)
 		FROM fund_holdings h
 		JOIN fund_valuations v ON v.id = h.fund_valuation_id
 		WHERE v.status = ? AND v.id IN (

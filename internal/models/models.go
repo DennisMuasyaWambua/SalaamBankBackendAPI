@@ -381,7 +381,7 @@ type Order struct {
 	Amount       float64 `gorm:"type:decimal(15,2);not null" json:"amount"`
 	// What Amount is denominated in. An order is placed in the currency of the
 	// instrument, which is not always the currency the books are kept in.
-	Currency  string  `gorm:"size:3;not null;default:'KES'" json:"currency"`
+	Currency  string  `gorm:"size:3;not null;default:'USD'" json:"currency"`
 	PriceRate float64 `gorm:"type:decimal(10,4)" json:"price_rate"`
 	Status    string  `gorm:"size:50;default:'PENDING_APPROVAL'" json:"status"`
 	MakerID   int64   `gorm:"not null" json:"maker_id"`
@@ -492,7 +492,7 @@ type Portfolio struct {
 
 	// What the client placed, and the state of the mandate.
 	PlacementAmount  float64 `gorm:"type:decimal(18,2)" json:"placement_amount"`
-	Currency         string  `gorm:"size:3;default:'KES'" json:"currency"`
+	Currency         string  `gorm:"size:3;default:'USD'" json:"currency"`
 	FXRateAtCreation float64 `gorm:"type:decimal(12,6);default:1" json:"fx_rate_at_creation"`
 	Status           string  `gorm:"size:25;not null;default:'ACTIVE';index" json:"status"`
 	// A portfolio captured from a hard-copy file: never gated, flagged, and
@@ -646,7 +646,7 @@ type Transaction struct {
 	// one-sided transfer would leave client money unaccounted for.
 	CounterPortfolioID *string `gorm:"type:char(36);index" json:"counter_portfolio_id"`
 
-	Currency string  `gorm:"size:10;not null;default:'KES'" json:"currency"`
+	Currency string  `gorm:"size:10;not null;default:'USD'" json:"currency"`
 	Amount   float64 `gorm:"type:decimal(18,2);not null" json:"amount"`
 	FXRate   float64 `gorm:"type:decimal(18,6);not null;default:1" json:"fx_rate"`
 	// Amount restated into the reporting currency. The general ledger is kept
@@ -687,7 +687,7 @@ type JournalEntry struct {
 	AccountCode   string    `gorm:"size:20;not null;index" json:"account_code"`
 	Side          string    `gorm:"size:10;not null" json:"side"`
 	Amount        float64   `gorm:"type:decimal(18,2);not null" json:"amount"`
-	Currency      string    `gorm:"size:10;not null;default:'KES'" json:"currency"`
+	Currency      string    `gorm:"size:10;not null;default:'USD'" json:"currency"`
 	CreatedAt     time.Time `json:"created_at"`
 }
 
@@ -719,7 +719,7 @@ type Invoice struct {
 	IssueDate     string    `gorm:"type:date;not null;index" json:"issue_date"`
 	DueDate       string    `gorm:"type:date;index" json:"due_date"`
 	IncomeAccount string    `gorm:"size:20;not null" json:"income_account"`
-	Currency      string    `gorm:"size:10;not null;default:'KES'" json:"currency"`
+	Currency      string    `gorm:"size:10;not null;default:'USD'" json:"currency"`
 	Amount        float64   `gorm:"type:decimal(18,2);not null" json:"amount"`
 	Paid          float64   `gorm:"type:decimal(18,2);not null;default:0" json:"paid"`
 	Status        string    `gorm:"size:20;not null;index" json:"status"`
@@ -742,7 +742,7 @@ type Bill struct {
 	IssueDate      string    `gorm:"type:date;not null;index" json:"issue_date"`
 	DueDate        string    `gorm:"type:date;index" json:"due_date"`
 	ExpenseAccount string    `gorm:"size:20;not null" json:"expense_account"`
-	Currency       string    `gorm:"size:10;not null;default:'KES'" json:"currency"`
+	Currency       string    `gorm:"size:10;not null;default:'USD'" json:"currency"`
 	Amount         float64   `gorm:"type:decimal(18,2);not null" json:"amount"`
 	Paid           float64   `gorm:"type:decimal(18,2);not null;default:0" json:"paid"`
 	Status         string    `gorm:"size:20;not null;index" json:"status"`

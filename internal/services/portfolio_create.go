@@ -85,7 +85,7 @@ func NewPortfolio(actor *models.User, input NewPortfolioInput) (*PortfolioResult
 
 	currency := strings.ToUpper(strings.TrimSpace(input.Currency))
 	if currency == "" {
-		currency = "KES"
+		currency = baseCurrency
 	}
 	inception, err := optionalDate(input.InceptionDate)
 	if err != nil {
@@ -123,7 +123,7 @@ func NewPortfolio(actor *models.User, input NewPortfolioInput) (*PortfolioResult
 	if custodian != nil {
 		portfolio.CustodianID, portfolio.Custodian = &custodian.ID, custodian.Name
 	}
-	if currency != "KES" {
+	if currency != baseCurrency {
 		rate, err := holdingExchangeRate(currency, time.Now().Format(dateLayout))
 		if err != nil {
 			return nil, err
