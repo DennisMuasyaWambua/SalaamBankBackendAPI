@@ -425,12 +425,16 @@ func RolloverOrder(actor *models.User, orderID string, input RolloverInput) (*mo
 	}
 	successor.RolloverOfID = &order.ID
 
+	now := time.Now()
 	if err := DB.Transaction(func(tx *gorm.DB) error {
 		if err := insertApprovedOrder(tx, actor, successor); err != nil {
 			return err
 		}
-		return tx.Model(&models.Order{}).Where("id = ?", order.ID).
-			Update("status", OrderRolledOver).Error
+		if err := tx.Model(&models.Order{}).Where("id = ?", order.ID).
+			Update("status", OrderRolledOver).Error; err != nil {
+			return err
+		}
+		return postFixedDepositProfitReceived(tx, actor, *order, now)
 	}); err != nil {
 		return nil, err
 	}
@@ -459,8 +463,14 @@ func LiquidateOrder(actor *models.User, orderID string) (*models.Order, error) {
 		return nil, Conflict("This placement is not open, so there is nothing to liquidate")
 	}
 
-	if err := DB.Model(&models.Order{}).Where("id = ?", order.ID).
-		Update("status", OrderLiquidated).Error; err != nil {
+	now := time.Now()
+	if err := DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&models.Order{}).Where("id = ?", order.ID).
+			Update("status", OrderLiquidated).Error; err != nil {
+			return err
+		}
+		return postFixedDepositProfitReceived(tx, actor, *order, now)
+	}); err != nil {
 		return nil, err
 	}
 	order.Status = OrderLiquidated
@@ -468,6 +478,23 @@ func LiquidateOrder(actor *models.User, orderID string) (*models.Order, error) {
 	RecordAudit(actor, AuditModuleOrders, "Liquidated placement", placementLabel(*order),
 		fmt.Sprintf("%.2f %s freed to cash", order.Amount, order.Currency))
 	return order, nil
+}
+
+// postFixedDepositProfitReceived posts the cash leg of a matured placement's
+// profit — what the bank actually paid out, net of the withholding it
+// deducts at source — against its portfolio's custody account, at the
+// moment its term is realised: a liquidation, or the matured leg a rollover
+// is closing out. Run inside the caller's own transaction, so a placement
+// never closes with its profit silently unbooked.
+func postFixedDepositProfitReceived(tx *gorm.DB, actor *models.User, order models.Order, asOf time.Time) error {
+	schedule, err := FixedDepositProfitScheduleFor(order.ID, asOf.Format(dateLayout))
+	if err != nil {
+		return err
+	}
+	narration := fmt.Sprintf("Profit received on %s, net of withholding tax deducted at source",
+		placementLabel(order))
+	return recordProfitReceivedJournal(tx, actor.ID, order.PortfolioID, schedule.ClientID, order.ID,
+		asOf.Format(dateLayout), schedule.EarnedToDate.AmountReceivable, schedule.Currency, narration)
 }
 
 // CheckOrder records the check — kept for an order still sitting in the

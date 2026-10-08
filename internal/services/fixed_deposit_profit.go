@@ -109,7 +109,14 @@ type ProfitScheduleFigures struct {
 	CustodyFee          float64 `json:"custody_fee"`
 	ExciseDuty          float64 `json:"excise_duty"`
 	// On the custody fee and the excise duty on it, together.
-	VAT              float64 `json:"vat"`
+	VAT float64 `json:"vat"`
+	// What the bank actually pays out — gross less the withholding it
+	// deducts at source, before any of the firm's own expenses are taken
+	// off. This is the cash that lands in the custody account; everything
+	// below carves up what is already sitting there, which is why it is
+	// never negative the way NetDistributable can be if expenses outrun a
+	// thin month's profit.
+	AmountReceivable float64 `json:"amount_receivable"`
 	TotalExpenses    float64 `json:"total_expenses"`
 	NetDistributable float64 `json:"net_distributable"`
 	ClientShare      float64 `json:"client_share"`
@@ -324,6 +331,10 @@ func buildProfitMonths(principal, ratePct float64, start, maturity, asOf time.Ti
 		expenses := round2(wht + finalWHT + fee + excise + vat)
 		net := round2(gross - expenses)
 		clientShare := round2(net * terms.ClientSharePct / 100)
+		// What the bank actually pays into custody: gross less only the
+		// withholding it deducts at source — none of the firm's own
+		// downstream expenses, which are settled separately.
+		receivable := round2(gross - wht)
 
 		months = append(months, ProfitScheduleMonth{
 			Period: w.start.Format("2006-01"),
@@ -338,6 +349,7 @@ func buildProfitMonths(principal, ratePct float64, start, maturity, asOf time.Ti
 				CustodyFee:          fee,
 				ExciseDuty:          excise,
 				VAT:                 vat,
+				AmountReceivable:    receivable,
 				TotalExpenses:       expenses,
 				NetDistributable:    net,
 				ClientShare:         clientShare,
@@ -362,6 +374,7 @@ func addFigures(total *ProfitScheduleFigures, month ProfitScheduleFigures, rate 
 	total.CustodyFee += month.CustodyFee * rate
 	total.ExciseDuty += month.ExciseDuty * rate
 	total.VAT += month.VAT * rate
+	total.AmountReceivable += month.AmountReceivable * rate
 	total.TotalExpenses += month.TotalExpenses * rate
 	total.NetDistributable += month.NetDistributable * rate
 	total.ClientShare += month.ClientShare * rate
@@ -375,6 +388,7 @@ func roundFigures(figures ProfitScheduleFigures) ProfitScheduleFigures {
 	figures.CustodyFee = round2(figures.CustodyFee)
 	figures.ExciseDuty = round2(figures.ExciseDuty)
 	figures.VAT = round2(figures.VAT)
+	figures.AmountReceivable = round2(figures.AmountReceivable)
 	figures.TotalExpenses = round2(figures.TotalExpenses)
 	figures.NetDistributable = round2(figures.NetDistributable)
 	figures.ClientShare = round2(figures.ClientShare)

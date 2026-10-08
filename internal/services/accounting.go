@@ -67,9 +67,13 @@ var postingRules = map[string]postingRule{
 	// own revenue is the fee below. Posting profit to 4100 instead would both
 	// overstate income and break the client-funds control, which nets the
 	// funds ledger against 2100.
-	models.TxnTypeProfit:     {Debit: AccProfitReceivable, Credit: AccClientFunds},
-	models.TxnTypeFee:        {Debit: AccClientFunds, Credit: AccFeeIncome},
-	models.TxnTypeWithdrawal: {Debit: AccClientFunds, Credit: AccCash},
+	models.TxnTypeProfit: {Debit: AccProfitReceivable, Credit: AccClientFunds},
+	// The other side of the entry above: cash landing in custody clears what
+	// was recognised as receivable, and does not touch client funds again —
+	// that liability was already raised when the profit was recognised.
+	models.TxnTypeProfitReceived: {Debit: AccCash, Credit: AccProfitReceivable},
+	models.TxnTypeFee:            {Debit: AccClientFunds, Credit: AccFeeIncome},
+	models.TxnTypeWithdrawal:     {Debit: AccClientFunds, Credit: AccCash},
 	// Both sides of a transfer sit in the same client-money liability, so the
 	// general ledger nets to nil and the movement shows in the funds ledger.
 	models.TxnTypeTransfer: {Debit: AccClientFunds, Credit: AccClientFunds},
@@ -88,10 +92,13 @@ var fundsMovementSign = map[string]float64{
 	models.TxnTypeReceipt:    1,
 	models.TxnTypeInvestment: -1,
 	models.TxnTypeProfit:     1,
-	models.TxnTypeFee:        -1,
-	models.TxnTypeWithdrawal: -1,
-	models.TxnTypeTransfer:   -1,
-	models.TxnTypeJournal:    0,
+	// Cash replacing a receivable moves nothing on the client-funds control
+	// total — that was already moved when the profit was recognised.
+	models.TxnTypeProfitReceived: 0,
+	models.TxnTypeFee:            -1,
+	models.TxnTypeWithdrawal:     -1,
+	models.TxnTypeTransfer:       -1,
+	models.TxnTypeJournal:        0,
 }
 
 // investmentAccount maps an asset class onto the balance-sheet account the
@@ -316,7 +323,7 @@ func CreateTransaction(actor *models.User, input CreateTransactionInput) (*model
 	txnType := strings.ToUpper(strings.TrimSpace(input.TxnType))
 	rule, known := postingRules[txnType]
 	if !known {
-		return nil, BadRequest("Transaction type must be one of RECEIPT, INVESTMENT, PROFIT, FEE, WITHDRAWAL, TRANSFER or JOURNAL")
+		return nil, BadRequest("Transaction type must be one of RECEIPT, INVESTMENT, PROFIT, PROFIT_RECEIVED, FEE, WITHDRAWAL, TRANSFER or JOURNAL")
 	}
 	if input.Amount <= 0 {
 		return nil, BadRequest("Amount must be greater than zero")
@@ -649,6 +656,68 @@ func writeJournalPair(tx *gorm.DB, transaction *models.Transaction, narrative st
 	return tx.Create(&legs).Error
 }
 
+// recordProfitReceivedJournal posts the cash leg of a placement's profit
+// straight to the ledger — custody receiving what was actually paid out,
+// against the receivable recognised when the profit was earned — the same
+// way recordBillingJournal posts a billing event: the placement's own
+// liquidation or rollover, which already needed its own permission, is the
+// control, so this does not wait on a separate checker either.
+//
+// A zero or negative amount posts nothing and is not an error: a placement
+// that earned no profit over its term, or one liquidated before accruing
+// any, has nothing to receive.
+func recordProfitReceivedJournal(tx *gorm.DB, actorID int64, portfolioID, clientID, orderID, date string,
+	amount float64, currency, narration string) error {
+	if amount <= 0 {
+		return nil
+	}
+	if err := requireAccount(AccCash); err != nil {
+		return err
+	}
+	if err := requireAccount(AccProfitReceivable); err != nil {
+		return err
+	}
+
+	fxRate := 1.0
+	currency = strings.ToUpper(strings.TrimSpace(currency))
+	if currency == "" {
+		currency = baseCurrency
+	} else if currency != baseCurrency {
+		rate, err := holdingExchangeRate(currency, date)
+		if err != nil {
+			return err
+		}
+		fxRate = rate
+	}
+
+	now := time.Now()
+	txn := &models.Transaction{
+		ID:            uuid.NewString(),
+		Reference:     generateReference(models.TxnTypeProfitReceived),
+		TxnType:       models.TxnTypeProfitReceived,
+		TxnDate:       date,
+		PortfolioID:   &portfolioID,
+		ClientID:      &clientID,
+		OrderID:       &orderID,
+		Currency:      currency,
+		Amount:        round2(amount),
+		FXRate:        fxRate,
+		BaseAmount:    round2(amount * fxRate),
+		DebitAccount:  AccCash,
+		CreditAccount: AccProfitReceivable,
+		Narration:     narration,
+		Status:        models.TxnPosted,
+		MakerID:       actorID,
+		CheckerID:     &actorID,
+		PostedAt:      &now,
+		CreatedAt:     now,
+	}
+	if err := tx.Create(txn).Error; err != nil {
+		return err
+	}
+	return writeJournalPair(tx, txn, narration)
+}
+
 func nextEntryNo(tx *gorm.DB) (string, error) {
 	var used int64
 	if err := tx.Model(&models.JournalEntry{}).
@@ -673,13 +742,14 @@ func loadTransaction(transactionID string) (*models.Transaction, error) {
 // uses when the maker does not supply one.
 func generateReference(txnType string) string {
 	prefixes := map[string]string{
-		models.TxnTypeReceipt:    "RCT",
-		models.TxnTypeInvestment: "INV",
-		models.TxnTypeProfit:     "PRF",
-		models.TxnTypeFee:        "FEE",
-		models.TxnTypeWithdrawal: "WDL",
-		models.TxnTypeTransfer:   "TRF",
-		models.TxnTypeJournal:    "JNL",
+		models.TxnTypeReceipt:        "RCT",
+		models.TxnTypeInvestment:     "INV",
+		models.TxnTypeProfit:         "PRF",
+		models.TxnTypeProfitReceived: "PRR",
+		models.TxnTypeFee:            "FEE",
+		models.TxnTypeWithdrawal:     "WDL",
+		models.TxnTypeTransfer:       "TRF",
+		models.TxnTypeJournal:        "JNL",
 	}
 	prefix, found := prefixes[txnType]
 	if !found {

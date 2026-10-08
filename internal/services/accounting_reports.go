@@ -602,7 +602,10 @@ func postingsByOrder() (map[string]float64, map[string]bool, error) {
 	posted := make(map[string]bool)
 	for _, transaction := range transactions {
 		switch transaction.TxnType {
-		case models.TxnTypeProfit:
+		// PROFIT recognises what is owed, against a receivable — nothing has
+		// been paid yet. PROFIT_RECEIVED is the cash that actually lands in
+		// custody against it, which is what "received" means here.
+		case models.TxnTypeProfitReceived:
 			profit[*transaction.OrderID] += transaction.BaseAmount
 		case models.TxnTypeInvestment:
 			posted[*transaction.OrderID] = true

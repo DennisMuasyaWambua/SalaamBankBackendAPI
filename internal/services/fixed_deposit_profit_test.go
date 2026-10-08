@@ -139,6 +139,7 @@ func TestBuildProfitMonthsDeductionsAndSharing(t *testing.T) {
 		{"custody fee", january.CustodyFee, 83.33},
 		{"excise on the fee", january.ExciseDuty, 16.67},
 		{"VAT on the fee plus its excise", january.VAT, 16.00},
+		{"amount receivable", january.AmountReceivable, 3010.42},
 		{"total expenses", january.TotalExpenses, 1178.50},
 		{"net distributable", january.NetDistributable, 2363.17},
 		{"client share", january.ClientShare, 1890.54},
@@ -150,6 +151,42 @@ func TestBuildProfitMonthsDeductionsAndSharing(t *testing.T) {
 	}
 	if round2(january.ClientShare+january.FirmShare) != january.NetDistributable {
 		t.Error("the two shares must add back to the net distributable profit")
+	}
+}
+
+// AmountReceivable is what the bank actually pays into custody — gross less
+// only the withholding deducted at source. It is not what NetDistributable
+// would read if WithholdingTaxPct were the only rate set: the custody fee,
+// excise, VAT and final withholding are the firm's own downstream expenses,
+// settled separately, and must never reduce the cash the bank itself pays
+// out.
+func TestAmountReceivableIsGrossLessOnlyTheWithholdingAtSource(t *testing.T) {
+	january := exampleMonths(t)[0]
+	want := round2(january.GrossProfit - january.WithholdingTax)
+	if january.AmountReceivable != want {
+		t.Errorf("amount receivable = %.2f, want %.2f (gross − WHT at source)", january.AmountReceivable, want)
+	}
+	// In particular, it must not equal net distributable — which is gross
+	// less every expense, not just the one the bank itself withholds.
+	if january.AmountReceivable == january.NetDistributable {
+		t.Error("amount receivable collapsed onto net distributable — it must stop at the bank's own withholding")
+	}
+}
+
+// Raising the custody fee changes what is distributable, but must never
+// change what the bank actually paid into custody in the first place.
+func TestAmountReceivableIsUnaffectedByTheFirmsOwnExpenses(t *testing.T) {
+	terms := defaultProfitScheduleTerms("USD")
+	before := buildProfitMonths(1_000_000, 4.25, day("2026-01-01"), day("2026-08-12"), day("2026-07-31"), terms)[0]
+
+	terms.CustodyFeePct = 5 // sharply higher than the firm default
+	after := buildProfitMonths(1_000_000, 4.25, day("2026-01-01"), day("2026-08-12"), day("2026-07-31"), terms)[0]
+
+	if before.AmountReceivable != after.AmountReceivable {
+		t.Errorf("amount receivable moved with the custody fee: %.2f -> %.2f", before.AmountReceivable, after.AmountReceivable)
+	}
+	if before.NetDistributable == after.NetDistributable {
+		t.Error("the custody fee change should have moved net distributable, as a control on the fixture itself")
 	}
 }
 

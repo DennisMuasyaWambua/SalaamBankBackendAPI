@@ -623,11 +623,19 @@ const (
 const (
 	TxnTypeReceipt    = "RECEIPT"
 	TxnTypeInvestment = "INVESTMENT"
-	TxnTypeProfit     = "PROFIT"
-	TxnTypeFee        = "FEE"
-	TxnTypeWithdrawal = "WITHDRAWAL"
-	TxnTypeTransfer   = "TRANSFER"
-	TxnTypeJournal    = "JOURNAL"
+	// Profit recognised as earned and owed to the client — raises the
+	// client-money liability against a receivable from whoever owes it (the
+	// bank, on a Wakala fixed deposit). Not cash: nothing has been paid yet.
+	TxnTypeProfit = "PROFIT"
+	// Cash actually landing in custody against profit already recognised —
+	// clears the receivable above, rather than touching client funds again.
+	// For a Wakala fixed deposit this is the bank's payout net of the
+	// withholding it deducts at source; see fixed_deposit_profit.go.
+	TxnTypeProfitReceived = "PROFIT_RECEIVED"
+	TxnTypeFee            = "FEE"
+	TxnTypeWithdrawal     = "WITHDRAWAL"
+	TxnTypeTransfer       = "TRANSFER"
+	TxnTypeJournal        = "JOURNAL"
 )
 
 // Transaction is the single capture point behind the client funds ledger, the
