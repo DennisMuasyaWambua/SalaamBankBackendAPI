@@ -139,6 +139,26 @@ func LiquidateOrderHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, order)
 }
 
+// PushFixedDepositProfitHandler credits a fixed deposit's profit, earned so
+// far, into its portfolio's cash balance and the ledger — without closing
+// the placement out. The desk's own move over an open term, not something
+// that waits for maturity.
+// POST /api/orders/{orderID}/push-profit
+func PushFixedDepositProfitHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	result, err := services.PushFixedDepositProfit(actor, chi.URLParam(r, "orderID"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
 // DeleteOrderHandler DELETE /api/orders/{orderID}
 func DeleteOrderHandler(w http.ResponseWriter, r *http.Request) {
 	actor, err := currentUser(r)

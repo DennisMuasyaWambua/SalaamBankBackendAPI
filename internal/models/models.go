@@ -416,6 +416,16 @@ type Order struct {
 	// services/order_capture.go.
 	Details OrderDetails `gorm:"type:jsonb" json:"details,omitempty"`
 
+	// How much of a fixed deposit's profit has actually been pushed into
+	// its portfolio's cash balance and the ledger, in the order's own
+	// currency, cumulatively over its term. Zero until the desk pushes it
+	// by hand, or the placement is rolled over or liquidated, either of
+	// which pushes whatever is left unpushed as its last act. What a push
+	// adds is always this subtracted from the schedule's own earned-to-date
+	// figure — never the whole figure again — so the same profit is never
+	// credited twice. See postFixedDepositProfitReceived.
+	ProfitReceivedToDate float64 `gorm:"type:decimal(18,2);not null;default:0" json:"profit_received_to_date"`
+
 	// Relations
 	Approval ApprovalRequest `gorm:"foreignKey:ReferenceID" json:"approval,omitempty"`
 }

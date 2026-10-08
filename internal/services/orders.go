@@ -434,7 +434,8 @@ func RolloverOrder(actor *models.User, orderID string, input RolloverInput) (*mo
 			Update("status", OrderRolledOver).Error; err != nil {
 			return err
 		}
-		return postFixedDepositProfitReceived(tx, actor, *order, now)
+		_, err := postFixedDepositProfitReceived(tx, actor, *order, now)
+		return err
 	}); err != nil {
 		return nil, err
 	}
@@ -469,7 +470,8 @@ func LiquidateOrder(actor *models.User, orderID string) (*models.Order, error) {
 			Update("status", OrderLiquidated).Error; err != nil {
 			return err
 		}
-		return postFixedDepositProfitReceived(tx, actor, *order, now)
+		_, err := postFixedDepositProfitReceived(tx, actor, *order, now)
+		return err
 	}); err != nil {
 		return nil, err
 	}
@@ -480,21 +482,128 @@ func LiquidateOrder(actor *models.User, orderID string) (*models.Order, error) {
 	return order, nil
 }
 
-// postFixedDepositProfitReceived posts the cash leg of a matured placement's
+// postFixedDepositProfitReceived posts the cash leg of a fixed deposit's
 // profit — what the bank actually paid out, net of the withholding it
-// deducts at source — against its portfolio's custody account, at the
-// moment its term is realised: a liquidation, or the matured leg a rollover
-// is closing out. Run inside the caller's own transaction, so a placement
-// never closes with its profit silently unbooked.
-func postFixedDepositProfitReceived(tx *gorm.DB, actor *models.User, order models.Order, asOf time.Time) error {
+// deducts at source — against its portfolio's custody account. Run inside
+// the caller's own transaction, so a push is never left half done.
+//
+// Pushes only what has not already been pushed: the schedule's own
+// earned-to-date figure less the order's running ProfitReceivedToDate,
+// which is then advanced to match. A desk may push profit by hand any
+// number of times over a placement's term — see PushFixedDepositProfit —
+// and the same profit must never be credited twice because of it; a
+// liquidation or rollover closing the placement out pushes whatever that
+// leaves unpushed as its own last act, on exactly the same arithmetic.
+//
+// Returns the amount actually pushed, in the order's own currency — zero,
+// not an error, when nothing new has accrued since the last push.
+func postFixedDepositProfitReceived(tx *gorm.DB, actor *models.User, order models.Order, asOf time.Time) (float64, error) {
 	schedule, err := FixedDepositProfitScheduleFor(order.ID, asOf.Format(dateLayout))
+	if err != nil {
+		return 0, err
+	}
+	delta := round2(schedule.EarnedToDate.AmountReceivable - order.ProfitReceivedToDate)
+	if delta <= 0 {
+		return 0, nil
+	}
+
+	narration := fmt.Sprintf("Profit received on %s, net of withholding tax deducted at source",
+		placementLabel(order))
+
+	if err := recordProfitReceivedJournal(tx, actor.ID, order.PortfolioID, schedule.ClientID, order.ID,
+		asOf.Format(dateLayout), delta, schedule.Currency, narration); err != nil {
+		return 0, err
+	}
+	if err := creditPortfolioCash(tx, actor, order.PortfolioID, delta, schedule.Currency, narration); err != nil {
+		return 0, err
+	}
+	if err := tx.Model(&models.Order{}).Where("id = ?", order.ID).
+		Update("profit_received_to_date", gorm.Expr("profit_received_to_date + ?", delta)).Error; err != nil {
+		return 0, err
+	}
+	return delta, nil
+}
+
+// PushFixedDepositProfit is the desk's own move: crediting a fixed
+// deposit's profit, earned so far, into its portfolio's cash balance and
+// the ledger, without closing the placement out — a periodic realisation
+// over an open term, rather than something that only ever happens at its
+// end. Reserved to the same authority as raising the placement in the
+// first place, since it moves real money the same way rolling one over or
+// liquidating it does.
+//
+// Pushing twice running is harmless: the second push finds nothing newly
+// earned since the first and credits nothing.
+func PushFixedDepositProfit(actor *models.User, orderID string) (*FixedDepositPushResult, error) {
+	order, err := getOrder(orderID)
+	if err != nil {
+		return nil, err
+	}
+	if !strings.EqualFold(order.AssetClass, fixedDepositAssetClass) {
+		return nil, BadRequest("Only a fixed deposit placement earns a profit schedule to push")
+	}
+	if order.Status != OrderApproved {
+		return nil, Conflict("This placement is not open, so there is nothing to push")
+	}
+
+	var pushed float64
+	now := time.Now()
+	if err := DB.Transaction(func(tx *gorm.DB) error {
+		var err error
+		pushed, err = postFixedDepositProfitReceived(tx, actor, *order, now)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	order.ProfitReceivedToDate += pushed
+
+	if pushed > 0 {
+		RecordAudit(actor, AuditModuleOrders, "Pushed profit to cash", placementLabel(*order),
+			fmt.Sprintf("%.2f %s credited to the portfolio's cash balance", pushed, order.Currency))
+	}
+	return &FixedDepositPushResult{Order: *order, Pushed: pushed}, nil
+}
+
+// FixedDepositPushResult is a push's outcome: the placement as it now
+// stands, and exactly how much of its profit this particular push moved —
+// zero when nothing had newly accrued since the last one, which the caller
+// tells apart from an error by reading Pushed rather than catching one.
+type FixedDepositPushResult struct {
+	models.Order
+	Pushed float64 `json:"pushed"`
+}
+
+// creditPortfolioCash adds a received amount onto a portfolio's placement
+// amount — which is what its displayed cash balance is computed from, AUM
+// less whatever is still invested — so money actually received shows up
+// there rather than only in the firm's own books. Converted from the
+// amount's own currency into the portfolio's, since the two need not match.
+//
+// A zero or negative amount credits nothing: there is nothing to add.
+func creditPortfolioCash(tx *gorm.DB, actor *models.User, portfolioID string, amount float64, currency, detail string) error {
+	if amount <= 0 {
+		return nil
+	}
+
+	var portfolio models.Portfolio
+	if err := tx.Select("id, name, currency").Where("id = ?", portfolioID).First(&portfolio).Error; err != nil {
+		return err
+	}
+
+	rates, err := kesRates()
 	if err != nil {
 		return err
 	}
-	narration := fmt.Sprintf("Profit received on %s, net of withholding tax deducted at source",
-		placementLabel(order))
-	return recordProfitReceivedJournal(tx, actor.ID, order.PortfolioID, schedule.ClientID, order.ID,
-		asOf.Format(dateLayout), schedule.EarnedToDate.AmountReceivable, schedule.Currency, narration)
+	credited := round2(convertCurrency(amount, currency, portfolio.Currency, rates))
+
+	if err := tx.Model(&models.Portfolio{}).Where("id = ?", portfolioID).
+		Update("placement_amount", gorm.Expr("placement_amount + ?", credited)).Error; err != nil {
+		return err
+	}
+
+	RecordAudit(actor, AuditModulePortfolios, "Credited profit to custody", portfolio.Name,
+		fmt.Sprintf("%.2f %s added to the placement amount — %s", credited, portfolio.Currency, detail))
+	return nil
 }
 
 // CheckOrder records the check — kept for an order still sitting in the

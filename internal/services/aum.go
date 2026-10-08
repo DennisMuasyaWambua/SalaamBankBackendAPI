@@ -63,32 +63,40 @@ func kesRates() (map[string]float64, error) {
 }
 
 // toUSD converts one figure into US dollars — the currency the book is kept
-// in. CBK quotes every currency against the shilling, never directly against
-// the dollar, so a non-dollar figure crosses through shillings: its own
-// KES-per-unit rate divided by the dollar's. KES itself needs no special
-// case — kesRates carries a synthesised entry of 1 for it, so the same
-// cross-rate arithmetic reaches it too.
+// in. See convertCurrency: this is that, fixed to the base as its target.
+func toUSD(amount float64, currency string, rates map[string]float64) float64 {
+	return convertCurrency(amount, currency, baseCurrency, rates)
+}
+
+// convertCurrency moves one figure from one currency into another — a
+// placement's own currency into a portfolio's, say, where the two need not
+// match. CBK quotes every currency against the shilling, never directly
+// against each other, so this crosses through it: the source's own
+// KES-per-unit rate divided by the target's. Converting a currency into
+// itself is a no-op without needing a rate for it at all, which matters for
+// the base currency: CBK has no reason to publish a rate against itself.
 //
 // A currency CBK has not priced today — the rate table not yet seeded, one
-// this system does not track, or the dollar's own rate being unavailable —
+// this system does not track, or the target's own rate being unavailable —
 // is carried through unconverted rather than dropped: a visibly approximate
-// total beats a dashboard that silently omits a whole placement.
-func toUSD(amount float64, currency string, rates map[string]float64) float64 {
+// total beats one that silently omits a whole placement.
+func convertCurrency(amount float64, currency, target string, rates map[string]float64) float64 {
 	currency = strings.ToUpper(strings.TrimSpace(currency))
-	if currency == "" || currency == baseCurrency {
+	target = strings.ToUpper(strings.TrimSpace(target))
+	if currency == "" || currency == target {
 		return amount
 	}
-	kesPerUSD, ok := rates[baseCurrency]
-	if !ok || kesPerUSD <= 0 {
-		slog.Warn("No dollar exchange rate on file; amount carried unconverted into a USD total",
-			"currency", currency, "amount", amount)
+	kesPerTarget, ok := rates[target]
+	if !ok || kesPerTarget <= 0 {
+		slog.Warn("No exchange rate on file for the target currency; amount carried unconverted",
+			"currency", currency, "target", target, "amount", amount)
 		return amount
 	}
 	if rate, ok := rates[currency]; ok && rate > 0 {
-		return amount * rate / kesPerUSD
+		return amount * rate / kesPerTarget
 	}
-	slog.Warn("No exchange rate on file; amount carried unconverted into a USD total",
-		"currency", currency, "amount", amount)
+	slog.Warn("No exchange rate on file; amount carried unconverted",
+		"currency", currency, "target", target, "amount", amount)
 	return amount
 }
 

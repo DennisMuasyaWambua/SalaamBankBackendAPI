@@ -634,6 +634,10 @@ func registerOrderRoutes(r chi.Router) {
 			Post("/{orderID}/rollover", handlers.RolloverOrderHandler)
 		r.With(auth.RequirePermission(services.PermOrdersCreate)).
 			Post("/{orderID}/liquidate", handlers.LiquidateOrderHandler)
+		// Crediting what a fixed deposit has earned so far, without closing
+		// it out — the same authority as the two above.
+		r.With(auth.RequirePermission(services.PermOrdersCreate)).
+			Post("/{orderID}/push-profit", handlers.PushFixedDepositProfitHandler)
 		// Stricter than reject: removes the record entirely rather than
 		// leaving it on file with a decision against it.
 		r.With(auth.RequirePermission(services.PermOrdersApprove)).
