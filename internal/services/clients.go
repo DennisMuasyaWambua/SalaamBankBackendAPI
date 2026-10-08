@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/mail"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -228,7 +230,8 @@ func clientQuery(db *gorm.DB) *gorm.DB {
 		Preload("InvestmentGoals").
 		Preload("AccountOfficer").
 		Preload("PortalUser").
-		Preload("AmlProfile")
+		Preload("AmlProfile").
+		Preload("AmlAnswers")
 }
 
 // loadClient reads one fully loaded profile through db, which may be a
@@ -451,6 +454,12 @@ type ClientInput struct {
 	TransactionCountries   string   `json:"transaction_countries"`
 	ExpectedActivityAmount *float64 `json:"expected_activity_amount"`
 	TransactionPattern     string   `json:"transaction_pattern"`
+
+	// Answers to the questions the senior risk desk added to the form,
+	// keyed by factor code. Only the keys sent are written, as everywhere
+	// else on this form; sending a key with a blank value clears that
+	// answer, which then scores at the factor's default rating again.
+	AmlAnswers map[string]string `json:"aml_answers"`
 
 	// Section 4: investment objectives and risk profile.
 	Objectives     []string `json:"objectives"`      // tick all that apply; on PATCH replaces the list
@@ -716,6 +725,117 @@ func saveAmlProfileTx(tx *gorm.DB, clientID string, input ClientInput) error {
 	return tx.Save(&aml).Error
 }
 
+// saveAmlAnswersTx writes the clerk's answers to the senior risk desk's
+// questions, after checking each against the question it answers.
+//
+// The checking is the reason this is not a plain upsert. An answer is scored
+// by its factor's own rules, so an answer those rules could never match
+// would quietly score at the default rating and look like a question nobody
+// asked — a SELECT is therefore held to the options the factor offers, a
+// NUMBER has to be a number, and a yes/no is normalised to the TRUE/FALSE
+// the rules are keyed by. Better to refuse the save than to record an
+// answer that cannot be read.
+func saveAmlAnswersTx(tx *gorm.DB, clientID string, answers map[string]string) error {
+	if len(answers) == 0 {
+		return nil
+	}
+
+	var factors []models.AmlRiskFactor
+	err := tx.Preload("Rules", func(db *gorm.DB) *gorm.DB { return db.Order("sort_order") }).
+		Where("active = ?", true).Find(&factors).Error
+	if err != nil {
+		return err
+	}
+	byCode := make(map[string]models.AmlRiskFactor, len(factors))
+	for _, factor := range factors {
+		byCode[factor.Code] = factor
+	}
+
+	now := time.Now()
+	for rawCode, rawValue := range answers {
+		code := strings.ToUpper(strings.TrimSpace(rawCode))
+		factor, ok := byCode[code]
+		if !ok {
+			return BadRequest(fmt.Sprintf("%s is not a question on this form", code))
+		}
+		if factor.Source != models.AmlFactorCustom {
+			return BadRequest(fmt.Sprintf(
+				"%s is computed from a field already on the form, so it is not answered separately", factor.Name))
+		}
+
+		// A blank clears the answer rather than storing an empty one, so the
+		// factor goes back to scoring at its default rating.
+		if strings.TrimSpace(rawValue) == "" {
+			if err := tx.Where("client_id = ? AND factor_code = ?", clientID, code).
+				Delete(&models.ClientAmlAnswer{}).Error; err != nil {
+				return err
+			}
+			continue
+		}
+
+		value, err := normaliseAmlAnswer(factor, rawValue)
+		if err != nil {
+			return err
+		}
+		answer := models.ClientAmlAnswer{
+			ClientID: clientID, FactorCode: code, Value: value, UpdatedAt: now,
+		}
+		if err := tx.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "client_id"}, {Name: "factor_code"}},
+			DoUpdates: clause.AssignmentColumns([]string{"value", "updated_at"}),
+		}).Create(&answer).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// normaliseAmlAnswer puts one answer into the form its factor's rules are
+// written to match, or refuses it.
+func normaliseAmlAnswer(factor models.AmlRiskFactor, raw string) (string, error) {
+	value := strings.TrimSpace(raw)
+
+	switch factor.InputType {
+	case models.AmlInputNumber:
+		amount, err := strconv.ParseFloat(value, 64)
+		if err != nil {
+			return "", BadRequest(fmt.Sprintf("%q needs a number as its answer", factor.Prompt))
+		}
+		if amount < 0 {
+			return "", BadRequest(fmt.Sprintf("The answer to %q cannot be negative", factor.Prompt))
+		}
+		return strconv.FormatFloat(amount, 'f', -1, 64), nil
+
+	case models.AmlInputBoolean:
+		switch strings.ToUpper(value) {
+		case "TRUE", "YES", "Y", "1":
+			return "TRUE", nil
+		case "FALSE", "NO", "N", "0":
+			return "FALSE", nil
+		}
+		return "", BadRequest(fmt.Sprintf("%q is a yes/no question", factor.Prompt))
+
+	default: // SELECT
+		value = strings.ToUpper(value)
+		options := make([]string, 0, len(factor.Rules))
+		for _, rule := range factor.Rules {
+			if rule.MatchValue == "" {
+				continue
+			}
+			options = append(options, rule.MatchValue)
+			if rule.MatchValue == value {
+				return value, nil
+			}
+		}
+		if len(options) == 0 {
+			return "", BadRequest(fmt.Sprintf(
+				"%q has no answers to choose from yet — the senior risk officer has still to set its scoring table", factor.Prompt))
+		}
+		return "", BadRequest(fmt.Sprintf("The answer to %q must be one of %s",
+			factor.Prompt, strings.Join(options, ", ")))
+	}
+}
+
 // buildBeneficialOwners turns the directors / beneficial owners table into
 // rows. Ownership is a share of the company, so no row may exceed 100% and
 // the rows together may not either; a director with no shares is 0%.
@@ -977,7 +1097,29 @@ func enforceOnboardingGate(tx *gorm.DB, clientID string) error {
 	if assessment := AssessKyc(profile, time.Now()); !assessment.MeetsThreshold && !override {
 		return kycGateError(assessment)
 	}
-	return enforceScreeningGate(profile, override)
+
+	// The compliance screening is recorded against a client and read on their
+	// file, but it is no longer a step of the onboarding chain — clerk, risk,
+	// legal — and so does not hold an approval up. The one thing it still
+	// does is stop a client it came back against: a confirmed sanctions match
+	// is an obligation in its own right, not a stage of a workflow, and no
+	// override has ever passed it.
+	if adverseScreening(profile, complianceSummaryFor(profile)) {
+		return BadRequest("Compliance screening returned against this client — they cannot be approved, and there is no override")
+	}
+	return nil
+}
+
+// complianceSummaryFor reads where a client's screening stands, for the one
+// check above that still cares.
+func complianceSummaryFor(profile *models.ClientProfile) ComplianceSummary {
+	summary := &Eligibility{}
+	if err := fillComplianceSummary(summary, profile, time.Now()); err != nil {
+		slog.Error("Could not read the screening when approving a client",
+			"client", profile.ClientID, "error", err)
+		return ComplianceSummary{}
+	}
+	return summary.Compliance
 }
 
 // adverseScreening reports a screening that came back against the client:
@@ -1157,6 +1299,9 @@ func CreateClient(actor *models.User, input ClientInput) (*models.ClientProfile,
 		if err := tx.Create(&aml).Error; err != nil {
 			return err
 		}
+		if err := saveAmlAnswersTx(tx, profile.ClientID, input.AmlAnswers); err != nil {
+			return err
+		}
 		// Onboarding at CAPTURE, which it always is for a client just
 		// created, is exactly when this should compute: the clerk has just
 		// finished (or is still filling in) the file the assessment reads.
@@ -1248,6 +1393,9 @@ func UpdateClient(actor *models.User, clientID string, input ClientInput) (*mode
 			if err := saveAmlProfileTx(tx, clientID, input); err != nil {
 				return err
 			}
+			if err := saveAmlAnswersTx(tx, clientID, input.AmlAnswers); err != nil {
+				return err
+			}
 			if _, err := recomputeAmlAssessmentTx(tx, actor, &profile); err != nil {
 				return err
 			}
@@ -1302,6 +1450,9 @@ func UpdateClient(actor *models.User, clientID string, input ClientInput) (*mode
 		}
 		profile.CorporateDetails = &detail
 		if err := saveAmlProfileTx(tx, clientID, input); err != nil {
+			return err
+		}
+		if err := saveAmlAnswersTx(tx, clientID, input.AmlAnswers); err != nil {
 			return err
 		}
 		if _, err := recomputeAmlAssessmentTx(tx, actor, &profile); err != nil {

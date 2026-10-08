@@ -64,6 +64,7 @@ func SynchronizeDatabase() {
 		&models.AmlRiskFactor{},
 		&models.AmlRiskFactorRule{},
 		&models.ClientAmlProfile{},
+		&models.ClientAmlAnswer{},
 		&models.AmlRiskAssessment{},
 		&models.AmlRiskAssessmentRating{},
 		&models.AssetClass{},
@@ -94,6 +95,7 @@ func SynchronizeDatabase() {
 		&models.JournalEntry{},
 		&models.Invoice{},
 		&models.Bill{},
+		&models.Notification{},
 		&models.AuditLog{},
 		&models.ExchangeRate{},
 	)
@@ -101,6 +103,7 @@ func SynchronizeDatabase() {
 		slog.Error("Failed to synchronize database", "error", err)
 	}
 	tidyClientIdentifiers()
+	MigrateLegacyOnboardingStages()
 	backfillPortfolioStatus()
 	backfillOnboardingStage()
 	backfillClientOrigin()
@@ -277,6 +280,7 @@ func SeedRolesAndUser() {
 		{Name: RolePortfolioManager},
 		{Name: RolePortfolioUser},
 		{Name: RoleOnboardingClerk},
+		{Name: RoleSeniorRiskOfficer},
 	}
 
 	for _, role := range roles {

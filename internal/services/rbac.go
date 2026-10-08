@@ -2,6 +2,7 @@ package services
 
 import (
 	"log/slog"
+	"slices"
 	"time"
 
 	"fundmanagementbackend/internal/models"
@@ -52,6 +53,11 @@ const (
 	PermAmlRiskAssess    = "aml_risk:assess"
 	PermAmlRiskReview    = "aml_risk:review"
 	PermAmlRiskConfigure = "aml_risk:configure"
+
+	// The risk desk's own decision on a customer: the onboarding process
+	// puts it between the clerk who captured the file and the legal officer
+	// who approves it.
+	PermOnboardingRiskDecide = "onboarding:risk_decide"
 
 	// The KYC override for a new client below the threshold.
 	PermKycExceptionRequest = "kyc:exception_request"
@@ -120,6 +126,7 @@ var AllPermissions = []string{
 	PermAmlRiskAssess,
 	PermAmlRiskReview,
 	PermAmlRiskConfigure,
+	PermOnboardingRiskDecide,
 	PermKycExceptionRequest,
 	PermKycExceptionApprove,
 	PermOnboardingApprove,
@@ -156,6 +163,9 @@ const (
 	RolePortfolioManager = "PORTFOLIO MANAGER"
 	RolePortfolioUser    = "PORTFOLIO USER"
 	RoleOnboardingClerk  = "ONBOARDING CLERK"
+	// The senior risk desk, which calibrates the model the risk officer
+	// judges customers by rather than judging them itself.
+	RoleSeniorRiskOfficer = "SENIOR RISK OFFICER"
 )
 
 // RolePermissions maps each seeded role onto its grants. Segregation of duties
@@ -208,8 +218,21 @@ var RolePermissions = map[string][]string{
 		PermAccountingRead, PermClientsVerifyKYC,
 		PermComplianceRiskRead, PermComplianceRiskScreen, PermComplianceRiskDecide,
 		PermFinancialRiskRead, PermKycExceptionApprove,
-		PermAmlRiskRead, PermAmlRiskAssess, PermAmlRiskReview, PermAmlRiskConfigure,
+		PermAmlRiskRead, PermAmlRiskAssess, PermAmlRiskReview,
+		PermOnboardingRiskDecide,
 		PermRiskAppetiteRead, PermIPSRead, PermFundsRead,
+	},
+
+	// The senior risk desk owns the model the risk officer judges by: the
+	// factors collected, their weights, and what each answer counts as. It
+	// deliberately does not hold onboarding:risk_decide — whoever calibrates
+	// the model is not the one applying it to a customer, so a score cannot
+	// be tuned to suit the decision being made on it.
+	RoleSeniorRiskOfficer: {
+		PermDashboardRead, PermClientsRead, PermRiskRead, PermComplianceRead,
+		PermComplianceRiskRead, PermFinancialRiskRead,
+		PermAmlRiskRead, PermAmlRiskConfigure,
+		PermRiskAppetiteRead, PermIPSRead, PermFundsRead, PermAuditRead,
 	},
 
 	// Legal approves the onboarding itself: the decision the process puts
@@ -285,7 +308,12 @@ func IsFixedRole(name string) bool {
 // would never receive aml_risk:assess or aml_risk:configure, leaving the
 // assessment the onboarding gate now insists on impossible for anyone but an
 // administrator to make.
-var defaultsRevision = time.Date(2026, 10, 5, 0, 0, 0, 0, time.UTC)
+//
+// 2026-10-07: the onboarding chain — clerk captures, risk decides, legal
+// approves. The risk desk needs onboarding:risk_decide to make its decision
+// at all, and the new senior risk desk needs aml_risk:configure to calibrate
+// the model that decision is made on.
+var defaultsRevision = time.Date(2026, 10, 7, 0, 0, 0, 0, time.UTC)
 
 // appendMissingDefaults gives a role the defaults it does not already hold.
 // Appending rather than replacing is the whole point: the role's other grants
@@ -325,6 +353,54 @@ func appendMissingDefaults(role models.Role, granted []string, catalogue map[str
 	}
 }
 
+// separatedDuties are grants a role must no longer hold because the process
+// has since put that work on a different desk. The seeding rule everywhere
+// else is that nothing is ever taken away — the grants belong to the
+// administrators once a role has been seeded — and this is the one deliberate
+// exception to it.
+//
+// It exists because a separation of duties that is only applied to fresh
+// installs is not a separation at all: an existing deployment would leave the
+// risk officer holding the very permission the split was introduced to take
+// off them. Narrow on purpose — it names the exact role and the exact grant,
+// runs once with the revision bump, and an administrator who genuinely wants
+// the grant back can give it back on the roles screen.
+var separatedDuties = map[string][]string{
+	// Calibrating the AML model moved to the senior risk desk when the
+	// onboarding chain was introduced: whoever sets the weights a customer
+	// is scored against is not the officer deciding on that customer.
+	RoleRisk: {PermAmlRiskConfigure},
+}
+
+func revokeSeparatedDuties(role models.Role) {
+	revoke, ok := separatedDuties[role.Name]
+	if !ok {
+		return
+	}
+	var held []models.Permission
+	if err := DB.Model(&role).Association("Permissions").Find(&held); err != nil {
+		slog.Error("Failed to read a role's permissions before revoking", "role", role.Name, "error", err)
+		return
+	}
+	var drop []models.Permission
+	var names []string
+	for _, permission := range held {
+		if slices.Contains(revoke, permission.Name) {
+			drop = append(drop, permission)
+			names = append(names, permission.Name)
+		}
+	}
+	if len(drop) == 0 {
+		return
+	}
+	if err := DB.Model(&role).Association("Permissions").Delete(drop); err != nil {
+		slog.Error("Failed to revoke a role's separated duties", "role", role.Name, "error", err)
+		return
+	}
+	slog.Warn("Revoked a grant that now belongs to another desk",
+		"role", role.Name, "permissions", names)
+}
+
 // SeedPermissions creates the permission catalogue and gives each role its
 // default grants — once. After that the grants are the administrators' to
 // change through the admin API, and a restart leaves their edits alone. The
@@ -359,6 +435,7 @@ func SeedPermissions() {
 			// so an administrator's own edits survive.
 			if role.PermissionsSeededAt.Before(defaultsRevision) {
 				appendMissingDefaults(role, granted, catalogue, now)
+				revokeSeparatedDuties(role)
 			}
 			continue
 		}

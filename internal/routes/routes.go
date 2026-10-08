@@ -32,6 +32,7 @@ func RegisterRoutes(r *chi.Mux) {
 		registerPropertyRoutes(r)
 		registerOperationsRoutes(r)
 		registerAccountingRoutes(r)
+		registerNotificationRoutes(r)
 		registerFXRoutes(r)
 		registerSearchRoutes(r)
 		registerAuditRoutes(r)
@@ -124,6 +125,18 @@ func registerAccountingRoutes(r chi.Router) {
 		r.With(read).Get("/profit-and-loss", handlers.ProfitAndLossHandler)
 		r.With(read).Get("/balance-sheet", handlers.BalanceSheetHandler)
 		r.With(read).Get("/reconciliation", handlers.AccountingReconciliationHandler)
+	})
+}
+
+// registerNotificationRoutes exposes what the desks have handed the caller.
+// Notifications are the caller's own, so being signed in is the whole of the
+// permission: there is no route here that reads anyone else's.
+func registerNotificationRoutes(r chi.Router) {
+	r.Route("/notifications", func(r chi.Router) {
+		r.Use(auth.Authenticate)
+		r.Get("/", handlers.ListNotificationsHandler)
+		r.Post("/read-all", handlers.MarkAllNotificationsReadHandler)
+		r.Post("/{notificationID}/read", handlers.MarkNotificationReadHandler)
 	})
 }
 
@@ -222,12 +235,14 @@ func registerClientRoutes(r chi.Router) {
 			// optional placement.
 			r.With(auth.RequirePermission(services.PermClientsRead)).
 				Get("/eligibility", handlers.ClientEligibilityHandler)
-			// The onboarding process. Each move sits with the desk that owns
-			// it, so no one role carries a client from capture to activation:
-			// the officer submits, compliance screens and assesses, legal
-			// approves, finance executes the agreement and activates.
+			// The onboarding chain. Each move sits with the desk that owns it,
+			// so no one role carries a client from capture to live: the clerk
+			// captures and submits, the risk officer decides on the score,
+			// legal approves and that approval puts the client on the books.
 			r.With(auth.RequirePermission(services.PermClientsWrite)).
 				Post("/onboarding/submit", handlers.SubmitClientOnboardingHandler)
+			r.With(auth.RequirePermission(services.PermOnboardingRiskDecide)).
+				Post("/onboarding/risk-decision", handlers.DecideClientRiskHandler)
 			r.With(auth.RequirePermission(services.PermOnboardingApprove)).
 				Post("/onboarding/decision", handlers.DecideClientOnboardingHandler)
 			r.With(auth.RequirePermission(services.PermOnboardingActivate)).
@@ -461,6 +476,19 @@ func registerRiskRoutes(r chi.Router) {
 			Patch("/factors/{factorID}", handlers.UpdateAmlRiskFactorHandler)
 		r.With(auth.RequirePermission(services.PermAmlRiskConfigure)).
 			Put("/factors/{factorID}/rules", handlers.SetAmlRiskFactorRulesHandler)
+
+		// What the onboarding form must ask beyond the template's own fields.
+		// The onboarding clerk reads this to render the form, and holds
+		// aml_risk:read for exactly that — they are told what to collect,
+		// never what any answer counts for.
+		r.With(auth.RequirePermission(services.PermAmlRiskRead)).
+			Get("/questions", handlers.AmlOnboardingQuestionsHandler)
+
+		// Scores the onboarding form as it stands, writing nothing — what the
+		// capture form tabulates while the clerk is still filling it in.
+		// Reads the grid and computes, so it rides on the read permission.
+		r.With(auth.RequirePermission(services.PermAmlRiskRead)).
+			Post("/preview", handlers.PreviewAmlAssessmentHandler)
 
 		r.With(auth.RequirePermission(services.PermAmlRiskRead)).
 			Get("/assessments/{assessmentID}", handlers.GetAmlAssessmentHandler)

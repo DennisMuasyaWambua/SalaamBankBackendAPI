@@ -168,6 +168,12 @@ type amlScoringContext struct {
 	TransactionCountries   string // comma-separated
 	ExpectedActivityAmount float64
 	TransactionPattern     string
+
+	// The clerk's answers to the senior risk desk's own questions, keyed by
+	// factor code. Where the fields above are the template's — each wired in
+	// code to the factor that reads it — these are open-ended, so a factor
+	// added today finds its input here without a release.
+	Answers map[string]string
 }
 
 // amlContextFor reads the scoring inputs off a loaded client profile. tx is
@@ -203,6 +209,15 @@ func amlContextFor(tx *gorm.DB, profile *models.ClientProfile) (amlScoringContex
 	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return ctx, err
 	}
+
+	var answers []models.ClientAmlAnswer
+	if err := tx.Where("client_id = ?", profile.ClientID).Find(&answers).Error; err != nil {
+		return ctx, err
+	}
+	ctx.Answers = make(map[string]string, len(answers))
+	for _, answer := range answers {
+		ctx.Answers[answer.FactorCode] = answer.Value
+	}
 	return ctx, nil
 }
 
@@ -225,7 +240,9 @@ func amlLookupInput(code string, ctx amlScoringContext) string {
 	case AmlFactorTransactionBehaviour:
 		return ctx.TransactionPattern
 	default:
-		return ""
+		// Not one of the template's factors, so its input is whatever the
+		// clerk answered to the question the senior risk desk attached to it.
+		return ctx.Answers[code]
 	}
 }
 
@@ -235,7 +252,17 @@ func amlThresholdInput(code string, ctx amlScoringContext) (float64, bool) {
 	case AmlFactorExpectedActivity:
 		return ctx.ExpectedActivityAmount, true
 	default:
-		return 0, false
+		// As above: a custom NUMBER question's answer is kept as text, since
+		// the answers table has no idea what any one question is asking for.
+		raw := strings.TrimSpace(ctx.Answers[code])
+		if raw == "" {
+			return 0, false
+		}
+		value, err := strconv.ParseFloat(raw, 64)
+		if err != nil {
+			return 0, false
+		}
+		return value, true
 	}
 }
 
@@ -282,7 +309,7 @@ func computeFactorRating(factor models.AmlRiskFactor, ctx amlScoringContext) (ra
 	if factor.RuleType == models.AmlRuleThreshold {
 		value, ok := amlThresholdInput(factor.Code, ctx)
 		if !ok {
-			return factor.DefaultRating, "No input captured — default rating applied"
+			return factor.DefaultRating, amlNoInputBasis(factor)
 		}
 		return ratingForThreshold(factor.Rules, value, factor.DefaultRating),
 			fmt.Sprintf("Computed from %s", formatKES(value))
@@ -314,10 +341,33 @@ func computeFactorRating(factor models.AmlRiskFactor, ctx amlScoringContext) (ra
 
 	value := strings.TrimSpace(amlLookupInput(factor.Code, ctx))
 	if value == "" {
-		return factor.DefaultRating, "No input captured — default rating applied"
+		return factor.DefaultRating, amlNoInputBasis(factor)
+	}
+	if factor.InputType == models.AmlInputBoolean {
+		answer := "No"
+		if value == "TRUE" {
+			answer = "Yes"
+		}
+		return ratingForLookup(factor.Rules, value, factor.DefaultRating),
+			fmt.Sprintf("Answered %s", answer)
+	}
+	if factor.Source == models.AmlFactorCustom {
+		return ratingForLookup(factor.Rules, value, factor.DefaultRating),
+			fmt.Sprintf("Answered %s", titleCase(value))
 	}
 	return ratingForLookup(factor.Rules, value, factor.DefaultRating),
 		fmt.Sprintf("Computed from %s", titleCase(value))
+}
+
+// amlNoInputBasis says why a factor fell back to its default rating. The two
+// cases read alike on a screen but mean different things: a built-in factor
+// with nothing captured is a gap in the client's file, while a custom
+// question left blank is a question the clerk did not answer.
+func amlNoInputBasis(factor models.AmlRiskFactor) string {
+	if factor.Source == models.AmlFactorCustom {
+		return "Not answered — default rating applied"
+	}
+	return "No input captured — default rating applied"
 }
 
 func formatKES(amount float64) string {
@@ -352,15 +402,148 @@ func applyAmlScore(assessment *models.AmlRiskAssessment) {
 	assessment.DueDiligence = score.DueDiligence
 }
 
+// rateAmlFactors runs every factor against one client's captured data. The
+// single place a rating is ever produced: the stored assessment and the
+// onboarding form's live preview both come through here, so what the clerk
+// is shown while filling the form is what gets recorded when they save it.
+func rateAmlFactors(factors []models.AmlRiskFactor, ctx amlScoringContext,
+	assessmentID string, now time.Time) []models.AmlRiskAssessmentRating {
+
+	ratings := make([]models.AmlRiskAssessmentRating, 0, len(factors))
+	for _, factor := range factors {
+		rating, basis := computeFactorRating(factor, ctx)
+		ratings = append(ratings, models.AmlRiskAssessmentRating{
+			ID:           uuid.NewString(),
+			AssessmentID: assessmentID,
+			FactorID:     factor.ID,
+			FactorCode:   factor.Code,
+			Dimension:    factor.Dimension,
+			FactorName:   factor.Name,
+			Weight:       factor.Weight,
+			Rating:       rating,
+			Basis:        basis,
+			SortOrder:    factor.SortOrder,
+			CreatedAt:    now,
+			UpdatedAt:    now,
+		})
+	}
+	return ratings
+}
+
+/* ---- The live preview the onboarding form tabulates ---- */
+
+// AmlPreviewInput is the AML-relevant part of the onboarding form as it
+// currently stands on screen — before there is a client to attach it to, and
+// before anything is saved.
+type AmlPreviewInput struct {
+	ClientType string `json:"client_type"`
+	// Nationality for an individual, place of incorporation for a corporate:
+	// whichever of the two the form is showing.
+	Country string `json:"country"`
+	// The client's own flag, and whether any director or beneficial owner
+	// listed on the form carries one. Either is enough, which is the rule
+	// the stored assessment applies too — kept here rather than in the
+	// browser so both arrive at it the same way.
+	IsPEP                  bool    `json:"is_pep"`
+	BeneficialOwnerIsPEP   bool    `json:"beneficial_owner_is_pep"`
+	SourceOfFundsCategory  string  `json:"source_of_funds_category"`
+	ExpectedProduct        string  `json:"expected_product"`
+	TransactionCountries   string  `json:"transaction_countries"`
+	ExpectedActivityAmount float64 `json:"expected_activity_amount"`
+	TransactionPattern     string  `json:"transaction_pattern"`
+
+	// Answers to the senior risk desk's own questions, keyed by factor code,
+	// exactly as the client save carries them — so the figure the clerk
+	// watches while filling the form in includes them too.
+	Answers map[string]string `json:"aml_answers"`
+}
+
+// AmlPreview is what the form tabulates: the same dimensions, scores, band
+// and due diligence a saved assessment carries, with no assessment behind it.
+type AmlPreview struct {
+	Dimensions         []AmlAssessedDimension `json:"dimensions"`
+	Bands              []AmlRiskBand          `json:"bands"`
+	CustomerScore      float64                `json:"customer_score"`
+	ProductScore       float64                `json:"product_score"`
+	GeographicScore    float64                `json:"geographic_score"`
+	TransactionalScore float64                `json:"transactional_score"`
+	TotalScore         float64                `json:"total_score"`
+	RiskLevel          string                 `json:"risk_level"`
+	DueDiligence       string                 `json:"due_diligence"`
+}
+
+// previewAnswers puts the answers on the form into the shape the factors'
+// rules match, dropping any it cannot. A preview writes nothing and is
+// redrawn on every keystroke, so a half-typed number must show the score so
+// far rather than an error the way a save does — which is the one place the
+// two paths are deliberately allowed to differ.
+func previewAnswers(factors []models.AmlRiskFactor, answers map[string]string) map[string]string {
+	if len(answers) == 0 {
+		return nil
+	}
+	normalised := make(map[string]string, len(answers))
+	for _, factor := range factors {
+		if factor.Source != models.AmlFactorCustom {
+			continue
+		}
+		raw, ok := answers[factor.Code]
+		if !ok || strings.TrimSpace(raw) == "" {
+			continue
+		}
+		if value, err := normaliseAmlAnswer(factor, raw); err == nil {
+			normalised[factor.Code] = value
+		}
+	}
+	return normalised
+}
+
+// PreviewAmlAssessment scores the onboarding form as it stands, without
+// writing anything. Read-only and clientless on purpose: the clerk sees what
+// the customer scores while they are still filling the form in, and saving
+// records exactly this against the client.
+func PreviewAmlAssessment(input AmlPreviewInput) (*AmlPreview, error) {
+	factors, err := activeAmlFactors()
+	if err != nil {
+		return nil, err
+	}
+
+	ctx := amlScoringContext{
+		ClientType:             strings.ToUpper(strings.TrimSpace(input.ClientType)),
+		Country:                input.Country,
+		IsPEP:                  input.IsPEP || input.BeneficialOwnerIsPEP,
+		SourceOfFundsCategory:  input.SourceOfFundsCategory,
+		ExpectedProduct:        input.ExpectedProduct,
+		TransactionCountries:   input.TransactionCountries,
+		ExpectedActivityAmount: input.ExpectedActivityAmount,
+		TransactionPattern:     input.TransactionPattern,
+		Answers:                previewAnswers(factors, input.Answers),
+	}
+
+	ratings := rateAmlFactors(factors, ctx, "", time.Now())
+	score := scoreAmlRatings(ratings)
+
+	return &AmlPreview{
+		Dimensions:         groupAmlRatings(ratings, score),
+		Bands:              AmlRiskBands(),
+		CustomerScore:      score.Dimensions[models.AmlDimensionCustomer],
+		ProductScore:       score.Dimensions[models.AmlDimensionProduct],
+		GeographicScore:    score.Dimensions[models.AmlDimensionGeographic],
+		TransactionalScore: score.Dimensions[models.AmlDimensionTransactional],
+		TotalScore:         score.Total,
+		RiskLevel:          score.Level,
+		DueDiligence:       score.DueDiligence,
+	}, nil
+}
+
 /* ---- Reading an assessment ---- */
 
 // AmlAssessmentView is an assessment with the grid it was scored on, grouped
 // as the template prints it.
 type AmlAssessmentView struct {
 	models.AmlRiskAssessment
-	ClientName string                  `json:"client_name"`
-	Dimensions []AmlAssessedDimension  `json:"dimensions"`
-	Bands      []AmlRiskBand           `json:"bands"`
+	ClientName string                 `json:"client_name"`
+	Dimensions []AmlAssessedDimension `json:"dimensions"`
+	Bands      []AmlRiskBand          `json:"bands"`
 }
 
 // AmlAssessedDimension is one dimension of an assessment: its factors as
@@ -373,20 +556,18 @@ type AmlAssessedDimension struct {
 	Score       float64                          `json:"score"`
 }
 
-func viewAmlAssessment(assessment models.AmlRiskAssessment, clientName string) *AmlAssessmentView {
-	score := scoreAmlRatings(assessment.Ratings)
-
+// groupAmlRatings lays a set of computed ratings out dimension by dimension,
+// in the template's order, each with what its factors weigh and what the
+// dimension came to. Shared by the stored assessment and the onboarding
+// form's live preview so the two can never tabulate the same figures
+// differently.
+func groupAmlRatings(ratings []models.AmlRiskAssessmentRating, score AmlScore) []AmlAssessedDimension {
 	byDimension := map[string][]models.AmlRiskAssessmentRating{}
-	for _, rating := range assessment.Ratings {
+	for _, rating := range ratings {
 		byDimension[rating.Dimension] = append(byDimension[rating.Dimension], rating)
 	}
 
-	view := &AmlAssessmentView{
-		AmlRiskAssessment: assessment,
-		ClientName:        clientName,
-		Dimensions:        make([]AmlAssessedDimension, 0, len(models.AmlDimensions)),
-		Bands:             AmlRiskBands(),
-	}
+	grouped := make([]AmlAssessedDimension, 0, len(models.AmlDimensions))
 	for _, dimension := range models.AmlDimensions {
 		rows := byDimension[dimension]
 		sort.SliceStable(rows, func(i, j int) bool {
@@ -402,7 +583,7 @@ func viewAmlAssessment(assessment models.AmlRiskAssessment, clientName string) *
 		for _, row := range rows {
 			total += row.Weight
 		}
-		view.Dimensions = append(view.Dimensions, AmlAssessedDimension{
+		grouped = append(grouped, AmlAssessedDimension{
 			Dimension:   dimension,
 			Name:        models.AmlDimensionNames[dimension],
 			Ratings:     rows,
@@ -410,7 +591,17 @@ func viewAmlAssessment(assessment models.AmlRiskAssessment, clientName string) *
 			Score:       score.Dimensions[dimension],
 		})
 	}
-	return view
+	return grouped
+}
+
+func viewAmlAssessment(assessment models.AmlRiskAssessment, clientName string) *AmlAssessmentView {
+	score := scoreAmlRatings(assessment.Ratings)
+	return &AmlAssessmentView{
+		AmlRiskAssessment: assessment,
+		ClientName:        clientName,
+		Dimensions:        groupAmlRatings(assessment.Ratings, score),
+		Bands:             AmlRiskBands(),
+	}
 }
 
 func getAmlAssessment(assessmentID string) (*models.AmlRiskAssessment, error) {
@@ -581,24 +772,7 @@ func recomputeAmlAssessmentTx(tx *gorm.DB, actor *models.User, profile *models.C
 	}
 	fillIdentificationFrom(&assessment, profile, ctx)
 
-	ratings := make([]models.AmlRiskAssessmentRating, 0, len(factors))
-	for _, factor := range factors {
-		rating, basis := computeFactorRating(factor, ctx)
-		ratings = append(ratings, models.AmlRiskAssessmentRating{
-			ID:           uuid.NewString(),
-			AssessmentID: assessment.ID,
-			FactorID:     factor.ID,
-			FactorCode:   factor.Code,
-			Dimension:    factor.Dimension,
-			FactorName:   factor.Name,
-			Weight:       factor.Weight,
-			Rating:       rating,
-			Basis:        basis,
-			SortOrder:    factor.SortOrder,
-			CreatedAt:    now,
-			UpdatedAt:    now,
-		})
-	}
+	ratings := rateAmlFactors(factors, ctx, assessment.ID, now)
 	assessment.Ratings = ratings
 	applyAmlScore(&assessment)
 
@@ -716,12 +890,12 @@ func UpdateAmlAssessment(actor *models.User, assessmentID string, input AmlAsses
 
 	if err := DB.Model(&models.AmlRiskAssessment{}).Where("id = ?", assessment.ID).
 		Updates(map[string]any{
-			"introduced_by":          assessment.IntroducedBy,
-			"next_review_date":       assessment.NextReviewDate,
-			"monitoring_frequency":   assessment.MonitoringFrequency,
-			"flags_raised":           assessment.FlagsRaised,
-			"suspicious_filed":       assessment.SuspiciousFiled,
-			"updated_at":             assessment.UpdatedAt,
+			"introduced_by":        assessment.IntroducedBy,
+			"next_review_date":     assessment.NextReviewDate,
+			"monitoring_frequency": assessment.MonitoringFrequency,
+			"flags_raised":         assessment.FlagsRaised,
+			"suspicious_filed":     assessment.SuspiciousFiled,
+			"updated_at":           assessment.UpdatedAt,
 		}).Error; err != nil {
 		return nil, err
 	}
@@ -839,9 +1013,9 @@ func ReviewAmlAssessment(actor *models.User, assessmentID string, input AmlRevie
 	RecordAudit(actor, AuditModuleRisk, "Reviewed AML risk assessment", assessment.ClientID,
 		fmt.Sprintf("%s — total %.2f, %s", strings.ToLower(decision), assessment.TotalScore, assessment.RiskLevel))
 
-	if decision == AmlReviewApprove {
-		advanceOnAmlRiskReviewed(actor, assessment.ClientID)
-	}
+	// Reviewing the assessment does not move the file on by itself. The risk
+	// officer's decision on the client is what does that, and it marks the
+	// assessment reviewed as part of making it — see DecideClientRisk.
 
 	return GetAmlAssessment(assessment.ID)
 }

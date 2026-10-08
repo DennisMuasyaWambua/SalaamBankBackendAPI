@@ -88,6 +88,36 @@ func SetAmlRiskFactorRulesHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, factor)
 }
 
+// PreviewAmlAssessmentHandler POST /api/aml-risk/preview — scores the
+// onboarding form as it currently stands, without a client and without
+// writing anything, so the form can tabulate the customer's AML risk while
+// it is still being filled in.
+func PreviewAmlAssessmentHandler(w http.ResponseWriter, r *http.Request) {
+	var input services.AmlPreviewInput
+	if err := decode(r, &input); err != nil {
+		writeError(w, err)
+		return
+	}
+	preview, err := services.PreviewAmlAssessment(input)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, preview)
+}
+
+// AmlOnboardingQuestionsHandler GET /api/aml-risk/questions — the questions
+// the senior risk desk has added to the onboarding form, so the capture form
+// knows what to ask beyond the template's own fields.
+func AmlOnboardingQuestionsHandler(w http.ResponseWriter, r *http.Request) {
+	questions, err := services.AmlOnboardingQuestions()
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, questions)
+}
+
 /* ---- The assessments themselves ---- */
 
 // ListClientAmlAssessmentsHandler GET /api/clients/{clientID}/aml-risk

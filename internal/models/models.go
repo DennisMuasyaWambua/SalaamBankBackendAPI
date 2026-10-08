@@ -213,6 +213,11 @@ type ClientProfile struct {
 	// The AML/CFT/CPF risk inputs, read alongside Sections 2–4 and written
 	// back through the same form.
 	AmlProfile *ClientAmlProfile `gorm:"foreignKey:ClientID" json:"aml_profile,omitempty"`
+	// The clerk's answers to the questions the senior risk desk added, which
+	// have no column of their own because they were defined after the schema
+	// was. Carried on the file so the risk officer and legal see what was
+	// asked and what came back, not only what it scored.
+	AmlAnswers []ClientAmlAnswer `gorm:"foreignKey:ClientID" json:"aml_answers,omitempty"`
 }
 
 // ClientIndividualDetail is Section 2 of the onboarding form. The KRA PIN and

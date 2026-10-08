@@ -29,6 +29,29 @@ func SubmitClientOnboardingHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, profile)
 }
 
+// DecideClientRiskHandler is the risk desk's decision on a customer, taken on
+// the AML/CFT/CPF score the file carries: approve and send it to legal, or
+// reject the client.
+// POST /api/clients/{clientID}/onboarding/risk-decision
+func DecideClientRiskHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	var input services.RiskDecisionInput
+	if err := decode(r, &input); err != nil {
+		writeError(w, err)
+		return
+	}
+	profile, err := services.DecideClientRisk(actor, chi.URLParam(r, "clientID"), input)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, profile)
+}
+
 // DecideClientOnboardingHandler is legal's decision on a file: approve it,
 // send it back to be put right, or decline the client.
 // POST /api/clients/{clientID}/onboarding/decision

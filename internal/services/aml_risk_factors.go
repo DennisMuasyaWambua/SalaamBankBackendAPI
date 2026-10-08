@@ -18,6 +18,7 @@ package services
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strings"
 	"time"
@@ -323,12 +324,18 @@ func normaliseFactorRules(factor *models.AmlRiskFactor) {
 // code, and changing the rule type out from under a factor would make its
 // existing rules meaningless without a redesign of them anyway.
 type AmlFactorUpdate struct {
-	Name          *string  `json:"name"`
-	Description   *string  `json:"description"`
-	Weight        *float64 `json:"weight"`
-	DefaultRating *int     `json:"default_rating"`
-	Active        *bool    `json:"active"`
-	SortOrder     *int     `json:"sort_order"`
+	Name        *string  `json:"name"`
+	Description *string  `json:"description"`
+	Weight      *float64 `json:"weight"`
+	// The wording of a custom factor's onboarding question. Rewording is
+	// allowed; the input type is not, for the same reason the rule type is
+	// not — answers already captured were given to a question of this shape,
+	// and reinterpreting them as another shape would silently rescore every
+	// client who had answered it.
+	Prompt        *string `json:"prompt"`
+	DefaultRating *int    `json:"default_rating"`
+	Active        *bool   `json:"active"`
+	SortOrder     *int    `json:"sort_order"`
 }
 
 // maxAmlFactorWeight caps a weight at something a person can reason about.
@@ -371,6 +378,22 @@ func UpdateAmlRiskFactor(actor *models.User, factorID string, input AmlFactorUpd
 	}
 	if input.SortOrder != nil {
 		updates["sort_order"] = *input.SortOrder
+	}
+	if input.Prompt != nil {
+		prompt := strings.TrimSpace(*input.Prompt)
+		if factor.Source != models.AmlFactorCustom {
+			return nil, BadRequest("This factor has no onboarding question of its own; it is computed from a field already on the form")
+		}
+		if prompt == "" {
+			return nil, BadRequest("The question is required. To stop asking it, deactivate the factor instead.")
+		}
+		if len(prompt) > 255 {
+			return nil, BadRequest("The question must be 255 characters or fewer")
+		}
+		if prompt != factor.Prompt {
+			updates["prompt"] = prompt
+			changes = append(changes, fmt.Sprintf("question reworded to %q", prompt))
+		}
 	}
 
 	weight, active := factor.Weight, factor.Active
@@ -461,18 +484,17 @@ type AmlFactorRuleInput struct {
 	Rating     int      `json:"rating"`
 }
 
-// SetAmlRiskFactorRules replaces a factor's whole scoring table. Reserved to
-// aml_risk:configure. Taken as a whole set rather than row by row, the same
-// way the weights draft is: a table half-updated mid-edit would score
-// whichever customer happened to save a client file in between the two
-// writes on a table that made no sense yet.
-func SetAmlRiskFactorRules(actor *models.User, factorID string, inputs []AmlFactorRuleInput) (*models.AmlRiskFactor, error) {
-	factor, err := getAmlRiskFactor(factorID)
-	if err != nil {
-		return nil, err
-	}
+// buildFactorRules validates a scoring table and returns the rows to write.
+// Shared by the two ways a table arrives — replacing one on an existing
+// factor, and creating a custom question complete with its answers — so a
+// table cannot be accepted through one path that the other would refuse.
+//
+// Nothing is written here, and the rows come back in the order they will be
+// scored in: a threshold table is sorted by upper bound, because
+// ratingForThreshold takes the first band a value does not exceed.
+func buildFactorRules(factor models.AmlRiskFactor, inputs []AmlFactorRuleInput) ([]models.AmlRiskFactorRule, error) {
 	if len(inputs) == 0 {
-		return nil, BadRequest("A factor needs at least one rule; set the default rating instead to score everything the same")
+		return []models.AmlRiskFactorRule{}, nil
 	}
 	if len(inputs) > 200 {
 		return nil, BadRequest("A factor's scoring table is limited to 200 rows")
@@ -515,6 +537,20 @@ func SetAmlRiskFactorRules(actor *models.User, factorID string, inputs []AmlFact
 		}
 		rules = append(rules, rule)
 	}
+
+	// A true/false question is matched against rules keyed TRUE and FALSE —
+	// the same keys the built-in Political Exposure factor uses — so a table
+	// that names anything else could never be matched by an answer.
+	if factor.InputType == models.AmlInputBoolean {
+		for _, rule := range rules {
+			if rule.MatchValue != "TRUE" && rule.MatchValue != "FALSE" {
+				return nil, BadRequest(fmt.Sprintf(
+					"%q is a yes/no question, so its rules match TRUE and FALSE; %q can never be answered",
+					factor.Prompt, rule.MatchValue))
+			}
+		}
+	}
+
 	if factor.RuleType == models.AmlRuleThreshold {
 		sort.Slice(rules, func(i, j int) bool {
 			if rules[i].UpperBound == nil {
@@ -529,6 +565,28 @@ func SetAmlRiskFactorRules(actor *models.User, factorID string, inputs []AmlFact
 			rules[i].SortOrder = i
 		}
 	}
+	return rules, nil
+}
+
+// SetAmlRiskFactorRules replaces a factor's whole scoring table. Reserved to
+// aml_risk:configure. Taken as a whole set rather than row by row, the same
+// way the weights draft is: a table half-updated mid-edit would score
+// whichever customer happened to save a client file in between the two
+// writes on a table that made no sense yet.
+func SetAmlRiskFactorRules(actor *models.User, factorID string, inputs []AmlFactorRuleInput) (*models.AmlRiskFactor, error) {
+	factor, err := getAmlRiskFactor(factorID)
+	if err != nil {
+		return nil, err
+	}
+	if len(inputs) == 0 {
+		return nil, BadRequest("A factor needs at least one rule; set the default rating instead to score everything the same")
+	}
+
+	rules, err := buildFactorRules(*factor, inputs)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now()
 
 	err = DB.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Where("factor_id = ?", factor.ID).Delete(&models.AmlRiskFactorRule{}).Error; err != nil {
@@ -551,19 +609,47 @@ func SetAmlRiskFactorRules(actor *models.User, factorID string, inputs []AmlFact
 	return getAmlRiskFactor(factor.ID)
 }
 
-// CreateAmlRiskFactorInput adds a factor the template did not carry. It
-// starts with no rules — every customer scores it at the default rating
-// until the risk desk builds its table — so a freshly added factor is never
-// silently treated as low risk either.
+// CreateAmlRiskFactorInput adds a factor the template did not carry.
+//
+// Two kinds come through here. Without a prompt it is a BUILT_IN factor: a
+// line on the grid with no input of its own, which scores at its default
+// rating until a field of the client's file is wired to it in code. With a
+// prompt it is a CUSTOM factor, and the prompt is the question the onboarding
+// form puts to the clerk — which is what lets the senior risk desk decide
+// what is collected from a client, and not merely what the answer counts
+// for, without waiting for a release.
 type CreateAmlRiskFactorInput struct {
-	Dimension     string  `json:"dimension"`
-	Code          string  `json:"code"`
-	Name          string  `json:"name"`
-	Description   string  `json:"description"`
-	Weight        float64 `json:"weight"`
-	RuleType      string  `json:"rule_type"`
-	DefaultRating int     `json:"default_rating"`
-	SortOrder     int     `json:"sort_order"`
+	Dimension   string  `json:"dimension"`
+	Code        string  `json:"code"`
+	Name        string  `json:"name"`
+	Description string  `json:"description"`
+	Weight      float64 `json:"weight"`
+	RuleType    string  `json:"rule_type"`
+
+	// The question to ask at onboarding, and how it is answered. Giving a
+	// prompt is what makes the factor CUSTOM; the input type then decides the
+	// rule type, so the two cannot be set against each other.
+	Prompt    string `json:"prompt"`
+	InputType string `json:"input_type"`
+	// The factor's scoring table, optional but wanted for a SELECT question:
+	// its rows are both what each answer scores and the list of answers the
+	// form offers, so a SELECT with no rules is a question with no options
+	// and cannot be put on the form at all.
+	Rules []AmlFactorRuleInput `json:"rules"`
+
+	DefaultRating int `json:"default_rating"`
+	SortOrder     int `json:"sort_order"`
+}
+
+// ruleTypeForInput is the rule type a custom question's answers have to be
+// scored by. An amount is banded, everything else is matched against a value,
+// so this is a consequence of the input type rather than a separate choice —
+// asking for both would only let them be set to contradict each other.
+func ruleTypeForInput(inputType string) string {
+	if inputType == models.AmlInputNumber {
+		return models.AmlRuleThreshold
+	}
+	return models.AmlRuleLookup
 }
 
 // CreateAmlRiskFactor adds a factor to a dimension. Reserved to the same
@@ -599,6 +685,25 @@ func CreateAmlRiskFactor(actor *models.User, input CreateAmlRiskFactorInput) (*m
 	if !ok {
 		ruleType = models.AmlRuleLookup
 	}
+
+	// A prompt is what distinguishes a question the clerk is asked from a
+	// grid line with no input of its own.
+	prompt := strings.TrimSpace(input.Prompt)
+	source, inputType := models.AmlFactorBuiltIn, ""
+	if prompt != "" {
+		if len(prompt) > 255 {
+			return nil, BadRequest("The question must be 255 characters or fewer")
+		}
+		inputType, ok = matchChoice(input.InputType, models.AmlInputTypes)
+		if !ok {
+			return nil, BadRequest("A question needs an input type: " + strings.Join(models.AmlInputTypes, ", "))
+		}
+		source = models.AmlFactorCustom
+		// Derived, not asked for: see ruleTypeForInput.
+		ruleType = ruleTypeForInput(inputType)
+	} else if strings.TrimSpace(input.InputType) != "" {
+		return nil, BadRequest("An input type describes how a question is answered, so the question itself is required with it")
+	}
 	defaultRating := input.DefaultRating
 	if defaultRating == 0 {
 		defaultRating = models.AmlRatingMedium
@@ -629,15 +734,108 @@ func CreateAmlRiskFactor(actor *models.User, input CreateAmlRiskFactorInput) (*m
 		DefaultRating: defaultRating,
 		Active:        true,
 		SortOrder:     input.SortOrder,
+		Source:        source,
+		Prompt:        prompt,
+		InputType:     inputType,
 		UpdatedBy:     &actor.ID,
 		CreatedAt:     now,
 		UpdatedAt:     now,
 	}
-	if err := DB.Create(&factor).Error; err != nil {
+
+	// The factor and its scoring table are written together, so a question
+	// is never briefly on the onboarding form with no answers to offer.
+	rules, err := buildFactorRules(factor, input.Rules)
+	if err != nil {
 		return nil, err
 	}
-	RecordAudit(actor, AuditModuleRisk, "Added AML risk factor", factor.Code,
-		fmt.Sprintf("%s, weighted %g, no rules yet — scores at the default rating", models.AmlDimensionNames[dimension], weight))
+	err = DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&factor).Error; err != nil {
+			return err
+		}
+		if len(rules) == 0 {
+			return nil
+		}
+		return tx.Create(&rules).Error
+	})
+	if err != nil {
+		return nil, err
+	}
+	factor.Rules = rules
+
+	detail := fmt.Sprintf("%s, weighted %g", models.AmlDimensionNames[dimension], weight)
+	if source == models.AmlFactorCustom {
+		detail += fmt.Sprintf(", asked at onboarding as %q (%s)", prompt, strings.ToLower(inputType))
+	}
+	if len(rules) == 0 {
+		detail += ", no rules yet — scores at the default rating"
+	} else {
+		detail += fmt.Sprintf(", %d rule(s)", len(rules))
+	}
+	RecordAudit(actor, AuditModuleRisk, "Added AML risk factor", factor.Code, detail)
 	normaliseFactorRules(&factor)
 	return &factor, nil
+}
+
+/* ---- The questions the onboarding form puts to the clerk ---- */
+
+// AmlQuestion is one question the senior risk desk added to the onboarding
+// form, as the form needs it: what to ask, how it is answered, and for a
+// SELECT the answers on offer.
+//
+// The options are the factor's own rule rows. That is the point of deriving
+// them rather than storing a separate option list: every answer a clerk can
+// give is one the senior risk officer has already decided the risk of, so a
+// question can never return an answer the model cannot score.
+type AmlQuestion struct {
+	FactorCode string `json:"factor_code"`
+	Dimension  string `json:"dimension"`
+	Name       string `json:"name"`
+	Prompt     string `json:"prompt"`
+	InputType  string `json:"input_type"`
+	// SELECT only: the values to offer, in the order the rules are kept.
+	Options []string `json:"options"`
+}
+
+// AmlOnboardingQuestions is what the capture form must ask beyond the
+// template's own fields — the senior risk desk's additions, in grid order.
+//
+// A SELECT question whose factor has no rules yet is left out. It has no
+// answers to offer, so putting it on the form would give the clerk a
+// required-looking question they could not answer; until the senior officer
+// builds its table the factor simply scores at its default rating, which is
+// what a factor with no input has always done here.
+func AmlOnboardingQuestions() ([]AmlQuestion, error) {
+	factors, err := activeAmlFactors()
+	if err != nil {
+		return nil, err
+	}
+
+	questions := make([]AmlQuestion, 0, len(factors))
+	for _, factor := range factors {
+		if factor.Source != models.AmlFactorCustom || strings.TrimSpace(factor.Prompt) == "" {
+			continue
+		}
+		question := AmlQuestion{
+			FactorCode: factor.Code,
+			Dimension:  factor.Dimension,
+			Name:       factor.Name,
+			Prompt:     factor.Prompt,
+			InputType:  factor.InputType,
+			Options:    []string{},
+		}
+		if factor.InputType == models.AmlInputSelect {
+			for _, rule := range factor.Rules {
+				if rule.MatchValue != "" {
+					question.Options = append(question.Options, rule.MatchValue)
+				}
+			}
+			if len(question.Options) == 0 {
+				slog.Warn("A custom AML question has no answers to offer and was left off the onboarding form",
+					"factor", factor.Code)
+				continue
+			}
+		}
+		questions = append(questions, question)
+	}
+	return questions, nil
 }
