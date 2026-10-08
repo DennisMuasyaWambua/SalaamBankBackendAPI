@@ -482,33 +482,34 @@ func LiquidateOrder(actor *models.User, orderID string) (*models.Order, error) {
 	return order, nil
 }
 
-// postFixedDepositProfitReceived posts the cash leg of a fixed deposit's
-// profit — what the bank actually paid out, net of the withholding it
-// deducts at source — against its portfolio's custody account. Run inside
-// the caller's own transaction, so a push is never left half done.
+// pushFixedDepositProfit posts the cash leg of a fixed deposit's profit —
+// what the bank actually paid out, net of the withholding it deducts at
+// source — against its portfolio's custody account. Run inside the
+// caller's own transaction, so a push is never left half done.
 //
-// Pushes only what has not already been pushed: the schedule's own
-// earned-to-date figure less the order's running ProfitReceivedToDate,
-// which is then advanced to match. A desk may push profit by hand any
-// number of times over a placement's term — see PushFixedDepositProfit —
-// and the same profit must never be credited twice because of it; a
-// liquidation or rollover closing the placement out pushes whatever that
-// leaves unpushed as its own last act, on exactly the same arithmetic.
+// How much is pushed is entirely the selector's call: nextUnpushedMonth
+// moves one month, allUnpushedProfit moves however many months are left
+// unpushed in one go. Either way the order's running ProfitReceivedToDate
+// advances by exactly what was pushed, so the same profit can never be
+// pushed twice regardless of which selector keeps being used on it.
 //
 // Returns the amount actually pushed, in the order's own currency — zero,
-// not an error, when nothing new has accrued since the last push.
-func postFixedDepositProfitReceived(tx *gorm.DB, actor *models.User, order models.Order, asOf time.Time) (float64, error) {
+// not an error, when the selector finds nothing new to push.
+func pushFixedDepositProfit(tx *gorm.DB, actor *models.User, order models.Order, asOf time.Time,
+	narrate func(period string) string,
+	selectAmount func(months []ProfitScheduleMonth, pushedToDate float64) (amount float64, period string)) (float64, error) {
+
 	schedule, err := FixedDepositProfitScheduleFor(order.ID, asOf.Format(dateLayout))
 	if err != nil {
 		return 0, err
 	}
-	delta := round2(schedule.EarnedToDate.AmountReceivable - order.ProfitReceivedToDate)
+	delta, period := selectAmount(schedule.Months, order.ProfitReceivedToDate)
+	delta = round2(delta)
 	if delta <= 0 {
 		return 0, nil
 	}
 
-	narration := fmt.Sprintf("Profit received on %s, net of withholding tax deducted at source",
-		placementLabel(order))
+	narration := narrate(period)
 
 	if err := recordProfitReceivedJournal(tx, actor.ID, order.PortfolioID, schedule.ClientID, order.ID,
 		asOf.Format(dateLayout), delta, schedule.Currency, narration); err != nil {
@@ -524,16 +525,45 @@ func postFixedDepositProfitReceived(tx *gorm.DB, actor *models.User, order model
 	return delta, nil
 }
 
-// PushFixedDepositProfit is the desk's own move: crediting a fixed
-// deposit's profit, earned so far, into its portfolio's cash balance and
-// the ledger, without closing the placement out — a periodic realisation
-// over an open term, rather than something that only ever happens at its
-// end. Reserved to the same authority as raising the placement in the
-// first place, since it moves real money the same way rolling one over or
-// liquidating it does.
+// postFixedDepositProfitReceived pushes everything a placement has left
+// unpushed, in one go — used when it is closing for good, at its own
+// liquidation or the matured leg of a rollover, where nothing may be left
+// stranded once there is no order left open to push it from.
+func postFixedDepositProfitReceived(tx *gorm.DB, actor *models.User, order models.Order, asOf time.Time) (float64, error) {
+	return pushFixedDepositProfit(tx, actor, order, asOf,
+		func(string) string {
+			return fmt.Sprintf("Profit received on %s, net of withholding tax deducted at source",
+				placementLabel(order))
+		},
+		func(months []ProfitScheduleMonth, pushedToDate float64) (float64, string) {
+			return allUnpushedProfit(months, pushedToDate), ""
+		})
+}
+
+// pushOneMonthFixedDepositProfit pushes exactly the next unpushed month's
+// profit and no more — the desk's own "push profit" button, over a
+// placement still open. See PushFixedDepositProfit.
+func pushOneMonthFixedDepositProfit(tx *gorm.DB, actor *models.User, order models.Order, asOf time.Time) (float64, error) {
+	return pushFixedDepositProfit(tx, actor, order, asOf,
+		func(period string) string {
+			return fmt.Sprintf("Profit received on %s for %s, net of withholding tax deducted at source",
+				placementLabel(order), period)
+		},
+		nextUnpushedMonth)
+}
+
+// PushFixedDepositProfit is the desk's own move: crediting one month of a
+// fixed deposit's profit into its portfolio's cash balance and the ledger,
+// without closing the placement out — a periodic realisation over an open
+// term, rather than something that only ever happens at its end. Exactly
+// one month at a time, however many have actually elapsed unpushed: a
+// placement several months behind catches up one push per click, the same
+// as it would have running on schedule. Reserved to the same authority as
+// raising the placement in the first place, since it moves real money the
+// same way rolling one over or liquidating it does.
 //
-// Pushing twice running is harmless: the second push finds nothing newly
-// earned since the first and credits nothing.
+// Pushing again before another month has elapsed is harmless: it finds
+// nothing newly earned and credits nothing.
 func PushFixedDepositProfit(actor *models.User, orderID string) (*FixedDepositPushResult, error) {
 	order, err := getOrder(orderID)
 	if err != nil {
@@ -550,7 +580,7 @@ func PushFixedDepositProfit(actor *models.User, orderID string) (*FixedDepositPu
 	now := time.Now()
 	if err := DB.Transaction(func(tx *gorm.DB) error {
 		var err error
-		pushed, err = postFixedDepositProfitReceived(tx, actor, *order, now)
+		pushed, err = pushOneMonthFixedDepositProfit(tx, actor, *order, now)
 		return err
 	}); err != nil {
 		return nil, err

@@ -342,3 +342,107 @@ func TestTermsForIgnoresAFigureItCannotUse(t *testing.T) {
 		t.Error("nothing usable was supplied, so the schedule is on the firm's terms")
 	}
 }
+
+/* ---- Pushing a placement's profit, one month or all at once ---- */
+
+// elapsedAmounts is each elapsed month's own amount receivable, in term
+// order — what nextUnpushedMonth and allUnpushedProfit are both drawing on.
+func elapsedAmounts(t *testing.T) []float64 {
+	t.Helper()
+	var amounts []float64
+	for _, month := range exampleMonths(t) {
+		if !month.Elapsed {
+			break
+		}
+		amounts = append(amounts, month.AmountReceivable)
+	}
+	if len(amounts) < 3 {
+		t.Fatalf("fixture has only %d elapsed months; the push tests need several", len(amounts))
+	}
+	return amounts
+}
+
+func TestNextUnpushedMonthMovesExactlyOneMonthAtATime(t *testing.T) {
+	months := exampleMonths(t)
+	amounts := elapsedAmounts(t)
+
+	pushed := 0.0
+	for i, want := range amounts {
+		got, period := nextUnpushedMonth(months, pushed)
+		if got != want {
+			t.Fatalf("push %d: amount = %.2f, want %.2f (month %d's own figure, not a running total)", i+1, got, want, i+1)
+		}
+		if period != months[i].Period {
+			t.Errorf("push %d: period = %q, want %q", i+1, period, months[i].Period)
+		}
+		pushed = round2(pushed + got)
+	}
+}
+
+func TestNextUnpushedMonthFindsNothingOnceEveryElapsedMonthIsPushed(t *testing.T) {
+	months := exampleMonths(t)
+	total := allUnpushedProfit(months, 0)
+
+	got, period := nextUnpushedMonth(months, total)
+	if got != 0 || period != "" {
+		t.Errorf("fully pushed = (%.2f, %q), want (0, \"\")", got, period)
+	}
+}
+
+// A push that landed off a month boundary — which should never happen in
+// practice, since every push stops at one — must not be read as "nothing
+// pushed yet" and hand back a month already covered.
+func TestNextUnpushedMonthIsNotFooledByAFractionOfTheFirstMonth(t *testing.T) {
+	months := exampleMonths(t)
+	amounts := elapsedAmounts(t)
+
+	got, _ := nextUnpushedMonth(months, amounts[0]/2)
+	if got != amounts[0] {
+		t.Errorf("mid-month pushed figure = %.2f, want the first month's own %.2f again, not the second month's", got, amounts[0])
+	}
+}
+
+func TestAllUnpushedProfitSumsEveryElapsedMonthNotYetPushed(t *testing.T) {
+	months := exampleMonths(t)
+	amounts := elapsedAmounts(t)
+
+	want := 0.0
+	for _, amount := range amounts {
+		want = round2(want + amount)
+	}
+	if got := allUnpushedProfit(months, 0); got != want {
+		t.Errorf("nothing pushed yet: total = %.2f, want %.2f", got, want)
+	}
+
+	// Already level with the first two months: only the rest is still owed.
+	already := round2(amounts[0] + amounts[1])
+	if got := allUnpushedProfit(months, already); got != round2(want-already) {
+		t.Errorf("partly pushed: remaining = %.2f, want %.2f", got, round2(want-already))
+	}
+
+	// Fully level: nothing left.
+	if got := allUnpushedProfit(months, want); got != 0 {
+		t.Errorf("fully pushed: remaining = %.2f, want 0", got)
+	}
+}
+
+// Pushing one month at a time, right through to the end of what has
+// elapsed, must land on exactly the same total allUnpushedProfit would push
+// in one go from a standing start — two ways of reading the same schedule
+// agreeing with each other.
+func TestPushingEveryMonthInTurnAddsUpToAllUnpushedProfit(t *testing.T) {
+	months := exampleMonths(t)
+	want := allUnpushedProfit(months, 0)
+
+	pushed := 0.0
+	for {
+		amount, _ := nextUnpushedMonth(months, pushed)
+		if amount == 0 {
+			break
+		}
+		pushed = round2(pushed + amount)
+	}
+	if pushed != want {
+		t.Errorf("summed one month at a time = %.2f, want %.2f (allUnpushedProfit from a standing start)", pushed, want)
+	}
+}

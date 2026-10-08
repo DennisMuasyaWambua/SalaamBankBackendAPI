@@ -408,6 +408,54 @@ func summariseMonths(months []ProfitScheduleMonth, rate float64) (total, earned 
 	return roundFigures(total), roundFigures(earned)
 }
 
+/* ---- Pushing a placement's profit into cash, one month or all at once ---- */
+
+// pushTolerance absorbs the rounding a figure already carries through two
+// decimal places — not a real gap, just float64 doing float64 things — so
+// it is never mistaken for a sliver of unpushed profit.
+const pushTolerance = 0.005
+
+// nextUnpushedMonth is the one elapsed month whose own amount receivable has
+// not yet been pushed, in term order — the desk's own "push profit" button
+// moves exactly this and nothing more, so a placement several months behind
+// catches up one push at a time rather than in one lump covering a backlog.
+//
+// pushedToDate is the order's own running total so far. Assumes every push
+// before this one also stopped at a month boundary — true as long as this
+// is the only way profit is ever pushed one month at a time — so the
+// months already covered by it align exactly with whole months in the
+// schedule, and the first one that does not is the next to push.
+func nextUnpushedMonth(months []ProfitScheduleMonth, pushedToDate float64) (amount float64, period string) {
+	cumulative := 0.0
+	for _, month := range months {
+		if !month.Elapsed {
+			break
+		}
+		cumulative = round2(cumulative + month.AmountReceivable)
+		if cumulative > pushedToDate+pushTolerance {
+			return month.AmountReceivable, month.Period
+		}
+	}
+	return 0, ""
+}
+
+// allUnpushedProfit is every elapsed month's amount receivable not yet
+// pushed, added together — the whole backlog in one figure. Used only when
+// a placement is closing for good, at its own liquidation or the matured leg
+// of a rollover: nothing may be left stranded once there is no order left
+// open to push it from, so closing out pushes however many months that
+// takes in one go, rather than one at a time like the desk's own button.
+func allUnpushedProfit(months []ProfitScheduleMonth, pushedToDate float64) float64 {
+	total := 0.0
+	for _, month := range months {
+		if !month.Elapsed {
+			break
+		}
+		total = round2(total + month.AmountReceivable)
+	}
+	return round2(total - pushedToDate)
+}
+
 /* ---- Loading a placement ---- */
 
 // scheduleOrderRow is one placement with the names its schedule is headed by.
