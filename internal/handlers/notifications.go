@@ -58,3 +58,31 @@ func MarkAllNotificationsReadHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
+
+// DeleteNotificationHandler DELETE /api/notifications/{notificationID}
+func DeleteNotificationHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if err := services.DeleteNotification(actor, chi.URLParam(r, "notificationID")); err != nil {
+		writeError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// ClearReadNotificationsHandler POST /api/notifications/clear-read
+func ClearReadNotificationsHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if err := services.ClearReadNotifications(actor); err != nil {
+		writeError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}

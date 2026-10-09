@@ -136,7 +136,9 @@ func registerNotificationRoutes(r chi.Router) {
 		r.Use(auth.Authenticate)
 		r.Get("/", handlers.ListNotificationsHandler)
 		r.Post("/read-all", handlers.MarkAllNotificationsReadHandler)
+		r.Post("/clear-read", handlers.ClearReadNotificationsHandler)
 		r.Post("/{notificationID}/read", handlers.MarkNotificationReadHandler)
+		r.Delete("/{notificationID}", handlers.DeleteNotificationHandler)
 	})
 }
 

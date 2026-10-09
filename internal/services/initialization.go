@@ -211,6 +211,51 @@ func backfillOrderNumbers() {
 	}
 }
 
+// BackfillMissingAmlAssessments computes an AML/CFT/CPF assessment for any
+// client already past capture that has none on file at all.
+//
+// A client's assessment is meant to always exist by the time their file
+// reaches the risk desk — recomputed on every save, and ensured again at
+// submission. A client captured before either of those existed, or
+// otherwise never resaved since, can reach the risk desk with nothing on
+// file regardless; see ensureAmlAssessmentSubmitted for the submission-time
+// fix. This is the other half of it: a client already sitting past capture
+// when that fix lands has to be caught up once, which submission alone will
+// not do for a file that already passed through it.
+//
+// Safe to run on every boot: it only touches a client genuinely missing an
+// assessment, and does nothing once every such client has been caught up.
+// Attributed to no one in particular — the computation a save would have
+// triggered, run late by the system rather than by whoever happened to be
+// signed in when the gap was finally closed.
+func BackfillMissingAmlAssessments() {
+	var clientIDs []string
+	err := DB.Model(&models.ClientProfile{}).
+		Where("onboarding_stage IN ?", []string{OnboardingRiskReview, OnboardingLegalApproval, OnboardingActive}).
+		Where("client_id NOT IN (SELECT client_id FROM aml_risk_assessments)").
+		Pluck("client_id", &clientIDs).Error
+	if err != nil {
+		slog.Error("Failed to find clients missing an AML assessment", "error", err)
+		return
+	}
+	if len(clientIDs) == 0 {
+		return
+	}
+
+	system := &models.User{Name: "System"}
+	caughtUp := 0
+	for _, clientID := range clientIDs {
+		if _, err := RecomputeAmlAssessment(system, clientID); err != nil {
+			slog.Error("Failed to backfill a missing AML assessment", "client_id", clientID, "error", err)
+			continue
+		}
+		caughtUp++
+	}
+	if caughtUp > 0 {
+		slog.Info("Backfilled missing AML assessments", "clients", caughtUp)
+	}
+}
+
 // tidyClientIdentifiers finishes what AutoMigrate leaves alone on the client
 // detail tables. The KRA PIN, ID number and registration number sit under a
 // unique index, and a client onboarded before one was known used to be stored

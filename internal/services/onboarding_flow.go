@@ -272,6 +272,13 @@ func notifyRiskOfCapture(actor *models.User, profile *models.ClientProfile) {
 // assessment for review if it is sitting as a draft or was previously
 // rejected and has since been recomputed. Already submitted or reviewed, it
 // is left alone.
+//
+// A client captured before the assessment existed, or otherwise never
+// resaved since, reaches here with none on file at all — nothing to submit,
+// which used to read as nothing to do. It is not: the risk desk is about to
+// receive a file with no score on it to decide on. So a missing assessment
+// is computed here, on the spot, rather than assumed to have already been
+// made — the same computation a save would have triggered, just late.
 func ensureAmlAssessmentSubmitted(actor *models.User, clientID string) error {
 	if riskGatesDisabled() {
 		return nil
@@ -279,6 +286,14 @@ func ensureAmlAssessmentSubmitted(actor *models.User, clientID string) error {
 	latest, err := LatestAmlAssessment(clientID)
 	if err != nil {
 		return err
+	}
+	if latest == nil {
+		if _, err := RecomputeAmlAssessment(actor, clientID); err != nil {
+			return err
+		}
+		if latest, err = LatestAmlAssessment(clientID); err != nil {
+			return err
+		}
 	}
 	if latest == nil || latest.Status != models.AmlAssessmentDraft {
 		return nil

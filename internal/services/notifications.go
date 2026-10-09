@@ -183,3 +183,28 @@ func MarkAllNotificationsRead(user *models.User) error {
 		Where("user_id = ? AND read_at IS NULL", user.ID).
 		Update("read_at", time.Now()).Error
 }
+
+// DeleteNotification removes one of the caller's own notifications outright
+// — read or not. Marking read only says it has been seen; this is for
+// actually clearing it from the list, the same distinction an inbox draws
+// between read and archived. A row belonging to someone else is simply not
+// found, the same as MarkNotificationRead.
+func DeleteNotification(user *models.User, notificationID string) error {
+	result := DB.Where("id = ? AND user_id = ?", notificationID, user.ID).
+		Delete(&models.Notification{})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return NotFound("Notification not found")
+	}
+	return nil
+}
+
+// ClearReadNotifications deletes every one of the caller's own notifications
+// already marked read. Unread ones are left alone — they are still live
+// handoffs nobody has looked at yet, not clutter to sweep away.
+func ClearReadNotifications(user *models.User) error {
+	return DB.Where("user_id = ? AND read_at IS NOT NULL", user.ID).
+		Delete(&models.Notification{}).Error
+}

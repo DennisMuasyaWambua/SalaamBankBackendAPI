@@ -70,6 +70,9 @@ func main() {
 	// The customer AML/CFT/CPF risk grid, laid down from the firm's
 	// assessment template and thereafter retuned by the risk desk.
 	services.EnsureAmlRiskFactorsSeeded()
+	// Catches up any client already past capture whose assessment was never
+	// computed — the grid above has to exist first.
+	services.BackfillMissingAmlAssessments()
 
 	// The document store is opened now so an unwritable directory stops the
 	// boot rather than the first upload.
