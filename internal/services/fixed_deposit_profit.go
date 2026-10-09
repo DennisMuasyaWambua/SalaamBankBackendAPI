@@ -749,12 +749,15 @@ func fixedDepositProfitSchedule(scope scheduleScope, asOf string) (*ClientFixedD
 				entry = &ProfitScheduleMonth{
 					Period: month.Period, Label: month.Label,
 					Start: month.Start, End: month.End, Elapsed: month.Elapsed,
+					Pushed: true,
 				}
 				combined[month.Period] = entry
 			}
 			// The combined row spans every placement running that month, so
 			// it opens on the earliest start and closes on the latest end,
-			// and counts as earned only once every one of them has run.
+			// and counts as earned only once every one of them has run —
+			// and, the same way, as pushed only once every one of them has
+			// had this month's profit credited.
 			if month.Start < entry.Start {
 				entry.Start = month.Start
 			}
@@ -762,6 +765,7 @@ func fixedDepositProfitSchedule(scope scheduleScope, asOf string) (*ClientFixedD
 				entry.End = month.End
 			}
 			entry.Elapsed = entry.Elapsed && month.Elapsed
+			entry.Pushed = entry.Pushed && month.Pushed
 			// Days on a combined row is the longest any one placement was
 			// held that month, not the sum: a client holding three deposits
 			// through January held them for January, not for ninety days.
