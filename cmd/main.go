@@ -70,6 +70,10 @@ func main() {
 	// The customer AML/CFT/CPF risk grid, laid down from the firm's
 	// assessment template and thereafter retuned by the risk desk.
 	services.EnsureAmlRiskFactorsSeeded()
+	// Replaces the single-country placeholder with the firm's own country
+	// risk table, on a deployment that seeded the grid before that table
+	// existed. A no-op once the risk desk has built either factor out.
+	services.BackfillCountryRiskRules()
 	// Catches up any client already past capture whose assessment was never
 	// computed — the grid above has to exist first.
 	services.BackfillMissingAmlAssessments()

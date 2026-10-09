@@ -57,6 +57,292 @@ func boolToken(value bool) string {
 // f is a small helper for literal float pointers in the seed data below.
 func amlFloat(v float64) *float64 { return &v }
 
+// countryRiskRules is the firm's own country risk table, from the Country
+// scoring tab of its CUSTOMER AML CFT CPF ASSESSMENT TEMPLATE — not a
+// placeholder the way the rest of the seed grid's rules are: this is the
+// policy as given, rated on the template's own 1=Low, 2=Medium, 3=High
+// scale, and shared by both factors that read a country off the client's
+// file: where they are resident or incorporated, and the other
+// jurisdictions their funds are expected to move through.
+//
+// Matched case-insensitively and trimmed, the same as every lookup rule, so
+// it carries a few names twice over: the short form the onboarding form's
+// own dropdown offers ("Laos") alongside the template's own longer one
+// ("Lao People's Democratic Republic"), so either spelling a client's file
+// might carry still finds the same rating.
+var countryRiskRules = []models.AmlRiskFactorRule{
+	{MatchValue: "AFGHANISTAN", Rating: models.AmlRatingLow, SortOrder: 10},
+	{MatchValue: "ALBANIA", Rating: models.AmlRatingHigh, SortOrder: 20},
+	{MatchValue: "ALGERIA", Rating: models.AmlRatingLow, SortOrder: 30},
+	{MatchValue: "AMERICAN SAMOA", Rating: models.AmlRatingHigh, SortOrder: 40},
+	{MatchValue: "ANDORRA", Rating: models.AmlRatingHigh, SortOrder: 50},
+	{MatchValue: "ANGOLA", Rating: models.AmlRatingLow, SortOrder: 60},
+	{MatchValue: "ANGUILLA", Rating: models.AmlRatingHigh, SortOrder: 70},
+	{MatchValue: "ANTARCTICA", Rating: models.AmlRatingHigh, SortOrder: 80},
+	{MatchValue: "ANTIGUA AND BARBUDA", Rating: models.AmlRatingHigh, SortOrder: 90},
+	{MatchValue: "ARGENTINA", Rating: models.AmlRatingHigh, SortOrder: 100},
+	{MatchValue: "ARMENIA", Rating: models.AmlRatingHigh, SortOrder: 110},
+	{MatchValue: "ARUBA", Rating: models.AmlRatingHigh, SortOrder: 120},
+	{MatchValue: "AUSTRALIA", Rating: models.AmlRatingHigh, SortOrder: 130},
+	{MatchValue: "AUSTRIA", Rating: models.AmlRatingHigh, SortOrder: 140},
+	{MatchValue: "AZERBAIJAN", Rating: models.AmlRatingHigh, SortOrder: 150},
+	{MatchValue: "BAHAMAS", Rating: models.AmlRatingHigh, SortOrder: 160},
+	{MatchValue: "BAHRAIN", Rating: models.AmlRatingHigh, SortOrder: 170},
+	{MatchValue: "BANGLADESH", Rating: models.AmlRatingHigh, SortOrder: 180},
+	{MatchValue: "BARBADOS", Rating: models.AmlRatingHigh, SortOrder: 190},
+	{MatchValue: "BELARUS", Rating: models.AmlRatingLow, SortOrder: 200},
+	{MatchValue: "BELGIUM", Rating: models.AmlRatingHigh, SortOrder: 210},
+	{MatchValue: "BELIZE", Rating: models.AmlRatingLow, SortOrder: 220},
+	{MatchValue: "BENIN", Rating: models.AmlRatingHigh, SortOrder: 230},
+	{MatchValue: "BERMUDA", Rating: models.AmlRatingHigh, SortOrder: 240},
+	{MatchValue: "BHUTAN", Rating: models.AmlRatingHigh, SortOrder: 250},
+	{MatchValue: "BOLIVIA", Rating: models.AmlRatingHigh, SortOrder: 260},
+	{MatchValue: "BOSNIA AND HERZEGOVINA", Rating: models.AmlRatingLow, SortOrder: 270},
+	{MatchValue: "BOTSWANA", Rating: models.AmlRatingHigh, SortOrder: 280},
+	{MatchValue: "BOUVET ISLAND", Rating: models.AmlRatingHigh, SortOrder: 290},
+	{MatchValue: "BRAZIL", Rating: models.AmlRatingHigh, SortOrder: 300},
+	{MatchValue: "BRITISH INDIAN OCEAN TERRITORY", Rating: models.AmlRatingHigh, SortOrder: 310},
+	{MatchValue: "BRITISH VIRGIN ISLANDS", Rating: models.AmlRatingLow, SortOrder: 320},
+	{MatchValue: "BRUNEI", Rating: models.AmlRatingHigh, SortOrder: 330},
+	{MatchValue: "BRUNEI DARUSSALAM", Rating: models.AmlRatingHigh, SortOrder: 340},
+	{MatchValue: "BULGARIA", Rating: models.AmlRatingHigh, SortOrder: 350},
+	{MatchValue: "BURKINA FASO", Rating: models.AmlRatingMedium, SortOrder: 360},
+	{MatchValue: "BURUNDI", Rating: models.AmlRatingMedium, SortOrder: 370},
+	{MatchValue: "CABO VERDE", Rating: models.AmlRatingHigh, SortOrder: 380},
+	{MatchValue: "CAMBODIA", Rating: models.AmlRatingHigh, SortOrder: 390},
+	{MatchValue: "CAMEROON", Rating: models.AmlRatingHigh, SortOrder: 400},
+	{MatchValue: "CANADA", Rating: models.AmlRatingHigh, SortOrder: 410},
+	{MatchValue: "CAPE VERDE", Rating: models.AmlRatingHigh, SortOrder: 420},
+	{MatchValue: "CAYMAN ISLANDS", Rating: models.AmlRatingLow, SortOrder: 430},
+	{MatchValue: "CENTRAL AFRICAN REPUBLIC", Rating: models.AmlRatingHigh, SortOrder: 440},
+	{MatchValue: "CHAD", Rating: models.AmlRatingHigh, SortOrder: 450},
+	{MatchValue: "CHANNEL ISLANDS AND GUERNSEY", Rating: models.AmlRatingHigh, SortOrder: 460},
+	{MatchValue: "CHILE", Rating: models.AmlRatingHigh, SortOrder: 470},
+	{MatchValue: "CHINA", Rating: models.AmlRatingMedium, SortOrder: 480},
+	{MatchValue: "CHRISTMAS ISLAND", Rating: models.AmlRatingHigh, SortOrder: 490},
+	{MatchValue: "COCOS (KEELING) ISLANDS", Rating: models.AmlRatingHigh, SortOrder: 500},
+	{MatchValue: "COLOMBIA", Rating: models.AmlRatingHigh, SortOrder: 510},
+	{MatchValue: "COMOROS", Rating: models.AmlRatingHigh, SortOrder: 520},
+	{MatchValue: "CONGO", Rating: models.AmlRatingLow, SortOrder: 530},
+	{MatchValue: "CONGO, DEMOCRATIC REPUBLIC OF", Rating: models.AmlRatingHigh, SortOrder: 540},
+	{MatchValue: "COOK ISLANDS", Rating: models.AmlRatingHigh, SortOrder: 550},
+	{MatchValue: "COSTA RICA", Rating: models.AmlRatingHigh, SortOrder: 560},
+	{MatchValue: "CROATIA", Rating: models.AmlRatingHigh, SortOrder: 570},
+	{MatchValue: "CUBA", Rating: models.AmlRatingLow, SortOrder: 580},
+	{MatchValue: "CYPRUS", Rating: models.AmlRatingHigh, SortOrder: 590},
+	{MatchValue: "CZECH REPUBLIC", Rating: models.AmlRatingHigh, SortOrder: 600},
+	{MatchValue: "CZECHIA", Rating: models.AmlRatingHigh, SortOrder: 610},
+	{MatchValue: "DEMOCRATIC REPUBLIC OF THE CONGO", Rating: models.AmlRatingHigh, SortOrder: 620},
+	{MatchValue: "DENMARK", Rating: models.AmlRatingHigh, SortOrder: 630},
+	{MatchValue: "DJIBOUTI", Rating: models.AmlRatingHigh, SortOrder: 640},
+	{MatchValue: "DOMINICA", Rating: models.AmlRatingHigh, SortOrder: 650},
+	{MatchValue: "DOMINICAN REPUBLIC", Rating: models.AmlRatingHigh, SortOrder: 660},
+	{MatchValue: "EAST TIMOR", Rating: models.AmlRatingHigh, SortOrder: 670},
+	{MatchValue: "EASTERN CARIBBEAN STATES", Rating: models.AmlRatingHigh, SortOrder: 680},
+	{MatchValue: "ECUADOR", Rating: models.AmlRatingLow, SortOrder: 690},
+	{MatchValue: "EGYPT", Rating: models.AmlRatingHigh, SortOrder: 700},
+	{MatchValue: "EL SALVADOR", Rating: models.AmlRatingHigh, SortOrder: 710},
+	{MatchValue: "EQUATORIAL GUINEA", Rating: models.AmlRatingHigh, SortOrder: 720},
+	{MatchValue: "ERITREA", Rating: models.AmlRatingMedium, SortOrder: 730},
+	{MatchValue: "ESTONIA", Rating: models.AmlRatingHigh, SortOrder: 740},
+	{MatchValue: "ESWATINI", Rating: models.AmlRatingHigh, SortOrder: 750},
+	{MatchValue: "ETHIOPIA", Rating: models.AmlRatingMedium, SortOrder: 760},
+	{MatchValue: "EU COUNTRIES", Rating: models.AmlRatingHigh, SortOrder: 770},
+	{MatchValue: "EUROPA", Rating: models.AmlRatingHigh, SortOrder: 780},
+	{MatchValue: "EUROPEAN UNIT", Rating: models.AmlRatingHigh, SortOrder: 790},
+	{MatchValue: "FALKLAND ISLANDS (MALVINAS)", Rating: models.AmlRatingHigh, SortOrder: 800},
+	{MatchValue: "FAROE ISLANDS", Rating: models.AmlRatingHigh, SortOrder: 810},
+	{MatchValue: "FIJI", Rating: models.AmlRatingHigh, SortOrder: 820},
+	{MatchValue: "FINLAND", Rating: models.AmlRatingHigh, SortOrder: 830},
+	{MatchValue: "FRANCE", Rating: models.AmlRatingHigh, SortOrder: 840},
+	{MatchValue: "FRENCH GUIANA", Rating: models.AmlRatingHigh, SortOrder: 850},
+	{MatchValue: "FRENCH POLYNESIA", Rating: models.AmlRatingHigh, SortOrder: 860},
+	{MatchValue: "FRENCH SOUTHERN TERRITORIES", Rating: models.AmlRatingHigh, SortOrder: 870},
+	{MatchValue: "GABON", Rating: models.AmlRatingHigh, SortOrder: 880},
+	{MatchValue: "GAMBIA", Rating: models.AmlRatingHigh, SortOrder: 890},
+	{MatchValue: "GEORGIA", Rating: models.AmlRatingHigh, SortOrder: 900},
+	{MatchValue: "GERMANY", Rating: models.AmlRatingHigh, SortOrder: 910},
+	{MatchValue: "GHANA", Rating: models.AmlRatingHigh, SortOrder: 920},
+	{MatchValue: "GIBRALTAR", Rating: models.AmlRatingHigh, SortOrder: 930},
+	{MatchValue: "GREAT BRITAIN", Rating: models.AmlRatingHigh, SortOrder: 940},
+	{MatchValue: "GREECE", Rating: models.AmlRatingHigh, SortOrder: 950},
+	{MatchValue: "GREENLAND", Rating: models.AmlRatingHigh, SortOrder: 960},
+	{MatchValue: "GRENADA", Rating: models.AmlRatingHigh, SortOrder: 970},
+	{MatchValue: "GUADELOUPE", Rating: models.AmlRatingHigh, SortOrder: 980},
+	{MatchValue: "GUAM", Rating: models.AmlRatingHigh, SortOrder: 990},
+	{MatchValue: "GUATEMALA", Rating: models.AmlRatingHigh, SortOrder: 1000},
+	{MatchValue: "GUERNSEY", Rating: models.AmlRatingHigh, SortOrder: 1010},
+	{MatchValue: "GUINEA", Rating: models.AmlRatingHigh, SortOrder: 1020},
+	{MatchValue: "GUINEA-BISSAU", Rating: models.AmlRatingHigh, SortOrder: 1030},
+	{MatchValue: "GUYANA", Rating: models.AmlRatingLow, SortOrder: 1040},
+	{MatchValue: "HAITI", Rating: models.AmlRatingHigh, SortOrder: 1050},
+	{MatchValue: "HEARD AND MCDONALD ISLANDS", Rating: models.AmlRatingHigh, SortOrder: 1060},
+	{MatchValue: "HOLY SEE (VATICAN CITY STATE)", Rating: models.AmlRatingHigh, SortOrder: 1070},
+	{MatchValue: "HONDURAS", Rating: models.AmlRatingHigh, SortOrder: 1080},
+	{MatchValue: "HONG KONG", Rating: models.AmlRatingHigh, SortOrder: 1090},
+	{MatchValue: "HUNGARY", Rating: models.AmlRatingHigh, SortOrder: 1100},
+	{MatchValue: "ICELAND", Rating: models.AmlRatingHigh, SortOrder: 1110},
+	{MatchValue: "INDIA", Rating: models.AmlRatingHigh, SortOrder: 1120},
+	{MatchValue: "INDONESIA", Rating: models.AmlRatingMedium, SortOrder: 1130},
+	{MatchValue: "IRAN", Rating: models.AmlRatingLow, SortOrder: 1140},
+	{MatchValue: "IRAN (ISLAMIC REPUBLIC OF)", Rating: models.AmlRatingLow, SortOrder: 1150},
+	{MatchValue: "IRAQ", Rating: models.AmlRatingLow, SortOrder: 1160},
+	{MatchValue: "IRELAND", Rating: models.AmlRatingHigh, SortOrder: 1170},
+	{MatchValue: "ISLE OF MAN", Rating: models.AmlRatingHigh, SortOrder: 1180},
+	{MatchValue: "ISRAEL", Rating: models.AmlRatingHigh, SortOrder: 1190},
+	{MatchValue: "ITALY", Rating: models.AmlRatingHigh, SortOrder: 1200},
+	{MatchValue: "IVORY COAST", Rating: models.AmlRatingHigh, SortOrder: 1210},
+	{MatchValue: "JAMAICA", Rating: models.AmlRatingHigh, SortOrder: 1220},
+	{MatchValue: "JAPAN", Rating: models.AmlRatingHigh, SortOrder: 1230},
+	{MatchValue: "JERSEY", Rating: models.AmlRatingLow, SortOrder: 1240},
+	{MatchValue: "JORDAN", Rating: models.AmlRatingHigh, SortOrder: 1250},
+	{MatchValue: "KAZAKHSTAN", Rating: models.AmlRatingHigh, SortOrder: 1260},
+	{MatchValue: "KENYA", Rating: models.AmlRatingHigh, SortOrder: 1270},
+	{MatchValue: "KIRIBATI", Rating: models.AmlRatingHigh, SortOrder: 1280},
+	{MatchValue: "KUWAIT", Rating: models.AmlRatingHigh, SortOrder: 1290},
+	{MatchValue: "KYRGYZSTAN", Rating: models.AmlRatingHigh, SortOrder: 1300},
+	{MatchValue: "LAO PEOPLE'S DEMOCRATIC REPUBLIC", Rating: models.AmlRatingLow, SortOrder: 1310},
+	{MatchValue: "LAOS", Rating: models.AmlRatingLow, SortOrder: 1320},
+	{MatchValue: "LATVIA", Rating: models.AmlRatingHigh, SortOrder: 1330},
+	{MatchValue: "LEBANON", Rating: models.AmlRatingLow, SortOrder: 1340},
+	{MatchValue: "LESOTHO", Rating: models.AmlRatingHigh, SortOrder: 1350},
+	{MatchValue: "LIBERIA", Rating: models.AmlRatingHigh, SortOrder: 1360},
+	{MatchValue: "LIBYA", Rating: models.AmlRatingLow, SortOrder: 1370},
+	{MatchValue: "LIECHTENSTEIN", Rating: models.AmlRatingHigh, SortOrder: 1380},
+	{MatchValue: "LITHUANIA", Rating: models.AmlRatingHigh, SortOrder: 1390},
+	{MatchValue: "LUXEMBOURG", Rating: models.AmlRatingHigh, SortOrder: 1400},
+	{MatchValue: "MACAU", Rating: models.AmlRatingHigh, SortOrder: 1410},
+	{MatchValue: "MACEDONIA", Rating: models.AmlRatingHigh, SortOrder: 1420},
+	{MatchValue: "MADAGASCAR", Rating: models.AmlRatingHigh, SortOrder: 1430},
+	{MatchValue: "MALAWI", Rating: models.AmlRatingHigh, SortOrder: 1440},
+	{MatchValue: "MALAYSIA", Rating: models.AmlRatingHigh, SortOrder: 1450},
+	{MatchValue: "MALDIVES", Rating: models.AmlRatingHigh, SortOrder: 1460},
+	{MatchValue: "MALI", Rating: models.AmlRatingHigh, SortOrder: 1470},
+	{MatchValue: "MALTA", Rating: models.AmlRatingHigh, SortOrder: 1480},
+	{MatchValue: "MARSHALL ISLANDS", Rating: models.AmlRatingHigh, SortOrder: 1490},
+	{MatchValue: "MARTINIQUE", Rating: models.AmlRatingHigh, SortOrder: 1500},
+	{MatchValue: "MAURITANIA", Rating: models.AmlRatingHigh, SortOrder: 1510},
+	{MatchValue: "MAURITIUS", Rating: models.AmlRatingLow, SortOrder: 1520},
+	{MatchValue: "MAYOTTE", Rating: models.AmlRatingHigh, SortOrder: 1530},
+	{MatchValue: "MEXICO", Rating: models.AmlRatingMedium, SortOrder: 1540},
+	{MatchValue: "MICRONESIA", Rating: models.AmlRatingHigh, SortOrder: 1550},
+	{MatchValue: "MICRONESIA, FEDERATED STATES OF", Rating: models.AmlRatingHigh, SortOrder: 1560},
+	{MatchValue: "MOLDOVA", Rating: models.AmlRatingHigh, SortOrder: 1570},
+	{MatchValue: "MONACO", Rating: models.AmlRatingHigh, SortOrder: 1580},
+	{MatchValue: "MONGOLIA", Rating: models.AmlRatingHigh, SortOrder: 1590},
+	{MatchValue: "MONTSERRAT", Rating: models.AmlRatingHigh, SortOrder: 1600},
+	{MatchValue: "MOROCCO", Rating: models.AmlRatingHigh, SortOrder: 1610},
+	{MatchValue: "MOZAMBIQUE", Rating: models.AmlRatingHigh, SortOrder: 1620},
+	{MatchValue: "MYANMAR", Rating: models.AmlRatingLow, SortOrder: 1630},
+	{MatchValue: "NAMIBIA", Rating: models.AmlRatingHigh, SortOrder: 1640},
+	{MatchValue: "NAURU", Rating: models.AmlRatingHigh, SortOrder: 1650},
+	{MatchValue: "NEPAL", Rating: models.AmlRatingHigh, SortOrder: 1660},
+	{MatchValue: "NETHERLANDS", Rating: models.AmlRatingHigh, SortOrder: 1670},
+	{MatchValue: "NETHERLANDS ANTILLES", Rating: models.AmlRatingHigh, SortOrder: 1680},
+	{MatchValue: "NEW CALEDONIA", Rating: models.AmlRatingHigh, SortOrder: 1690},
+	{MatchValue: "NEW ZEALAND", Rating: models.AmlRatingHigh, SortOrder: 1700},
+	{MatchValue: "NICARAGUA", Rating: models.AmlRatingHigh, SortOrder: 1710},
+	{MatchValue: "NIGER", Rating: models.AmlRatingHigh, SortOrder: 1720},
+	{MatchValue: "NIGERIA", Rating: models.AmlRatingMedium, SortOrder: 1730},
+	{MatchValue: "NIUE", Rating: models.AmlRatingHigh, SortOrder: 1740},
+	{MatchValue: "NORFOLK ISLAND", Rating: models.AmlRatingHigh, SortOrder: 1750},
+	{MatchValue: "NORTH KOREA", Rating: models.AmlRatingLow, SortOrder: 1760},
+	{MatchValue: "NORTH MACEDONIA", Rating: models.AmlRatingHigh, SortOrder: 1770},
+	{MatchValue: "NORTHERN MARIANA ISLANDS", Rating: models.AmlRatingHigh, SortOrder: 1780},
+	{MatchValue: "NORWAY", Rating: models.AmlRatingHigh, SortOrder: 1790},
+	{MatchValue: "OMAN", Rating: models.AmlRatingHigh, SortOrder: 1800},
+	{MatchValue: "PAKISTAN", Rating: models.AmlRatingHigh, SortOrder: 1810},
+	{MatchValue: "PALAU", Rating: models.AmlRatingHigh, SortOrder: 1820},
+	{MatchValue: "PALESTINE", Rating: models.AmlRatingHigh, SortOrder: 1830},
+	{MatchValue: "PALESTINE, STATE OF", Rating: models.AmlRatingHigh, SortOrder: 1840},
+	{MatchValue: "PANAMA", Rating: models.AmlRatingLow, SortOrder: 1850},
+	{MatchValue: "PAPUA NEW GUINEA", Rating: models.AmlRatingLow, SortOrder: 1860},
+	{MatchValue: "PARAGUAY", Rating: models.AmlRatingHigh, SortOrder: 1870},
+	{MatchValue: "PEOPLES REPUBLIC OF CHINA", Rating: models.AmlRatingMedium, SortOrder: 1880},
+	{MatchValue: "PERU", Rating: models.AmlRatingHigh, SortOrder: 1890},
+	{MatchValue: "PHILIPPINES", Rating: models.AmlRatingHigh, SortOrder: 1900},
+	{MatchValue: "PITCAIRN", Rating: models.AmlRatingHigh, SortOrder: 1910},
+	{MatchValue: "POLAND", Rating: models.AmlRatingLow, SortOrder: 1920},
+	{MatchValue: "PORTUGAL", Rating: models.AmlRatingHigh, SortOrder: 1930},
+	{MatchValue: "PUERTO RICO", Rating: models.AmlRatingHigh, SortOrder: 1940},
+	{MatchValue: "QATAR", Rating: models.AmlRatingHigh, SortOrder: 1950},
+	{MatchValue: "REPUBLIC OF CHINA (TAIWAN)", Rating: models.AmlRatingHigh, SortOrder: 1960},
+	{MatchValue: "ROMANIA", Rating: models.AmlRatingHigh, SortOrder: 1970},
+	{MatchValue: "RUSSIA", Rating: models.AmlRatingHigh, SortOrder: 1980},
+	{MatchValue: "RUSSIAN FEDERATION", Rating: models.AmlRatingHigh, SortOrder: 1990},
+	{MatchValue: "RWANDA", Rating: models.AmlRatingHigh, SortOrder: 2000},
+	{MatchValue: "RÉUNION", Rating: models.AmlRatingHigh, SortOrder: 2010},
+	{MatchValue: "SAINT KITTS AND NEVIS", Rating: models.AmlRatingHigh, SortOrder: 2020},
+	{MatchValue: "SAINT LUCIA", Rating: models.AmlRatingHigh, SortOrder: 2030},
+	{MatchValue: "SAINT VINCENT AND THE GRENADINES", Rating: models.AmlRatingHigh, SortOrder: 2040},
+	{MatchValue: "SAMOA", Rating: models.AmlRatingHigh, SortOrder: 2050},
+	{MatchValue: "SAN MARINO", Rating: models.AmlRatingHigh, SortOrder: 2060},
+	{MatchValue: "SAO TOME AND PRINCIPE", Rating: models.AmlRatingHigh, SortOrder: 2070},
+	{MatchValue: "SAUDI ARABIA", Rating: models.AmlRatingHigh, SortOrder: 2080},
+	{MatchValue: "SENEGAL", Rating: models.AmlRatingMedium, SortOrder: 2090},
+	{MatchValue: "SERBIA", Rating: models.AmlRatingHigh, SortOrder: 2100},
+	{MatchValue: "SEYCHELLES", Rating: models.AmlRatingLow, SortOrder: 2110},
+	{MatchValue: "SIERRA LEONE", Rating: models.AmlRatingHigh, SortOrder: 2120},
+	{MatchValue: "SINGAPORE", Rating: models.AmlRatingHigh, SortOrder: 2130},
+	{MatchValue: "SLOVAKIA", Rating: models.AmlRatingHigh, SortOrder: 2140},
+	{MatchValue: "SLOVENIA", Rating: models.AmlRatingHigh, SortOrder: 2150},
+	{MatchValue: "SOLOMON ISLANDS", Rating: models.AmlRatingHigh, SortOrder: 2160},
+	{MatchValue: "SOMALIA", Rating: models.AmlRatingLow, SortOrder: 2170},
+	{MatchValue: "SOUTH AFRICA", Rating: models.AmlRatingHigh, SortOrder: 2180},
+	{MatchValue: "SOUTH GEORGIA AND THE SOUTH SANDWICH ISLANDS", Rating: models.AmlRatingHigh, SortOrder: 2190},
+	{MatchValue: "SOUTH KOREA", Rating: models.AmlRatingMedium, SortOrder: 2200},
+	{MatchValue: "SOUTH SUDAN", Rating: models.AmlRatingLow, SortOrder: 2210},
+	{MatchValue: "SPAIN", Rating: models.AmlRatingHigh, SortOrder: 2220},
+	{MatchValue: "SRI LANKA", Rating: models.AmlRatingHigh, SortOrder: 2230},
+	{MatchValue: "ST. HELENA", Rating: models.AmlRatingHigh, SortOrder: 2240},
+	{MatchValue: "ST. PIERRE AND MIQUELON", Rating: models.AmlRatingHigh, SortOrder: 2250},
+	{MatchValue: "ST. VINCENT AND THE GRENADINES", Rating: models.AmlRatingHigh, SortOrder: 2260},
+	{MatchValue: "SUDAN", Rating: models.AmlRatingLow, SortOrder: 2270},
+	{MatchValue: "SURINAME", Rating: models.AmlRatingHigh, SortOrder: 2280},
+	{MatchValue: "SVALBARD AND JAN MAYEN ISLANDS", Rating: models.AmlRatingHigh, SortOrder: 2290},
+	{MatchValue: "SWAZILAND", Rating: models.AmlRatingHigh, SortOrder: 2300},
+	{MatchValue: "SWEDEN", Rating: models.AmlRatingHigh, SortOrder: 2310},
+	{MatchValue: "SWITZERLAND", Rating: models.AmlRatingLow, SortOrder: 2320},
+	{MatchValue: "SYRIA", Rating: models.AmlRatingLow, SortOrder: 2330},
+	{MatchValue: "SYRIAN ARAB REPUBLIC", Rating: models.AmlRatingLow, SortOrder: 2340},
+	{MatchValue: "TAIWAN", Rating: models.AmlRatingHigh, SortOrder: 2350},
+	{MatchValue: "TAJIKISTAN", Rating: models.AmlRatingHigh, SortOrder: 2360},
+	{MatchValue: "TANZANIA", Rating: models.AmlRatingHigh, SortOrder: 2370},
+	{MatchValue: "THAILAND", Rating: models.AmlRatingHigh, SortOrder: 2380},
+	{MatchValue: "TIMOR-LESTE", Rating: models.AmlRatingHigh, SortOrder: 2390},
+	{MatchValue: "TOGO", Rating: models.AmlRatingHigh, SortOrder: 2400},
+	{MatchValue: "TOKELAU", Rating: models.AmlRatingHigh, SortOrder: 2410},
+	{MatchValue: "TONGA", Rating: models.AmlRatingHigh, SortOrder: 2420},
+	{MatchValue: "TRINIDAD AND TOBAGO", Rating: models.AmlRatingHigh, SortOrder: 2430},
+	{MatchValue: "TUNISIA", Rating: models.AmlRatingHigh, SortOrder: 2440},
+	{MatchValue: "TURKEY", Rating: models.AmlRatingHigh, SortOrder: 2450},
+	{MatchValue: "TURKMENISTAN", Rating: models.AmlRatingHigh, SortOrder: 2460},
+	{MatchValue: "TURKS AND CAICOS ISLANDS", Rating: models.AmlRatingHigh, SortOrder: 2470},
+	{MatchValue: "TUVALU", Rating: models.AmlRatingHigh, SortOrder: 2480},
+	{MatchValue: "UGANDA", Rating: models.AmlRatingMedium, SortOrder: 2490},
+	{MatchValue: "UKRAINE", Rating: models.AmlRatingLow, SortOrder: 2500},
+	{MatchValue: "UNITED ARAB EMIRATES", Rating: models.AmlRatingHigh, SortOrder: 2510},
+	{MatchValue: "UNITED KINGDOM", Rating: models.AmlRatingHigh, SortOrder: 2520},
+	{MatchValue: "UNITED STATES", Rating: models.AmlRatingHigh, SortOrder: 2530},
+	{MatchValue: "UNITED STATES MINOR OUTLYING ISLANDS", Rating: models.AmlRatingHigh, SortOrder: 2540},
+	{MatchValue: "UNITED STATES OF AMERICA", Rating: models.AmlRatingHigh, SortOrder: 2550},
+	{MatchValue: "URUGUAY", Rating: models.AmlRatingHigh, SortOrder: 2560},
+	{MatchValue: "UZBEKISTAN", Rating: models.AmlRatingHigh, SortOrder: 2570},
+	{MatchValue: "VANUATU", Rating: models.AmlRatingHigh, SortOrder: 2580},
+	{MatchValue: "VATICAN CITY", Rating: models.AmlRatingHigh, SortOrder: 2590},
+	{MatchValue: "VENEZUELA", Rating: models.AmlRatingLow, SortOrder: 2600},
+	{MatchValue: "VIETNAM", Rating: models.AmlRatingHigh, SortOrder: 2610},
+	{MatchValue: "VIRGIN ISLANDS (U.S.)", Rating: models.AmlRatingHigh, SortOrder: 2620},
+	{MatchValue: "WALLIS AND FUTUNA ISLANDS", Rating: models.AmlRatingHigh, SortOrder: 2630},
+	{MatchValue: "WEST AFRICA", Rating: models.AmlRatingHigh, SortOrder: 2640},
+	{MatchValue: "WESTERN SAHARA", Rating: models.AmlRatingHigh, SortOrder: 2650},
+	{MatchValue: "WORLDWIDE", Rating: models.AmlRatingLow, SortOrder: 2660},
+	{MatchValue: "YEMEN", Rating: models.AmlRatingLow, SortOrder: 2670},
+	{MatchValue: "YUGOSLAVIA", Rating: models.AmlRatingHigh, SortOrder: 2680},
+	{MatchValue: "ZAMBIA", Rating: models.AmlRatingHigh, SortOrder: 2690},
+	{MatchValue: "ZIMBABWE", Rating: models.AmlRatingLow, SortOrder: 2700},
+}
+
 // defaultAmlFactors is the grid as the firm's template sets it out, used to
 // seed a fresh install. Every weight starts equal, which scores exactly as
 // the template's plain average does. The rules below are provisional —
@@ -149,12 +435,10 @@ var defaultAmlFactors = []struct {
 		Factor: models.AmlRiskFactor{
 			Dimension: models.AmlDimensionGeographic, Code: AmlFactorCountryOfOperation,
 			Name:        "Country of Residence/Operation",
-			Description: "Where the customer is resident or incorporated, against that jurisdiction's AML/CFT standing. Computed from the nationality or place of incorporation on file. Unlisted here, PLACEHOLDER — the risk desk must build the real country table.",
+			Description: "Where the customer is resident or incorporated, against that jurisdiction's AML/CFT standing. Computed from the nationality or place of incorporation on file, rated against the firm's own country risk table.",
 			Weight:      1, SortOrder: 10, RuleType: models.AmlRuleLookup, DefaultRating: models.AmlRatingMedium,
 		},
-		Rules: []models.AmlRiskFactorRule{
-			{MatchValue: "KENYA", Rating: models.AmlRatingLow, SortOrder: 10},
-		},
+		Rules: countryRiskRules,
 	},
 	{
 		Factor: models.AmlRiskFactor{
@@ -163,9 +447,7 @@ var defaultAmlFactors = []struct {
 			Description: "The jurisdictions the customer's funds are expected to move through, besides where they reside. Computed from what was declared at onboarding; the worst-rated country named decides the factor.",
 			Weight:      1, SortOrder: 20, RuleType: models.AmlRuleLookup, DefaultRating: models.AmlRatingLow,
 		},
-		Rules: []models.AmlRiskFactorRule{
-			{MatchValue: "KENYA", Rating: models.AmlRatingLow, SortOrder: 10},
-		},
+		Rules: countryRiskRules,
 	},
 	{
 		Factor: models.AmlRiskFactor{
@@ -226,6 +508,61 @@ func EnsureAmlRiskFactorsSeeded() {
 				return
 			}
 		}
+	}
+}
+
+// BackfillCountryRiskRules replaces the single-country placeholder the two
+// geographic factors were seeded with before the firm's real country table
+// existed, on a deployment that was already running when it arrived.
+//
+// EnsureAmlRiskFactorsSeeded only ever lays the grid down once, on a wholly
+// empty catalogue — exactly as it should, since the weights and rules
+// thereafter belong to the risk desk, and a boot must never overwrite what
+// they have since set. This is the one deliberate exception, on the same
+// reasoning rbac.go's revokeSeparatedDuties runs on: a placeholder is not a
+// policy decision anyone made, so replacing it once with the firm's actual
+// template is closing a gap, not overriding a choice. Narrow on purpose — a
+// factor is only ever touched here if its rules are still exactly the
+// single "KENYA" placeholder EnsureAmlRiskFactorsSeeded laid down; the risk
+// desk building out its own table even partially, on either factor, takes
+// it out of this migration's reach for good.
+func BackfillCountryRiskRules() {
+	for _, code := range []string{AmlFactorCountryOfOperation, AmlFactorTransactionCountries} {
+		var factor models.AmlRiskFactor
+		err := DB.Preload("Rules").Where("code = ?", code).First(&factor).Error
+		if err != nil {
+			if !errors.Is(err, gorm.ErrRecordNotFound) {
+				slog.Error("Could not read a geographic AML factor to backfill its country table",
+					"code", code, "error", err)
+			}
+			continue
+		}
+		if len(factor.Rules) != 1 || factor.Rules[0].MatchValue != "KENYA" {
+			continue // already built out, by the risk desk or a previous run
+		}
+
+		now := time.Now()
+		rules := make([]models.AmlRiskFactorRule, len(countryRiskRules))
+		for i, rule := range countryRiskRules {
+			rule.ID = uuid.NewString()
+			rule.FactorID = factor.ID
+			rule.CreatedAt, rule.UpdatedAt = now, now
+			rules[i] = rule
+		}
+
+		err = DB.Transaction(func(tx *gorm.DB) error {
+			if err := tx.Where("factor_id = ?", factor.ID).Delete(&models.AmlRiskFactorRule{}).Error; err != nil {
+				return err
+			}
+			return tx.Create(&rules).Error
+		})
+		if err != nil {
+			slog.Error("Could not backfill a geographic AML factor's country table",
+				"code", code, "error", err)
+			continue
+		}
+		slog.Info("Backfilled the firm's country risk table onto an AML factor",
+			"code", code, "countries", len(rules))
 	}
 }
 
