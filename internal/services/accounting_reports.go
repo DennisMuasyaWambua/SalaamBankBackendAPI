@@ -961,8 +961,35 @@ func BuildBalanceSheet(asAt string) (*BalanceSheet, error) {
 // investmentAccounts are the balance-sheet accounts a purchase is capitalised
 // in; together they are the invested position the ledger carries.
 var investmentAccounts = []string{
-	AccSukuk, AccProperty, AccFixedDeposits,
+	AccSukuk, AccProperty, AccFixedDeposits, AccFixedDepositsBOA,
 	AccPrivateFinancing, AccSpecialFunds, AccOtherInvestments,
+}
+
+// childAccountCodes lists the accounts directly under a Group heading — the
+// firm's chart books some balances (cash, client trust funds) one account
+// per custodian or per client rather than as a single code, so a report that
+// wants the whole balance sums across whichever of these actually exist
+// rather than naming one.
+func childAccountCodes(parentCode string) ([]string, error) {
+	var codes []string
+	if err := DB.Model(&models.LedgerAccount{}).Where("parent_code = ?", parentCode).
+		Pluck("code", &codes).Error; err != nil {
+		return nil, err
+	}
+	return codes, nil
+}
+
+// sumNetByParent totals every child account's net balance under a Group.
+func sumNetByParent(netByCode map[string]float64, parentCode string) (float64, error) {
+	codes, err := childAccountCodes(parentCode)
+	if err != nil {
+		return 0, err
+	}
+	var total float64
+	for _, code := range codes {
+		total += netByCode[code]
+	}
+	return total, nil
 }
 
 // AccountingControl is one ledger-against-source comparison.
@@ -1023,27 +1050,38 @@ func BuildAccountingReconciliation() (*AccountingReconciliation, error) {
 	}
 
 	// Client funds. The two sides measure different things and have to be put
-	// on the same footing first: 2100 is the whole client-money liability,
-	// while the funds ledger tracks what is left uninvested. The posting rules
-	// make the difference exactly the cost of what has been invested, so
+	// on the same footing first: the Client Trust Funds group (2100) — every
+	// client's own account, summed — is the whole client-money liability,
+	// while the funds ledger tracks what is left uninvested. The posting
+	// rules make the difference exactly the cost of what has been invested,
+	// so
 	//
-	//	funds ledger closing = 2100 − investments at cost
+	//	funds ledger closing = client trust funds − investments at cost
 	//
-	// A break here means something reached 2100 without a matching movement —
-	// a hand-written journal against the control account, most likely.
+	// A break here means something reached a trust funds account without a
+	// matching movement — a hand-written journal against it, most likely.
+	clientFundsNet, err := sumNetByParent(netByCode, AccClientTrustFundsGroup)
+	if err != nil {
+		return nil, err
+	}
 	result.add(AccountingControl{
 		Control: "Client funds control",
-		SourceA: "General ledger 2100 less investments",
+		SourceA: "General ledger 2100 group less investments",
 		SourceB: "Client funds ledger",
-		AmountA: round2(-netByCode[AccClientFunds] - glInvestments),
+		AmountA: round2(-clientFundsNet - glInvestments),
 		AmountB: ledger.Totals.Closing,
 		Owner:   "Finance",
 	})
 
-	// Cash: the ledger cash account against the cash recorded on portfolios.
+	// Cash: every custody cash account, summed, against the cash recorded on
+	// portfolios.
+	cashNet, err := sumNetByParent(netByCode, AccCashBankGroup)
+	if err != nil {
+		return nil, err
+	}
 	result.add(AccountingControl{
-		Control: "Cash at bank", SourceA: "General ledger 1000", SourceB: "Portfolio cash balances",
-		AmountA: round2(netByCode[AccCash]), AmountB: round2(portfolioCash), Owner: "Treasury",
+		Control: "Cash at bank", SourceA: "General ledger 1100 group", SourceB: "Portfolio cash balances",
+		AmountA: round2(cashNet), AmountB: round2(portfolioCash), Owner: "Treasury",
 	})
 
 	// Investments: capitalised cost against the invested value on portfolios.

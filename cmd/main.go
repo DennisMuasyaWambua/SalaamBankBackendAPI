@@ -77,6 +77,20 @@ func main() {
 	// Catches up any client already past capture whose assessment was never
 	// computed — the grid above has to exist first.
 	services.BackfillMissingAmlAssessments()
+	// Clears any account left over from the system's old, flat chart that
+	// would otherwise block the firm's own chart from seeding a Class or
+	// Group at the same code — only ever one with no history behind it.
+	services.ClearSupersededLegacyChartOfAccounts()
+	// The firm's own chart of accounts, laid down from its Chart of Accounts
+	// workbook and thereafter retuned through the Chart of Accounts screen.
+	services.EnsureChartOfAccountsSeeded()
+	// Carries any history posted before the firm's chart existed onto its
+	// real accounts — which frees the codes it was posted under (1000,
+	// 1100), so the seed runs once more to lay the firm's own Class/Group
+	// definitions down at those same codes in this same boot, rather than
+	// leaving them missing until a second restart.
+	services.MigrateLegacyFlatChartOfAccounts()
+	services.EnsureChartOfAccountsSeeded()
 
 	// The document store is opened now so an unwritable directory stops the
 	// boot rather than the first upload.

@@ -611,14 +611,62 @@ const (
 // LedgerAccount is one line of the chart of accounts. The code is the key
 // because journal entries, posting rules and statements all address accounts
 // by their code rather than a surrogate id.
+// Account levels. A CLASS or GROUP row is a heading the chart is organised
+// under — "ASSETS", "Cash & Bank — Custody Accounts" — and is never posted
+// to; only an ACCOUNT row is addressable by a transaction or journal entry.
+const (
+	AccountLevelClass   = "CLASS"
+	AccountLevelGroup   = "GROUP"
+	AccountLevelAccount = "ACCOUNT"
+)
+
+// Normal balance sides, as the firm's own chart of accounts states them.
+const (
+	NormalBalanceDebit  = "DR"
+	NormalBalanceCredit = "CR"
+)
+
+// Which financial statement an account's balance feeds.
+const (
+	StatementBalanceSheet = "BS"
+	StatementIncome       = "IS"
+)
+
 type LedgerAccount struct {
-	Code      string    `gorm:"size:20;primaryKey" json:"code"`
-	Name      string    `gorm:"size:150;not null" json:"name"`
-	Type      string    `gorm:"size:20;not null;index" json:"type"`
-	SubLedger string    `gorm:"size:50" json:"sub_ledger"`
-	Currency  string    `gorm:"size:10;default:'MULTI'" json:"currency"`
+	Code string `gorm:"size:20;primaryKey" json:"code"`
+	Name string `gorm:"size:150;not null" json:"name"`
+	Type string `gorm:"size:20;not null;index" json:"type"`
+	// Where this account sits in the chart: a Class or Group heading, or a
+	// postable Account. Headings exist so the Chart of Accounts reads the way
+	// the firm's own document does; postings only ever address an Account row.
+	Level string `gorm:"size:10;not null;default:'ACCOUNT';index" json:"level"`
+	// The heading immediately above this one — a Group's Class, an Account's
+	// Group. Empty on a Class, which sits at the top.
+	ParentCode string `gorm:"size:20;index" json:"parent_code"`
+	// DR or CR — the side a healthy balance sits on, independent of Type: an
+	// equity account can still carry a Dr balance (Profit Distributions to
+	// Clients, a contra-equity drawings account), which Type alone can't say.
+	NormalBalance string `gorm:"size:4" json:"normal_balance"`
+	// BS or IS — which financial statement the balance feeds.
+	Statement string `gorm:"size:4" json:"statement"`
+	SubLedger string `gorm:"size:50" json:"sub_ledger"`
+	Currency  string `gorm:"size:10;default:'MULTI'" json:"currency"`
+	// Free text carried over from the firm's own chart — what the account is
+	// for, what clears it, anything that would otherwise only live in a
+	// spreadsheet comment.
+	Notes string `gorm:"type:text" json:"notes"`
+	// Set only on an account the posting engine provisioned for one specific
+	// client — a trust-funds account under 2100, say. Lets the engine find
+	// "this client's own account" again without parsing the name.
+	ClientID  *string   `gorm:"type:char(36);index" json:"client_id,omitempty"`
 	IsActive  bool      `gorm:"default:true" json:"is_active"`
 	CreatedAt time.Time `json:"created_at"`
+}
+
+// Postable reports whether a transaction or journal entry may address this
+// account directly — true for everything but a Class or Group heading.
+func (a LedgerAccount) Postable() bool {
+	return a.Level == AccountLevelAccount || a.Level == ""
 }
 
 // Transaction lifecycle. A maker captures it as PENDING; a different person

@@ -309,8 +309,10 @@ type BankMovement struct {
 }
 
 // cashAccounts are the general-ledger codes whose movements the banking feed
-// presents. A debit to cash is money in; a credit is money out.
-var cashAccounts = []string{AccCash}
+// presents. A debit to cash is money in; a credit is money out. The firm's
+// chart keeps one cash account per custodian and currency rather than a
+// single blended one, so the feed covers all of them.
+var cashAccounts = []string{AccCashBOAKES, AccCashBOAUSD, AccCashAbsaKES, AccCashAbsaUSD, AccCashHouse}
 
 func ListBankMovements() ([]BankMovement, error) {
 	var legs []models.JournalEntry
@@ -480,7 +482,11 @@ func preparePayment(input PaymentInput, outstanding float64, kind string) (amoun
 
 	cash = strings.TrimSpace(input.BankAccount)
 	if cash == "" {
-		cash = AccCash
+		// A billing payment (an invoice, a bill) is not a custodian movement
+		// with a portfolio to resolve a cash account from — it settles
+		// through the firm's own operating cash unless the maker names a
+		// specific custody account instead.
+		cash = AccCashHouse
 	}
 	if err := requireAccount(cash); err != nil {
 		return 0, "", "", err
