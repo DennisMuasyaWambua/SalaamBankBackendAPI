@@ -26,7 +26,10 @@ package services
 // reviewed state. This only decides when each is asked.
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"slices"
@@ -694,6 +697,95 @@ func RecordClientAgreement(actor *models.User, clientID string, input ClientAgre
 		fmt.Sprintf("%s — agreement %s, mandate %s", clientDisplayName(*profile), agreement, mandate))
 
 	return loadClient(DB, clientID)
+}
+
+/* ---- The agreement and mandate as filed — the signed paper itself ---- */
+
+// The two kinds of paper finance attaches against the reference numbers
+// above — the only two: a signed client agreement, and the customer mandate
+// recorded against it. Anything else belongs on the Part D KYC checklist,
+// which this is kept apart from on purpose — that checklist is read for
+// onboarding completeness, and a signed agreement is neither required nor
+// relevant to it, since it is only ever executed once a client is already
+// live.
+const (
+	AgreementDocClientAgreement = "Client Agreement"
+	AgreementDocCustomerMandate = "Customer Mandate"
+)
+
+var agreementDocumentCategories = []string{AgreementDocClientAgreement, AgreementDocCustomerMandate}
+
+// ListAgreementDocuments returns the signed copies filed against a client's
+// agreement and mandate, newest first.
+func ListAgreementDocuments(clientID string) ([]models.Document, error) {
+	if _, err := getClientProfile(clientID); err != nil {
+		return nil, err
+	}
+	var documents []models.Document
+	err := DB.Where("owner_type = ? AND owner_id = ? AND category IN ?",
+		models.DocumentOwnerClient, clientID, agreementDocumentCategories).
+		Order("created_at DESC").Find(&documents).Error
+	if err != nil {
+		return nil, err
+	}
+	if documents == nil {
+		documents = []models.Document{}
+	}
+	for i := range documents {
+		normaliseDocumentDates(&documents[i])
+	}
+	return documents, nil
+}
+
+// UploadAgreementDocument files a scanned copy of the signed client
+// agreement or the customer mandate against a client. Kept to the client
+// document store the same way a KYC copy is — attachDocument is what
+// actually writes it — but filed under its own category rather than the
+// checklist, and with no stage gate: finance may attach the signed paper
+// whenever it is actually signed, which the reference numbers in
+// RecordClientAgreement already assume may be before or after the client
+// goes live.
+func UploadAgreementDocument(ctx context.Context, actor *models.User, clientID, category string, upload DocumentUpload) (*models.Document, error) {
+	matched, ok := matchChoice(category, agreementDocumentCategories)
+	if !ok {
+		return nil, BadRequest("Document must be either the Client Agreement or the Customer Mandate")
+	}
+	upload.Category = matched
+	return attachDocument(ctx, actor, clientDocuments, clientID, upload)
+}
+
+// OpenAgreementDocument returns one filed agreement/mandate copy and a
+// reader over its bytes. The caller closes the reader. Refuses a document ID
+// that exists on this client but under some other category — a KYC copy,
+// say — so this route can only ever hand back what it claims to.
+func OpenAgreementDocument(ctx context.Context, clientID, documentID string) (*models.Document, io.ReadCloser, error) {
+	document, reader, err := openDocument(ctx, clientDocuments, clientID, documentID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !slices.Contains(agreementDocumentCategories, document.Category) {
+		reader.Close()
+		return nil, nil, NotFound("Document not found on this client's agreement and mandate")
+	}
+	return document, reader, nil
+}
+
+// DeleteAgreementDocument removes one filed agreement/mandate copy. Same
+// category check as OpenAgreementDocument, for the same reason.
+func DeleteAgreementDocument(ctx context.Context, actor *models.User, clientID, documentID string) error {
+	var document models.Document
+	err := DB.Where("id = ? AND owner_type = ? AND owner_id = ?",
+		documentID, models.DocumentOwnerClient, clientID).First(&document).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return NotFound("Document not found on this client's agreement and mandate")
+		}
+		return err
+	}
+	if !slices.Contains(agreementDocumentCategories, document.Category) {
+		return NotFound("Document not found on this client's agreement and mandate")
+	}
+	return deleteDocument(ctx, actor, clientDocuments, clientID, documentID)
 }
 
 // ActivateClientOnboarding puts a client sitting at the retired ACTIVATION

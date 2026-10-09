@@ -96,6 +96,71 @@ func RecordClientAgreementHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, profile)
 }
 
+// ListAgreementDocumentsHandler GET /api/clients/{clientID}/agreement-documents
+func ListAgreementDocumentsHandler(w http.ResponseWriter, r *http.Request) {
+	documents, err := services.ListAgreementDocuments(chi.URLParam(r, "clientID"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, documents)
+}
+
+// UploadAgreementDocumentHandler files a scanned copy of the signed client
+// agreement or the customer mandate. A multipart body with a "file" part
+// and a "category" of either "Client Agreement" or "Customer Mandate".
+// POST /api/clients/{clientID}/agreement-documents
+func UploadAgreementDocumentHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	upload, file, ok := readUpload(w, r)
+	if !ok {
+		return
+	}
+	defer file.Close()
+	if upload.Category == "" {
+		upload.Category = r.FormValue("category")
+	}
+
+	document, err := services.UploadAgreementDocument(r.Context(), actor,
+		chi.URLParam(r, "clientID"), upload.Category, upload)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, document)
+}
+
+// DownloadAgreementDocumentHandler GET /api/clients/{clientID}/agreement-documents/{documentID}/download
+func DownloadAgreementDocumentHandler(w http.ResponseWriter, r *http.Request) {
+	document, reader, err := services.OpenAgreementDocument(r.Context(),
+		chi.URLParam(r, "clientID"), chi.URLParam(r, "documentID"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	sendDocument(w, document, reader)
+}
+
+// DeleteAgreementDocumentHandler DELETE /api/clients/{clientID}/agreement-documents/{documentID}
+func DeleteAgreementDocumentHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	err = services.DeleteAgreementDocument(r.Context(), actor,
+		chi.URLParam(r, "clientID"), chi.URLParam(r, "documentID"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusNoContent, nil)
+}
+
 // ActivateClientHandler puts an approved client with an executed agreement on
 // the books.
 // POST /api/clients/{clientID}/onboarding/activate

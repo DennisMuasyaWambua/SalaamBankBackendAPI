@@ -249,6 +249,18 @@ func registerClientRoutes(r chi.Router) {
 				Post("/onboarding/decision", handlers.DecideClientOnboardingHandler)
 			r.With(auth.RequirePermission(services.PermOnboardingActivate)).
 				Post("/onboarding/agreement", handlers.RecordClientAgreementHandler)
+			// The signed paper itself, filed against the reference numbers
+			// above. Readable by anyone who can read the client's file;
+			// attaching or removing a copy is finance's, the same as
+			// recording the reference numbers is.
+			r.With(auth.RequirePermission(services.PermClientsRead)).
+				Get("/agreement-documents", handlers.ListAgreementDocumentsHandler)
+			r.With(auth.RequirePermission(services.PermOnboardingActivate)).
+				Post("/agreement-documents", handlers.UploadAgreementDocumentHandler)
+			r.With(auth.RequirePermission(services.PermClientsRead)).
+				Get("/agreement-documents/{documentID}/download", handlers.DownloadAgreementDocumentHandler)
+			r.With(auth.RequirePermission(services.PermOnboardingActivate)).
+				Delete("/agreement-documents/{documentID}", handlers.DeleteAgreementDocumentHandler)
 			r.With(auth.RequirePermission(services.PermOnboardingActivate)).
 				Post("/onboarding/activate", handlers.ActivateClientHandler)
 
