@@ -196,6 +196,69 @@ func CreateLedgerAccount(actor *models.User, input CreateAccountInput) (*models.
 	return &account, nil
 }
 
+// UpdateAccountInput edits an account in place. The code is the key every
+// journal entry and posting rule already addresses it by, so it is never
+// part of what can change here — only what the account is called and how it
+// is classified, which carries no history of its own.
+type UpdateAccountInput struct {
+	Name      string `json:"name"`
+	Type      string `json:"type"`
+	SubLedger string `json:"sub_ledger"`
+	Currency  string `json:"currency"`
+}
+
+// UpdateLedgerAccount is how an account already in use gets fixed — a
+// misleading name, a sub-ledger tag, a currency tag — without the delete and
+// recreate that CreateLedgerAccount's own uniqueness check would refuse
+// outright, and that would orphan every journal entry and transaction
+// already posted against the code regardless. The code itself cannot move.
+func UpdateLedgerAccount(actor *models.User, code string, input UpdateAccountInput) (*models.LedgerAccount, error) {
+	code = strings.TrimSpace(code)
+	if code == "" {
+		return nil, BadRequest("Account code is required")
+	}
+	if strings.TrimSpace(input.Name) == "" {
+		return nil, BadRequest("Account name is required")
+	}
+	accountType := strings.ToUpper(strings.TrimSpace(input.Type))
+	if !validAccountTypes[accountType] {
+		return nil, BadRequest("Account type must be ASSET, LIABILITY, EQUITY, INCOME or EXPENSE")
+	}
+
+	var account models.LedgerAccount
+	if err := DB.Where("code = ?", code).First(&account).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, NotFound("Account not found")
+		}
+		return nil, err
+	}
+
+	currency := strings.ToUpper(strings.TrimSpace(input.Currency))
+	if currency == "" {
+		currency = "MULTI"
+	}
+
+	previousName := account.Name
+	account.Name = strings.TrimSpace(input.Name)
+	account.Type = accountType
+	account.SubLedger = strings.TrimSpace(input.SubLedger)
+	account.Currency = currency
+
+	if err := DB.Model(&models.LedgerAccount{}).Where("code = ?", code).
+		Updates(map[string]any{
+			"name":       account.Name,
+			"type":       account.Type,
+			"sub_ledger": account.SubLedger,
+			"currency":   account.Currency,
+		}).Error; err != nil {
+		return nil, err
+	}
+
+	RecordAudit(actor, AuditModuleAccounting, "Updated ledger account", account.Code,
+		fmt.Sprintf("%s -> %s", previousName, account.Name))
+	return &account, nil
+}
+
 // postingRuleAccounts is every code the posting engine addresses by name —
 // the Acc* constants above, read off postingRules and investmentAccount's
 // own switch rather than restated, so a new posting rule can never silently

@@ -99,6 +99,7 @@ func registerAccountingRoutes(r chi.Router) {
 
 		r.With(read).Get("/accounts", handlers.ListLedgerAccountsHandler)
 		r.With(write).Post("/accounts", handlers.CreateLedgerAccountHandler)
+		r.With(write).Patch("/accounts/{code}", handlers.UpdateLedgerAccountHandler)
 		r.With(write).Delete("/accounts/{code}", handlers.DeleteLedgerAccountHandler)
 
 		r.With(read).Get("/transactions", handlers.ListTransactionsHandler)

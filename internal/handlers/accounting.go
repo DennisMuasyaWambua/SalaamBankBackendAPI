@@ -50,6 +50,28 @@ func CreateLedgerAccountHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, account)
 }
 
+// UpdateLedgerAccountHandler PATCH /api/accounting/accounts/{code}
+func UpdateLedgerAccountHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	var input services.UpdateAccountInput
+	if err := decode(r, &input); err != nil {
+		writeError(w, err)
+		return
+	}
+
+	account, err := services.UpdateLedgerAccount(actor, chi.URLParam(r, "code"), input)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, account)
+}
+
 // DeleteLedgerAccountHandler DELETE /api/accounting/accounts/{code}
 func DeleteLedgerAccountHandler(w http.ResponseWriter, r *http.Request) {
 	actor, err := currentUser(r)
