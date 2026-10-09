@@ -196,6 +196,73 @@ func CreateLedgerAccount(actor *models.User, input CreateAccountInput) (*models.
 	return &account, nil
 }
 
+// postingRuleAccounts is every code the posting engine addresses by name —
+// the Acc* constants above, read off postingRules and investmentAccount's
+// own switch rather than restated, so a new posting rule can never silently
+// leave its account deletable.
+func postingRuleAccounts() map[string]bool {
+	codes := map[string]bool{
+		AccCash: true, AccProfitReceivable: true, AccReceivables: true,
+		AccSukuk: true, AccProperty: true, AccFixedDeposits: true,
+		AccPrivateFinancing: true, AccSpecialFunds: true, AccOtherInvestments: true,
+		AccClientFunds: true, AccPayables: true, AccShareCapital: true,
+		AccRetainedEarnings: true, AccRentalIncome: true, AccProfitIncome: true,
+		AccFeeIncome: true, AccOperatingExpenses: true, AccPropertyExpenses: true,
+	}
+	return codes
+}
+
+// DeleteLedgerAccount removes an account from the chart — but only one that
+// nothing has ever actually used: no journal entry, no transaction captured
+// against it (posted or still pending a checker), and no posting rule the
+// engine addresses by that exact code. An account with history behind it is
+// the trial balance's own record; deleting it would leave a posted entry
+// pointing at nothing. Use IsActive instead to retire one that has been used
+// — this is only for an account set up in error.
+func DeleteLedgerAccount(actor *models.User, code string) error {
+	code = strings.TrimSpace(code)
+	if code == "" {
+		return BadRequest("Account code is required")
+	}
+
+	var account models.LedgerAccount
+	if err := DB.Where("code = ?", code).First(&account).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return NotFound("Account not found")
+		}
+		return err
+	}
+
+	if postingRuleAccounts()[code] {
+		return Conflict("This account is wired into the posting engine itself and cannot be deleted")
+	}
+
+	var journalCount int64
+	if err := DB.Model(&models.JournalEntry{}).Where("account_code = ?", code).Count(&journalCount).Error; err != nil {
+		return err
+	}
+	if journalCount > 0 {
+		return Conflict("This account already carries posted journal entries and cannot be deleted — deactivate it instead")
+	}
+
+	var txnCount int64
+	if err := DB.Model(&models.Transaction{}).
+		Where("debit_account = ? OR credit_account = ?", code, code).
+		Count(&txnCount).Error; err != nil {
+		return err
+	}
+	if txnCount > 0 {
+		return Conflict("This account is named on a captured transaction and cannot be deleted — deactivate it instead")
+	}
+
+	if err := DB.Where("code = ?", code).Delete(&models.LedgerAccount{}).Error; err != nil {
+		return err
+	}
+
+	RecordAudit(actor, AuditModuleAccounting, "Deleted ledger account", account.Code, account.Name)
+	return nil
+}
+
 /* ---- Transactions ---- */
 
 // TransactionSummary joins a transaction to the names the ledger screens show.

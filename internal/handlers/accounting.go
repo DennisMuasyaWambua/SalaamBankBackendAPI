@@ -50,6 +50,21 @@ func CreateLedgerAccountHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, account)
 }
 
+// DeleteLedgerAccountHandler DELETE /api/accounting/accounts/{code}
+func DeleteLedgerAccountHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	if err := services.DeleteLedgerAccount(actor, chi.URLParam(r, "code")); err != nil {
+		writeError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // ListTransactionsHandler GET /api/accounting/transactions?type=&status=&client_id=&portfolio_id=&from=&to=
 func ListTransactionsHandler(w http.ResponseWriter, r *http.Request) {
 	transactions, err := services.ListTransactions(transactionFilters(r))
