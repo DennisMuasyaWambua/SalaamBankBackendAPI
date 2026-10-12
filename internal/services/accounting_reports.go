@@ -466,11 +466,13 @@ type InvestmentAccountingRow struct {
 }
 
 // rateBearing reports whether Order.PriceRate holds a profit rate, so a
-// time-apportioned accrual is meaningful. For a sukuk bought at a clean price
-// the same field is a price, and accruing off it would be wrong.
+// time-apportioned accrual is meaningful. A sukuk is captured on its own
+// coupon rate (see order_capture.go) rather than a price, so it accrues the
+// same way a deposit or a facility does; only a class with no rate field of
+// its own — property, a special fund — reports zero instead.
 func rateBearing(assetClass string) bool {
 	account := investmentAccount(assetClass)
-	return account == AccFixedDeposits || account == AccPrivateFinancing
+	return account == AccFixedDeposits || account == AccPrivateFinancing || account == AccSukuk
 }
 
 // earliestTradeYear guards the accrual against an order with no recorded trade
@@ -550,7 +552,7 @@ func BuildInvestmentAccounting(assetClass string) ([]InvestmentAccountingRow, er
 // meaningless — a figure that merely looks calculated is worse than none.
 func accrueProfit(order models.Order) (float64, string) {
 	if !rateBearing(order.AssetClass) {
-		return 0, "Not accrued — the price field holds a price, not a rate"
+		return 0, "Not accrued — this class carries no profit rate to accrue"
 	}
 	if order.Status != OrderApproved {
 		return 0, "Not accrued — the order is not approved, so nothing is placed yet"

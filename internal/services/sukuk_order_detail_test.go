@@ -2,6 +2,7 @@ package services
 
 import (
 	"testing"
+	"time"
 
 	"fundmanagementbackend/internal/models"
 )
@@ -76,5 +77,29 @@ func TestSukukBreakdownDirtyAnd30360(t *testing.T) {
 	}
 	if b.CleanValue != 980000 {
 		t.Errorf("CleanValue (derived) = %v, want 980000", b.CleanValue)
+	}
+}
+
+// A sukuk's coupon rate field is the one the capture form actually asks
+// for (see order_capture.go) and now, like a deposit or a facility, feeds
+// the investment-accounting accrual — it is not a price, and the accrual
+// must not read it as one.
+func TestSukukOrderAccruesOnItsCouponRate(t *testing.T) {
+	if !rateBearing("Sukuk") {
+		t.Fatal("Sukuk must be rate-bearing: its shared rate field is a coupon rate, not a price")
+	}
+
+	tradeDate := time.Now().AddDate(0, 0, -365)
+	order := models.Order{
+		AssetClass: "Sukuk",
+		Amount:     1000000,
+		PriceRate:  10, // coupon rate %, captured as the shared rate field
+		Status:     OrderApproved,
+		CreatedAt:  tradeDate,
+	}
+	accrued, basis := accrueProfit(order)
+	// One full year at 10% on 1,000,000 — the coupon rate was read and used.
+	if accrued != 100000 {
+		t.Errorf("accrued = %v, want 100000 (coupon rate was not applied); basis: %s", accrued, basis)
 	}
 }

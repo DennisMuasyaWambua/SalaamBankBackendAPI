@@ -1741,12 +1741,13 @@ paths:
 
         `accrued_profit` is apportioned actual/365 on whole days from the trade
         date, capped at maturity, and only for asset classes whose `price_rate`
-        is a rate - a deposit or a financing facility. A sukuk's price field
-        holds a clean price, and an order that is not approved has not been
-        placed, so both report zero with the reason in `accrual_basis` rather
-        than a figure that merely looks calculated. Realised and unrealised
-        gains are absent for the same reason: both need a market price, and no
-        price feed is modelled. Requires `accounting:read`.
+        is a rate - a deposit, a financing facility, or a sukuk, captured on
+        its own coupon rate. A class with no rate field of its own - property,
+        a special fund - and an order that is not approved, since it has not
+        been placed, both report zero with the reason in `accrual_basis`
+        rather than a figure that merely looks calculated. Realised and
+        unrealised gains are absent for the same reason: both need a market
+        price, and no price feed is modelled. Requires `accounting:read`.
       parameters:
         - { name: asset_class, in: query, schema: { type: string } }
       responses:
@@ -5550,7 +5551,7 @@ components:
         rate:
           type: number
           format: double
-          description: A profit rate on a deposit or facility, a clean price on a sukuk.
+          description: A profit rate - on a deposit, a facility, or a sukuk's own coupon.
         accrued_profit: { type: number, format: double }
         profit_received:
           type: number
