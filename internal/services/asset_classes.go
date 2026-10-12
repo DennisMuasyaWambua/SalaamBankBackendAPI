@@ -22,7 +22,7 @@ import (
 // report uses: cash, wakala fixed deposits, sukuk, unit trusts, property and
 // equity. Σmin ≤ 100 ≤ Σmax, and the targets add to 100.
 var defaultAssetClasses = []models.AssetClass{
-	{Code: "CASH", Name: "Cash and near cash", MinPct: 5, TargetPct: 10, MaxPct: 30, IsCashLike: true, SortOrder: 1,
+	{Code: "CASH", Name: "Cash", MinPct: 5, TargetPct: 10, MaxPct: 30, IsCashLike: true, SortOrder: 1,
 		Description: "Settlement accounts, call deposits and certificates of deposit."},
 	// Name matches fixedDepositAssetClass exactly — every fixed-deposit order
 	// is tagged with that literal string at capture, and the book-wide total
@@ -56,6 +56,14 @@ func EnsureAssetClassesSeeded() {
 	}
 }
 
+// RenameCashAssetClass catches up a deployment seeded before the CASH class
+// was renamed from "Cash and near cash" to "Cash" — a no-op once it has run.
+func RenameCashAssetClass() {
+	DB.Model(&models.AssetClass{}).
+		Where("code = ? AND name = ?", "CASH", "Cash and near cash").
+		Update("name", "Cash")
+}
+
 // ListAssetClasses returns the universe in display order.
 func ListAssetClasses(includeInactive bool) ([]models.AssetClass, error) {
 	classes := []models.AssetClass{}
@@ -81,7 +89,9 @@ type AssetClassView struct {
 // class's name at capture, converted to KES the same way every other total
 // in the app is, so this figure agrees with the dashboard's and the
 // portfolio's own regardless of what currency any individual order was
-// placed in.
+// placed in. The cash-like class is the exception: cash is never "placed"
+// via an order, so its figure is the book's actual uninvested cash balance
+// instead (see custodianCashBalances).
 func ListAssetClassesWithAmounts(includeInactive bool) ([]AssetClassView, error) {
 	classes, err := ListAssetClasses(includeInactive)
 	if err != nil {
@@ -100,9 +110,25 @@ func ListAssetClassesWithAmounts(includeInactive bool) ([]AssetClassView, error)
 		totals[slice.AssetClass] = slice.Amount
 	}
 
+	var cash float64
+	for _, class := range classes {
+		if class.IsCashLike {
+			book, err := computeBookAUM()
+			if err != nil {
+				return nil, err
+			}
+			cash = book.Cash
+			break
+		}
+	}
+
 	views := make([]AssetClassView, 0, len(classes))
 	for _, class := range classes {
-		views = append(views, AssetClassView{AssetClass: class, AmountKES: round2(totals[class.Name])})
+		amount := totals[class.Name]
+		if class.IsCashLike {
+			amount = cash
+		}
+		views = append(views, AssetClassView{AssetClass: class, AmountKES: round2(amount)})
 	}
 	return views, nil
 }
@@ -289,6 +315,20 @@ func assetClassByCode(code string) (*models.AssetClass, error) {
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, BadRequest("Unknown asset class " + code)
+		}
+		return nil, err
+	}
+	return &class, nil
+}
+
+// assetClassByName looks a class up by its display name — what an order or
+// the asset-class-summary endpoint is given, rather than its stable code.
+func assetClassByName(name string) (*models.AssetClass, error) {
+	var class models.AssetClass
+	err := DB.Where("name = ?", strings.TrimSpace(name)).First(&class).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, BadRequest("Unknown asset class " + name)
 		}
 		return nil, err
 	}

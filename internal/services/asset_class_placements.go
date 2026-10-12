@@ -28,10 +28,15 @@ type AssetClassPlacement struct {
 // AssetClassSummary is the total placed in one asset class, book-wide, and
 // every placement that makes it up. The caller filters by client or
 // custodian client-side — the row already carries both.
+//
+// The cash-like class carries no placements: cash is never "placed" via an
+// order, so it is drilled into by custodian instead — see
+// CustodianBalances.
 type AssetClassSummary struct {
-	AssetClass string                `json:"asset_class"`
-	TotalKES   float64               `json:"total_kes"`
-	Placements []AssetClassPlacement `json:"placements"`
+	AssetClass        string                 `json:"asset_class"`
+	TotalKES          float64                `json:"total_kes"`
+	Placements        []AssetClassPlacement  `json:"placements"`
+	CustodianBalances []CustodianCashBalance `json:"custodian_balances,omitempty"`
 }
 
 // assetClassPlacementRow is what the join returns, before conversion.
@@ -53,8 +58,27 @@ type assetClassPlacementRow struct {
 
 // AssetClassPlacements is every approved order raised in one asset class —
 // exactly as it was tagged at capture, so it matches what the order form
-// offers — each converted from its own currency to KES.
+// offers — each converted from its own currency to KES. The cash-like class
+// is the exception: it returns the book's cash balance by custodian instead
+// (see custodianCashBalances), since cash is never "placed" via an order.
 func AssetClassPlacements(assetClass string) (*AssetClassSummary, error) {
+	if class, err := assetClassByName(assetClass); err == nil && class.IsCashLike {
+		balances, err := custodianCashBalances()
+		if err != nil {
+			return nil, err
+		}
+		summary := &AssetClassSummary{
+			AssetClass:        assetClass,
+			Placements:        []AssetClassPlacement{},
+			CustodianBalances: balances,
+		}
+		for _, balance := range balances {
+			summary.TotalKES += balance.AmountKES
+		}
+		summary.TotalKES = round2(summary.TotalKES)
+		return summary, nil
+	}
+
 	var rows []assetClassPlacementRow
 	err := DB.Table("orders").
 		Select("orders.id AS order_id, orders.instrument_id, orders.counterparty, orders.currency, "+

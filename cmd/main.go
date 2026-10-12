@@ -67,6 +67,8 @@ func main() {
 	// seeded on a fresh install and thereafter maintained through the UI.
 	services.EnsureRiskAppetiteSeeded()
 	services.EnsureAssetClassesSeeded()
+	// Catches up a deployment seeded before the class was renamed.
+	services.RenameCashAssetClass()
 	// The customer AML/CFT/CPF risk grid, laid down from the firm's
 	// assessment template and thereafter retuned by the risk desk.
 	services.EnsureAmlRiskFactorsSeeded()

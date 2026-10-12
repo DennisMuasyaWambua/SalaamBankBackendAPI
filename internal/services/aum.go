@@ -208,6 +208,66 @@ func computeBookAUM() (*bookAUM, error) {
 	return book, nil
 }
 
+// CustodianCashBalance is one custodian's share of the book's uninvested
+// cash: every portfolio it holds, summed from the live cash balance (see
+// bookAUM) rather than a figure recorded on the custodian itself.
+type CustodianCashBalance struct {
+	CustodianID string  `json:"custodian_id"`
+	Custodian   string  `json:"custodian"`
+	AmountKES   float64 `json:"amount_kes"`
+}
+
+// custodianCashBalances splits the book's uninvested cash by the custodian
+// each portfolio names, largest first. A portfolio with no custodian on file
+// is grouped under "Unassigned".
+func custodianCashBalances() ([]CustodianCashBalance, error) {
+	book, err := computeBookAUM()
+	if err != nil {
+		return nil, err
+	}
+
+	var portfolios []struct {
+		ID          string  `gorm:"column:id"`
+		CustodianID *string `gorm:"column:custodian_id"`
+		Custodian   string  `gorm:"column:custodian"`
+	}
+	if err := DB.Model(&models.Portfolio{}).
+		Select("id, custodian_id, custodian").
+		Scan(&portfolios).Error; err != nil {
+		return nil, err
+	}
+
+	totals := map[string]float64{}
+	names := map[string]string{}
+	order := []string{}
+	for _, portfolio := range portfolios {
+		key := ""
+		if portfolio.CustodianID != nil {
+			key = *portfolio.CustodianID
+		}
+		name := "Unassigned"
+		if strings.TrimSpace(portfolio.Custodian) != "" {
+			name = portfolio.Custodian
+		}
+		if _, seen := names[key]; !seen {
+			order = append(order, key)
+		}
+		names[key] = name
+		totals[key] += book.CashByPortfolio[portfolio.ID]
+	}
+
+	balances := make([]CustodianCashBalance, 0, len(order))
+	for _, key := range order {
+		balances = append(balances, CustodianCashBalance{
+			CustodianID: key,
+			Custodian:   names[key],
+			AmountKES:   round2(totals[key]),
+		})
+	}
+	sort.Slice(balances, func(i, j int) bool { return balances[i].AmountKES > balances[j].AmountKES })
+	return balances, nil
+}
+
 // assetClassTotals sums rows by asset class, in USD, ordered largest first —
 // the book-wide split when rows cover every portfolio, or one portfolio's
 // own split when they have already been narrowed to it.

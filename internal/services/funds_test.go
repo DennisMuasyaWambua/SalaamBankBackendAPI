@@ -12,7 +12,7 @@ import (
 // checked here against a handful of holdings rather than a database.
 
 var (
-	cashClass  = &models.AssetClass{ID: "cls-cash", Code: "CA", Name: "Cash and near cash", SortOrder: 1}
+	cashClass  = &models.AssetClass{ID: "cls-cash", Code: "CA", Name: "Cash", SortOrder: 1}
 	depoClass  = &models.AssetClass{ID: "cls-fd", Code: "FD", Name: "Fixed deposits", SortOrder: 2}
 	sukukClass = &models.AssetClass{ID: "cls-sk", Code: "SK", Name: "Sukuk", SortOrder: 3}
 )
