@@ -47,10 +47,9 @@ type OrderCaptureSpec struct {
 	PlacementLabel  string              `json:"placement_label"`
 	MaturityLabel   string              `json:"maturity_label"`
 	Fields          []OrderCaptureField `json:"fields"`
-	// Two of the shared terms are not asked for in every class. Both are
-	// opt-outs rather than opt-ins, so a class that says nothing about them
-	// is still asked for both, as every class was before either existed.
-	HideCustodian bool `json:"hide_custodian"`
+	// Not every class asks for a rationale. An opt-out rather than an
+	// opt-in, so a class that says nothing about it is still asked for one,
+	// as every class was before this existed.
 	HideRationale bool `json:"hide_rationale"`
 	// Whether the investment universe carries a class of this name. An order
 	// in a class it does not carry is captured and executed normally, but no
@@ -76,26 +75,43 @@ var defaultOrderCaptureSpec = OrderCaptureSpec{
 // captured, keyed by the class's name folded to lower case — the same name
 // the order carries and the universe reports against.
 var orderCaptureSpecs = map[string]OrderCaptureSpec{
-	// A sukuk is captured as the dealing ticket the desk actually writes:
-	// the paper, the transaction, the money and the dates, and nothing
-	// else. It is the one class that names neither a custodian nor a
-	// rationale — the trade is settled through the portfolio's own custody
-	// account, and the paper itself is the case for buying it.
+	// A sukuk is captured as the dealing ticket the desk writes: the paper,
+	// the transaction, the money, and the coupon profile the clean / dirty
+	// split is worked out from. The price is entered on whichever basis the
+	// desk was quoted — clean or dirty — and which one it was has to be
+	// recorded, since the same number means a different thing under each.
+	// The accrued figure follows from the day-count basis and the last
+	// coupon date, so the override is only for a counterparty that has
+	// quoted its own. It is the one class that states no rationale: the
+	// paper's own terms are the case for buying it.
 	"sukuk": {
 		Sides:           []string{"Buy", "Sell"},
 		SideLabel:       "Transaction",
 		InstrumentLabel: "ISIN",
 		AmountLabel:     "Face Value",
 		RateLabel:       "Yield %",
-		PlacementLabel:  "Trade date",
+		PlacementLabel:  "Trade / Settlement Date",
 		MaturityLabel:   "Maturity",
-		HideCustodian:   true,
 		HideRationale:   true,
 		Fields: []OrderCaptureField{
 			{Key: "issuer", Label: "Issuer", Type: "text", Required: true,
 				Hint: "Sovereign or corporate the paper is issued by."},
-			{Key: "clean_price", Label: "Clean Price", Type: "number",
-				Hint: "Price excluding accrued profit, per 100 of face."},
+			{Key: "pricing_basis", Label: "Pricing Basis", Type: "select",
+				Options: []string{"Clean Price", "Dirty Price"},
+				Hint:    "Whether the price below excludes accrued profit or already carries it."},
+			{Key: "price_pct_nominal", Label: "Price (% of nominal)", Type: "number",
+				Hint: "Per 100 of face, on the basis named above."},
+			{Key: "coupon_rate_pct", Label: "Coupon Rate %", Type: "number",
+				Hint: "The paper's own periodic profit rate."},
+			{Key: "coupon_frequency", Label: "Coupon Frequency", Type: "select",
+				Options: []string{"Semi-annual", "Annual", "Quarterly"}},
+			{Key: "day_count_basis", Label: "Day-Count Basis", Type: "select",
+				Options: []string{"Actual/360", "Actual/365", "30/360"},
+				Hint:    "How accrued profit is apportioned between coupon dates."},
+			{Key: "last_coupon_date", Label: "Last Coupon Date", Type: "date",
+				Hint: "The last coupon paid before the trade — accrued profit runs from it."},
+			{Key: "accrued_profit_override", Label: "Accrued Profit Override (optional)", Type: "number",
+				Hint: "Only where the counterparty has quoted its own accrued figure."},
 		},
 	},
 	strings.ToLower(fixedDepositAssetClass): {
