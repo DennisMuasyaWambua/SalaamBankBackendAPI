@@ -40,12 +40,18 @@ type OrderCaptureField struct {
 type OrderCaptureSpec struct {
 	AssetClass      string              `json:"asset_class"`
 	Sides           []string            `json:"sides"`
+	SideLabel       string              `json:"side_label"`
 	InstrumentLabel string              `json:"instrument_label"`
 	AmountLabel     string              `json:"amount_label"`
 	RateLabel       string              `json:"rate_label"`
 	PlacementLabel  string              `json:"placement_label"`
 	MaturityLabel   string              `json:"maturity_label"`
 	Fields          []OrderCaptureField `json:"fields"`
+	// Two of the shared terms are not asked for in every class. Both are
+	// opt-outs rather than opt-ins, so a class that says nothing about them
+	// is still asked for both, as every class was before either existed.
+	HideCustodian bool `json:"hide_custodian"`
+	HideRationale bool `json:"hide_rationale"`
 	// Whether the investment universe carries a class of this name. An order
 	// in a class it does not carry is captured and executed normally, but no
 	// amount is reported against any class for it, since the universe finds
@@ -58,6 +64,7 @@ type OrderCaptureSpec struct {
 // wording, and no detail of its own.
 var defaultOrderCaptureSpec = OrderCaptureSpec{
 	Sides:           []string{"BUY", "SELL", "PLACE"},
+	SideLabel:       "Side",
 	InstrumentLabel: "Instrument / reference",
 	AmountLabel:     "Amount",
 	RateLabel:       "Price / rate",
@@ -69,20 +76,26 @@ var defaultOrderCaptureSpec = OrderCaptureSpec{
 // captured, keyed by the class's name folded to lower case — the same name
 // the order carries and the universe reports against.
 var orderCaptureSpecs = map[string]OrderCaptureSpec{
+	// A sukuk is captured as the dealing ticket the desk actually writes:
+	// the paper, the transaction, the money and the dates, and nothing
+	// else. It is the one class that names neither a custodian nor a
+	// rationale — the trade is settled through the portfolio's own custody
+	// account, and the paper itself is the case for buying it.
 	"sukuk": {
-		Sides:           []string{"BUY", "SELL"},
+		Sides:           []string{"Buy", "Sell"},
+		SideLabel:       "Transaction",
 		InstrumentLabel: "ISIN",
-		AmountLabel:     "Face value",
+		AmountLabel:     "Face Value",
 		RateLabel:       "Yield %",
 		PlacementLabel:  "Trade date",
 		MaturityLabel:   "Maturity",
+		HideCustodian:   true,
+		HideRationale:   true,
 		Fields: []OrderCaptureField{
 			{Key: "issuer", Label: "Issuer", Type: "text", Required: true,
 				Hint: "Sovereign or corporate the paper is issued by."},
-			{Key: "clean_price", Label: "Clean price", Type: "number",
+			{Key: "clean_price", Label: "Clean Price", Type: "number",
 				Hint: "Price excluding accrued profit, per 100 of face."},
-			{Key: "settlement_date", Label: "Settlement date", Type: "date",
-				Hint: "When the trade settles, where it differs from the trade date."},
 		},
 	},
 	strings.ToLower(fixedDepositAssetClass): {
@@ -176,6 +189,10 @@ func OrderCaptureSpecFor(assetClass string) OrderCaptureSpec {
 		spec = defaultOrderCaptureSpec
 	}
 	spec.AssetClass = assetClass
+	// A class that does not rename the side keeps the neutral word.
+	if spec.SideLabel == "" {
+		spec.SideLabel = defaultOrderCaptureSpec.SideLabel
+	}
 	// A class with no terms of its own still answers with an empty list
 	// rather than null: the form reads this as a list either way.
 	if spec.Fields == nil {
