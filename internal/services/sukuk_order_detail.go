@@ -3,6 +3,7 @@ package services
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -24,6 +25,14 @@ import (
 // annual coupon into one period's worth. A frequency the form does not name
 // is treated as semi-annual, the market's usual default.
 var sukukCouponsPerYear = map[string]int{"Semi-annual": 2, "Annual": 1, "Quarterly": 4}
+
+// round3 is round2's counterpart for a sukuk's own price: bond-market
+// convention quotes it to three decimals (a tenth of a basis point), not
+// the two cents of a currency amount — round2 here would silently drop the
+// third digit of an entered price like 104.276.
+func round3(value float64) float64 {
+	return math.Round(value*1000) / 1000
+}
 
 // SukukBreakdown is the pricing sheet behind one sukuk order: what was
 // entered, and what follows from it.
@@ -232,9 +241,9 @@ func computeSukukBreakdown(order models.Order) SukukBreakdown {
 		DaysAccrued:          days,
 		AccruedProfit:        accrued,
 		AccruedIsOverride:    isOverride,
-		CleanPricePct:        round2(cleanPricePct),
+		CleanPricePct:        round3(cleanPricePct),
 		CleanValue:           cleanValue,
-		DirtyPricePct:        round2(dirtyPricePct),
+		DirtyPricePct:        round3(dirtyPricePct),
 		DirtyAmount:          dirty,
 		FullCouponReceivable: coupon,
 		AccruedRecovery:      accrued,

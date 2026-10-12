@@ -175,3 +175,56 @@ func TestAttachSukukCounterpartPrice(t *testing.T) {
 		t.Error("a non-sukuk order must never gain a counterpart price")
 	}
 }
+
+// A real dirty-quoted trade (Egypt Taskeek, XS3195897320), checked against
+// an independent reference computed by hand and cross-checked against the
+// prototype: 500,000 face at a 6.375% coupon, 104.276 dirty entered,
+// Actual/360 from the 7 Apr 2026 coupon to the 22 Aug 2026 trade date. The
+// reference reads 137 days accrued, 12,130.21 accrued profit, a clean price
+// of 101.85, a 509,249.79 clean value, a 15,937.50 full coupon and a
+// 31,875.00 annual coupon income — every one of those is asserted here.
+func TestSukukBreakdownAgainstIndependentReference(t *testing.T) {
+	trade := "2026-08-22"
+	order := models.Order{
+		AssetClass:    "Sukuk",
+		Amount:        500000,
+		Currency:      "USD",
+		PriceRate:     6.375,
+		PlacementDate: &trade,
+		Details: models.OrderDetails{
+			"pricing_basis":     "Dirty Price",
+			"price_pct_nominal": "104.276",
+			"coupon_frequency":  "Semi-annual",
+			"day_count_basis":   "Actual/360",
+			"last_coupon_date":  "2026-04-07",
+		},
+	}
+	b := computeSukukBreakdown(order)
+
+	check := func(name string, got, want float64) {
+		if got != want {
+			t.Errorf("%s = %v, want %v", name, got, want)
+		}
+	}
+	check("DaysAccrued", float64(b.DaysAccrued), 137)
+	check("AccruedProfit", b.AccruedProfit, 12130.21)
+	check("CleanPricePct", b.CleanPricePct, 101.85)
+	check("CleanValue", b.CleanValue, 509249.79)
+	check("DirtyAmount", b.DirtyAmount, 521380)
+	check("DirtyPricePct", b.DirtyPricePct, 104.276)
+	check("FullCouponReceivable", b.FullCouponReceivable, 15937.5)
+	check("AccruedRecovery", b.AccruedRecovery, 12130.21)
+	check("OwnProfitFirstPeriod", b.OwnProfitFirstPeriod, 3807.29)
+	check("SteadyStateMonthly", b.SteadyStateMonthly, 2656.25)
+	check("AnnualCouponIncome", b.AnnualCouponIncome, 31875)
+	if len(b.Warnings) != 0 {
+		t.Errorf("unexpected warnings: %v", b.Warnings)
+	}
+
+	// The order itself must carry the clean price as its counterpart, so a
+	// report reads it straight off the record.
+	attachSukukCounterpartPrice(&order)
+	if got := order.Details["counterpart_price_pct"]; got != "101.850" {
+		t.Errorf("stored counterpart_price_pct = %q, want \"101.850\"", got)
+	}
+}
