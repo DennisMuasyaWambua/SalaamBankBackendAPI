@@ -58,11 +58,13 @@ type assetClassPlacementRow struct {
 
 // AssetClassPlacements is every approved order raised in one asset class —
 // exactly as it was tagged at capture, so it matches what the order form
-// offers — each converted from its own currency to KES. The cash-like class
-// is the exception: it returns the book's cash balance by custodian instead
-// (see custodianCashBalances), since cash is never "placed" via an order.
+// offers — each converted from its own currency to KES. Cash is the
+// exception: it returns the book's cash balance by custodian instead (see
+// custodianCashBalances), since cash is never "placed" via an order — see
+// isCashAssetClass for why that test is Cash's own Code, not every class a
+// user has marked cash-like.
 func AssetClassPlacements(assetClass string) (*AssetClassSummary, error) {
-	if class, err := assetClassByName(assetClass); err == nil && class.IsCashLike {
+	if class, err := assetClassByName(assetClass); err == nil && isCashAssetClass(*class) {
 		balances, err := custodianCashBalances()
 		if err != nil {
 			return nil, err

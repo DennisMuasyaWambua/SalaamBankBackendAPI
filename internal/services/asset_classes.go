@@ -56,6 +56,22 @@ func EnsureAssetClassesSeeded() {
 	}
 }
 
+// isCashAssetClass reports whether a class is literally the book's cash —
+// the one class whose "amount placed" is the uninvested cash balance rather
+// than a sum of orders, and whose own detail page drills into custodians
+// rather than placements. This is Code, not IsCashLike: IsCashLike marks
+// whichever class absorbs the remainder of a partial allocation, a register
+// choice that need not be Cash at all, and a user has in fact added a
+// Special Fund class also marked cash-like — treating that flag as "this is
+// the book's cash" would show the whole firm's uninvested cash balance
+// against Special Fund instead of what is actually subscribed to one.
+// Code is the right test: it is assigned once, at creation, and the model
+// refuses ever to change it (see SaveAssetClass), so it stays this class's
+// stable identity across any rename.
+func isCashAssetClass(class models.AssetClass) bool {
+	return strings.EqualFold(strings.TrimSpace(class.Code), "CASH")
+}
+
 // RenameCashAssetClass catches up a deployment seeded before the CASH class
 // was renamed from "Cash and near cash" to "Cash" — a no-op once it has run.
 func RenameCashAssetClass() {
@@ -89,9 +105,10 @@ type AssetClassView struct {
 // class's name at capture, converted to KES the same way every other total
 // in the app is, so this figure agrees with the dashboard's and the
 // portfolio's own regardless of what currency any individual order was
-// placed in. The cash-like class is the exception: cash is never "placed"
-// via an order, so its figure is the book's actual uninvested cash balance
-// instead (see custodianCashBalances).
+// placed in. Cash is the exception: it is never "placed" via an order, so
+// its figure is the book's actual uninvested cash balance instead (see
+// custodianCashBalances) — see isCashAssetClass for why that is Cash's own
+// Code, not every class a user has marked cash-like.
 func ListAssetClassesWithAmounts(includeInactive bool) ([]AssetClassView, error) {
 	classes, err := ListAssetClasses(includeInactive)
 	if err != nil {
@@ -112,7 +129,7 @@ func ListAssetClassesWithAmounts(includeInactive bool) ([]AssetClassView, error)
 
 	var cash float64
 	for _, class := range classes {
-		if class.IsCashLike {
+		if isCashAssetClass(class) {
 			book, err := computeBookAUM()
 			if err != nil {
 				return nil, err
@@ -125,7 +142,7 @@ func ListAssetClassesWithAmounts(includeInactive bool) ([]AssetClassView, error)
 	views := make([]AssetClassView, 0, len(classes))
 	for _, class := range classes {
 		amount := totals[class.Name]
-		if class.IsCashLike {
+		if isCashAssetClass(class) {
 			amount = cash
 		}
 		views = append(views, AssetClassView{AssetClass: class, AmountKES: round2(amount)})
