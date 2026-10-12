@@ -293,7 +293,7 @@ func buildOrder(actor *models.User, portfolioID string, input CreateOrderInput) 
 		return nil, err
 	}
 
-	return &models.Order{
+	order := &models.Order{
 		ID:            uuid.NewString(),
 		PortfolioID:   portfolioID,
 		InstrumentID:  strings.TrimSpace(input.InstrumentID),
@@ -310,7 +310,9 @@ func buildOrder(actor *models.User, portfolioID string, input CreateOrderInput) 
 		Status:        OrderApproved,
 		MakerID:       actor.ID,
 		CreatedAt:     time.Now(),
-	}, nil
+	}
+	attachSukukCounterpartPrice(order)
+	return order, nil
 }
 
 // insertApprovedOrder writes the order and its already-decided approval

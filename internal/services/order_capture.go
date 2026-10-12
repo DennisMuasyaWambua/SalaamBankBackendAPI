@@ -252,7 +252,9 @@ func ListOrderCaptureSpecs() ([]OrderCaptureSpec, error) {
 // normaliseOrderDetails keeps an order's detail to exactly what its own class
 // asks for: anything the spec does not name is dropped rather than stored, so
 // a record never carries a field that no screen knows how to read, and a
-// field the class insists on is refused when it is missing.
+// field the class insists on is refused when it is missing. See
+// attachSukukCounterpartPrice for the one deliberate exception: a key the
+// system itself adds afterward, never one a caller can submit here.
 func normaliseOrderDetails(assetClass string, details map[string]string) (models.OrderDetails, error) {
 	spec := OrderCaptureSpecFor(assetClass)
 	if len(spec.Fields) == 0 {

@@ -295,3 +295,48 @@ func sukukAddMonths(date string, months int) string {
 	day := min(d.Day(), daysInMonth)
 	return time.Date(target.Year(), target.Month(), day, 0, 0, 0, 0, time.UTC).Format(dateLayout)
 }
+
+// attachSukukCounterpartPrice is the one deliberate exception to
+// normaliseOrderDetails keeping a record to exactly what its class's
+// capture spec asks for: a sukuk order also carries the price under
+// whichever basis was NOT entered, computed the same way the pricing sheet
+// is, so a report reads both the clean and the dirty price straight off
+// the record instead of re-deriving one from the other every time. It is
+// never asked for on the form — this is the only place that sets it — and
+// it is set only when the order actually has what the derivation needs.
+func attachSukukCounterpartPrice(order *models.Order) {
+	if !strings.EqualFold(strings.TrimSpace(order.AssetClass), "sukuk") {
+		return
+	}
+	pct, ok := sukukCounterpartPricePct(*order)
+	if !ok {
+		return
+	}
+	if order.Details == nil {
+		order.Details = models.OrderDetails{}
+	}
+	order.Details["counterpart_price_pct"] = fmt.Sprintf("%.3f", pct)
+}
+
+// sukukCounterpartPricePct is the price under whichever basis was not
+// entered — the same figure computeSukukBreakdown derives for display,
+// pulled out here so it can be stored. False wherever the order does not
+// yet carry what the derivation needs: a face value, a coupon rate, a
+// price, and both the last coupon and trade dates.
+func sukukCounterpartPricePct(order models.Order) (float64, bool) {
+	price := detailFloat(order.Details, "price_pct_nominal")
+	lastCoupon := order.Details["last_coupon_date"]
+	trade := ""
+	if order.PlacementDate != nil {
+		trade = *order.PlacementDate
+	}
+	if !(order.Amount > 0 && order.PriceRate > 0 && price > 0 && lastCoupon != "" && trade != "") {
+		return 0, false
+	}
+
+	breakdown := computeSukukBreakdown(order)
+	if breakdown.PricingBasis == "Dirty Price" {
+		return breakdown.CleanPricePct, true
+	}
+	return breakdown.DirtyPricePct, true
+}

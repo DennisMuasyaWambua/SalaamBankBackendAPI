@@ -103,3 +103,75 @@ func TestSukukOrderAccruesOnItsCouponRate(t *testing.T) {
 		t.Errorf("accrued = %v, want 100000 (coupon rate was not applied); basis: %s", accrued, basis)
 	}
 }
+
+// attachSukukCounterpartPrice must store whichever price was NOT entered —
+// clean quoted in, dirty stored, and the other way round — using the same
+// hand-worked figures as the breakdown tests above (90 days, 10% coupon,
+// clean 98 / dirty 100.5).
+func TestAttachSukukCounterpartPrice(t *testing.T) {
+	trade := "2026-04-01"
+
+	cleanQuoted := models.Order{
+		AssetClass:    "Sukuk",
+		Amount:        1000000,
+		PriceRate:     10,
+		PlacementDate: &trade,
+		Details: models.OrderDetails{
+			"pricing_basis":     "Clean Price",
+			"price_pct_nominal": "98",
+			"day_count_basis":   "Actual/360",
+			"last_coupon_date":  "2026-01-01",
+		},
+	}
+	attachSukukCounterpartPrice(&cleanQuoted)
+	if got := cleanQuoted.Details["counterpart_price_pct"]; got != "100.500" {
+		t.Errorf("clean-quoted counterpart = %q, want \"100.500\" (the dirty price)", got)
+	}
+
+	dirtyQuoted := models.Order{
+		AssetClass:    "Sukuk",
+		Amount:        1000000,
+		PriceRate:     10,
+		PlacementDate: &trade,
+		Details: models.OrderDetails{
+			"pricing_basis":     "Dirty Price",
+			"price_pct_nominal": "100.5",
+			"day_count_basis":   "Actual/360",
+			"last_coupon_date":  "2026-01-01",
+		},
+	}
+	attachSukukCounterpartPrice(&dirtyQuoted)
+	if got := dirtyQuoted.Details["counterpart_price_pct"]; got != "98.000" {
+		t.Errorf("dirty-quoted counterpart = %q, want \"98.000\" (the clean price)", got)
+	}
+
+	// Missing the dates it needs to derive accrued profit from: no
+	// counterpart is invented, rather than one silently computed with the
+	// accrual read as zero.
+	incomplete := models.Order{
+		AssetClass: "Sukuk",
+		Amount:     1000000,
+		PriceRate:  10,
+		Details: models.OrderDetails{
+			"pricing_basis":     "Clean Price",
+			"price_pct_nominal": "98",
+		},
+	}
+	attachSukukCounterpartPrice(&incomplete)
+	if _, set := incomplete.Details["counterpart_price_pct"]; set {
+		t.Error("counterpart price must not be set without a trade date and a last coupon date")
+	}
+
+	// A non-sukuk order is untouched even if it happens to carry a
+	// same-named detail key.
+	other := models.Order{
+		AssetClass: "Fixed Deposit",
+		Amount:     1000000,
+		PriceRate:  10,
+		Details:    models.OrderDetails{"price_pct_nominal": "98"},
+	}
+	attachSukukCounterpartPrice(&other)
+	if _, set := other.Details["counterpart_price_pct"]; set {
+		t.Error("a non-sukuk order must never gain a counterpart price")
+	}
+}
