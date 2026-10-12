@@ -1,0 +1,80 @@
+package services
+
+import (
+	"testing"
+
+	"fundmanagementbackend/internal/models"
+)
+
+func TestSukukBreakdownHandWorked(t *testing.T) {
+	trade := "2026-04-01"
+	order := models.Order{
+		Amount:        1000000,
+		Currency:      "USD",
+		PriceRate:     10,
+		PlacementDate: &trade,
+		Details: models.OrderDetails{
+			"pricing_basis":     "Clean Price",
+			"price_pct_nominal": "98",
+			"coupon_frequency":  "Semi-annual",
+			"day_count_basis":   "Actual/360",
+			"last_coupon_date":  "2026-01-01",
+		},
+	}
+	b := computeSukukBreakdown(order)
+	t.Logf("%+v", b)
+
+	check := func(name string, got, want float64) {
+		if got != want {
+			t.Errorf("%s = %v, want %v", name, got, want)
+		}
+	}
+	check("DaysAccrued", float64(b.DaysAccrued), 90)
+	check("AccruedProfit", b.AccruedProfit, 25000)
+	check("CleanValue", b.CleanValue, 980000)
+	check("DirtyAmount", b.DirtyAmount, 1005000)
+	check("CleanPricePct", b.CleanPricePct, 98)
+	check("DirtyPricePct", b.DirtyPricePct, 100.5)
+	check("FullCouponReceivable", b.FullCouponReceivable, 50000)
+	check("OwnProfitFirstPeriod", b.OwnProfitFirstPeriod, 25000)
+	check("SteadyStateMonthly", round2(8333.333333), b.SteadyStateMonthly)
+	check("AnnualCouponIncome", b.AnnualCouponIncome, 100000)
+	if b.NextCouponDate != "2026-07-01" {
+		t.Errorf("NextCouponDate = %v, want 2026-07-01", b.NextCouponDate)
+	}
+	if len(b.Warnings) != 0 {
+		t.Errorf("unexpected warnings: %v", b.Warnings)
+	}
+}
+
+// 30/360 and dirty-quoted paper, to check the other branch and day-count.
+func TestSukukBreakdownDirtyAnd30360(t *testing.T) {
+	trade := "2026-04-01"
+	order := models.Order{
+		Amount:        1000000,
+		Currency:      "USD",
+		PriceRate:     10,
+		PlacementDate: &trade,
+		Details: models.OrderDetails{
+			"pricing_basis":     "Dirty Price",
+			"price_pct_nominal": "100.5",
+			"coupon_frequency":  "Semi-annual",
+			"day_count_basis":   "30/360",
+			"last_coupon_date":  "2026-01-01",
+		},
+	}
+	b := computeSukukBreakdown(order)
+	t.Logf("%+v", b)
+	if b.DaysAccrued != 90 {
+		t.Errorf("DaysAccrued (30/360) = %v, want 90", b.DaysAccrued)
+	}
+	if b.AccruedProfit != 25000 {
+		t.Errorf("AccruedProfit = %v, want 25000", b.AccruedProfit)
+	}
+	if b.DirtyAmount != 1005000 {
+		t.Errorf("DirtyAmount = %v, want 1005000", b.DirtyAmount)
+	}
+	if b.CleanValue != 980000 {
+		t.Errorf("CleanValue (derived) = %v, want 980000", b.CleanValue)
+	}
+}

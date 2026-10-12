@@ -84,12 +84,16 @@ var orderCaptureSpecs = map[string]OrderCaptureSpec{
 	// coupon date, so the override is only for a counterparty that has
 	// quoted its own. It is the one class that states no rationale: the
 	// paper's own terms are the case for buying it.
+	//
+	// The shared rate field is the paper's coupon rate, not a yield: a
+	// sukuk's yield is derived from the coupon and the price paid, not
+	// entered on its own, so there is one rate field here and not two.
 	"sukuk": {
 		Sides:           []string{"Buy", "Sell"},
 		SideLabel:       "Transaction",
 		InstrumentLabel: "ISIN",
 		AmountLabel:     "Face Value",
-		RateLabel:       "Yield %",
+		RateLabel:       "Coupon Rate %",
 		PlacementLabel:  "Trade / Settlement Date",
 		MaturityLabel:   "Maturity",
 		HideRationale:   true,
@@ -101,8 +105,6 @@ var orderCaptureSpecs = map[string]OrderCaptureSpec{
 				Hint:    "Whether the price below excludes accrued profit or already carries it."},
 			{Key: "price_pct_nominal", Label: "Price (% of nominal)", Type: "number",
 				Hint: "Per 100 of face, on the basis named above."},
-			{Key: "coupon_rate_pct", Label: "Coupon Rate %", Type: "number",
-				Hint: "The paper's own periodic profit rate."},
 			{Key: "coupon_frequency", Label: "Coupon Frequency", Type: "select",
 				Options: []string{"Semi-annual", "Annual", "Quarterly"}},
 			{Key: "day_count_basis", Label: "Day-Count Basis", Type: "select",

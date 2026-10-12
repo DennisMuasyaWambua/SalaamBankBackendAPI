@@ -173,6 +173,18 @@ func DeleteOrderHandler(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// SukukOrderDetailHandler GET /api/orders/{orderID}/sukuk — the pricing
+// breakdown behind one sukuk order: clean/dirty split, accrued profit, and
+// the coupon profile going forward.
+func SukukOrderDetailHandler(w http.ResponseWriter, r *http.Request) {
+	detail, err := services.GetSukukOrderDetail(chi.URLParam(r, "orderID"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, detail)
+}
+
 // AssetClassSummaryHandler GET /api/orders/asset-class-summary?class=Fixed+Deposit
 func AssetClassSummaryHandler(w http.ResponseWriter, r *http.Request) {
 	class := strings.TrimSpace(r.URL.Query().Get("class"))

@@ -362,7 +362,7 @@ accountingJournal:{title:'New Journal Entry',fields:[['Journal Number','text'],[
 };
 let formContext=null;
 /* Dynamic option lists: these read the live store, so once you add a client, property, etc. it becomes
-selectable everywhere it's referenced — no more fixed demo lists. /
+selectable everywhere it's referenced — no more fixed demo lists. */
 const dynamicSource={
 clients:()=>store.clients.map(x=>x.name).filter(Boolean),
 portfolios:()=>store.portfolios.map(x=>x.name).filter(Boolean),
@@ -427,15 +427,16 @@ return Math.round((B-A)/864e5);
 function skAddMonths(iso,n){const d=skUTC(iso),day=d.getUTCDate(),t=new Date(Date.UTC(d.getUTCFullYear(),d.getUTCMonth()+n,1)),dim=new Date(Date.UTC(t.getUTCFullYear(),t.getUTCMonth()+1,0)).getUTCDate();t.setUTCDate(Math.min(day,dim));return t.toISOString().slice(0,10)}
 /* One calculation engine for both pricing bases.
 Clean basis: Clean value = Face × Price/100 ; Dirty = Clean + Accrued
-Dirty basis: Dirty = Face × Price/100 ; Clean = Dirty − Accrued /
+Dirty basis: Dirty = Face × Price/100 ; Clean = Dirty − Accrued */
 function sukukCalc(v){
 const face=Number(v.face)||0,price=Number(v.price)||0,rate=Number(v.rate)||0,ppy=SK_PPY[v.freq]||2,basis=v.dayCount||'Actual/360',yr=basis==='Actual/365'?365:360;
 const days=(v.last&&v.trade)?skDays(v.last,v.trade,basis):0,ov=Number(v.override)||0;
-const accrued=ov>0?skR2(ov):skR2(facerate/100days/yr),pricing=v.pricing==='Dirty Price'?'Dirty Price':'Clean Price';
+const accrued=ov>0?skR2(ov):skR2(face*rate/100*days/yr);
+const pricing=v.pricing==='Dirty Price'?'Dirty Price':'Clean Price';
 let cleanVal,dirty;
-if(pricing==='Dirty Price'){dirty=skR2(faceprice/100);cleanVal=skR2(dirty-accrued)}else{cleanVal=skR2(faceprice/100);dirty=skR2(cleanVal+accrued)}
-const coupon=skR2(facerate/100/ppy);
-return {face,price,rate,ppy,basis,yr,days,accrued,override:ov>0,pricing,cleanVal,dirty,cleanPx:face?cleanVal/face100:0,dirtyPx:face?dirty/face100:0,coupon,own:skR2(coupon-accrued),monthly:skR2(facerate/100/12),annual:skR2(facerate/100),next:v.last?skAddMonths(v.last,12/ppy):'',last:v.last||'',trade:v.trade||'',ccy:v.ccy||'USD',buy:v.side!=='Sell'};
+if(pricing==='Dirty Price'){dirty=skR2(face*price/100);cleanVal=skR2(dirty-accrued);}else{cleanVal=skR2(face*price/100);dirty=skR2(cleanVal+accrued);}
+const coupon=skR2(face*rate/100/ppy);
+return {face,price,rate,ppy,basis,yr,days,accrued,override:ov>0,pricing,cleanVal,dirty,cleanPx:face?cleanVal/face*100:0,dirtyPx:face?dirty/face*100:0,coupon,own:skR2(coupon-accrued),monthly:skR2(face*rate/100/12),annual:skR2(face*rate/100),next:v.last?skAddMonths(v.last,12/ppy):'',last:v.last||'',trade:v.trade||'',ccy:v.ccy||'USD',buy:v.side!=='Sell'};
 }
 function skBreakdown(c){
 const m=x=>money(x,c.ccy),px=x=>String(+(x||0).toFixed(3)),L=(a,b,note)=>'<div class="metric-line"><span>'+a+(note?' <span class="muted">'+note+'</span>':'')+'</span><b>'+b+'</b></div>',ent='<span class="pill pb">entered</span>',der='<span class="pill pc">derived</span>',dirtyIn=c.pricing==='Dirty Price',side=c.buy?'Paid':'Received';
@@ -499,8 +500,19 @@ d.innerHTML='<div class="head2"><h3>'+skEsc(rec.issuer)+' · '+skEsc(rec.isin)+'
 function updateSukukKpis(){
 const vals=document.querySelectorAll('#sukuk .grid.g3 .value');if(vals.length<3)return;
 let face=0,inc=0,w=0;
-store.sukuk.forEach(r=>{const c=r.calc,f=store.currencies[c.ccy]||1,s=c.buy?1:-1;face+=sc.facef;inc+=sc.annualf;w+=sc.facef(Number(r.yield)||c.rate)});
-vals[0].textContent='KSh '+money(face);vals[1].textContent=face?(w/face).toFixed(2)+'%':'—';vals[2].textContent='KSh '+money(inc);
+store.sukuk.forEach(r=>{
+const c=r.calc||{};
+const f=store.currencies[c.ccy]||1;
+const nomineeFace=Number(c.face)||0;
+const annualIncome=Number(c.annual)||0;
+const yieldPct=Number(r.yield)||Number(c.rate)||0;
+face += nomineeFace * f;
+inc += annualIncome * f;
+w += yieldPct * nomineeFace;
+});
+vals[0].textContent='KSh '+money(face,'KES');
+vals[1].textContent=face?(w/face*100).toFixed(2)+'%':'—';
+vals[2].textContent='KSh '+money(inc,'KES');
 }
 function openAccountingForm(kind){const map={invoice:'accountingInvoice',receipt:'accountingReceipt',bill:'accountingBill',billpayment:'accountingBillPayment',deposit:'accountingDeposit',journal:'accountingJournal'};openForm(map[kind]||'accountingJournal');}
 function saveAccountingAction(type,v){
@@ -536,7 +548,7 @@ const tr=document.createElement('tr');
 tr.dataset.principal=Number(v['Principal'])||0;tr.dataset.rate=Number(v['Rate %'])||0;tr.dataset.ccy=ccy;
 tr.dataset.start=v['Start Date']||today();tr.dataset.maturity=v['Maturity Date']||today();
 const ref=v['Placement Reference']||nextId('fd','WD');
-tr.innerHTML='<td>'+ref+'</td><td>'+(v['Bank']||'—')+'</td><td>'+(v['Custodian']||'—')+(v['Custodian Account']?' · '+v['Custodian Account']:'')+'</td><td>'+ccy+' '+money(v['Principal'])+'</td><td>'+(v['Rate %']||0)+'%</td><td>'+(v['Start Date']||'—')+'</td><td>'+(v['Maturity Date']||'—')+'</td><td class="num fdProfit">—</td><td><button class="secondary" onclick="toast('Placement '+ref+' selected')">Review</button></td>';
+tr.innerHTML='<td>'+ref+'</td><td>'+(v['Bank']||'—')+'</td><td>'+(v['Custodian']||'—')+(v['Custodian Account']?' · '+v['Custodian Account']:'')+'</td><td>'+ccy+' '+money(v['Principal'])+'</td><td>'+(v['Rate %']||0)+'%</td><td>'+(v['Start Date']||'—')+'</td><td>'+(v['Maturity Date']||'—')+'</td><td class="num fdProfit">—</td><td><button class="secondary" onclick="toast(\'Placement '+ref+' selected\')">Review</button></td>';
 body.appendChild(tr);
 calcFDProfit();
 }
@@ -901,6 +913,12 @@ rc[1].className='card '+(B[1300]?'recon-break':'recon-ok');$$('b',rc[1]).forEach
 fill(tb('recon'),[['Custodian cash','Ledger '+M(B[1000]),F.cust+' statement '+M(B[1000]),'#0.00','Auto',F.cust+' Ops',P('g','Matched')],['Wakala FD principal','Ledger '+M(B[1250]),'Bank confirmation '+M(F.matured?0:F.P),'#0.00','Auto','Investments',P('g','Matched')],['Accrued profit','Accrual '+M(B[1300]),'Bank receipts '+M(0),'#'+fm(B[1300]),'Manual','Treasury',B[1300]?P('a','Timing'):P('g','Matched')],['Custody fee','Ledger '+M(ex),'Invoice '+M(ex),'#0.00','Auto','Fund Accountant',P('g','Matched')]]);
 renderFS(S,J,Po)}
 init();renderAll();
+Object.assign(window,{
+  toast, openForm, closeForm, submitForm, valuesFromForm, nextId, showAcc, openTxn, openReport, closeReport,
+  exportTable, exportStatementExcel, exportReportExcel, exportAudit, exportPpt, addAudit,
+  openAccountingForm, saveAccountingAction, addFixedDeposit, addSukuk, showSukukDetail,
+  openModuleSubTab, renderTabTable, contextActions, buildWorkspace, selectStage
+});
 })();
 </script>
 </body></html>

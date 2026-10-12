@@ -664,6 +664,10 @@ func registerOrderRoutes(r chi.Router) {
 		// whoever may read the blotter may read it.
 		r.With(auth.RequirePermission(services.PermOrdersRead)).
 			Get("/{orderID}/profit-schedule", handlers.FixedDepositProfitScheduleHandler)
+		// The pricing breakdown behind one sukuk order — what the investment
+		// universe opens into when a sukuk placement is clicked.
+		r.With(auth.RequirePermission(services.PermOrdersRead)).
+			Get("/{orderID}/sukuk", handlers.SukukOrderDetailHandler)
 
 		r.With(auth.RequirePermission(services.PermOrdersRead)).
 			Get("/{orderID}/documents", handlers.ListOrderDocumentsHandler)
