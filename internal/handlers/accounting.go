@@ -224,6 +224,20 @@ func TrialBalanceHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, trialBalance)
 }
 
+// AccountMovementsHandler GET /api/accounting/account-movements?from=&to= —
+// the chart of accounts with opening, debits, credits and closing against
+// each line for the range.
+func AccountMovementsHandler(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+
+	movements, err := services.BuildAccountMovements(query.Get("from"), query.Get("to"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, movements)
+}
+
 // ProfitAndLossHandler GET /api/accounting/profit-and-loss?from=&to=
 func ProfitAndLossHandler(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
