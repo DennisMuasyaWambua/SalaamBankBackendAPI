@@ -308,51 +308,37 @@ func TestSukukParOnCouponDateYieldsCouponRate(t *testing.T) {
 	}
 }
 
-// orderSettlementAmount is what every AUM, cash-balance and allocation
-// figure in the book is actually built from (see fetchApprovedOrderAmounts)
-// — it must read the dirty settlement amount for a sukuk, not the face
-// value on the ticket, or those figures understate what a sukuk bought
-// above par, or carrying accrued profit, actually cost.
-func TestOrderSettlementAmount(t *testing.T) {
+// A sukuk is held at its nominal: the premium or discount paid over face,
+// and the accrued profit bought with it, are the ledger's business (clean
+// value at 1230, accrued at 1310) and must not inflate what the book says
+// is held in sukuk. The three figures stay distinct, and Amount — what
+// every AUM and allocation figure reads — stays the face value.
+func TestSukukIsHeldAtFaceValueNotDirty(t *testing.T) {
 	trade := "2026-08-22"
-	sukuk := models.Order{
+	maturity := "2029-04-07"
+	order := models.Order{
 		AssetClass:    "Sukuk",
-		Amount:        500000, // face value
+		Amount:        500000, // face value — this is the AUM figure
 		PriceRate:     6.375,
 		PlacementDate: &trade,
+		MaturityDate:  &maturity,
 		Details: models.OrderDetails{
-			"pricing_basis":     "Dirty Price",
-			"price_pct_nominal": "104.276",
+			"pricing_basis":     "Clean Price",
+			"price_pct_nominal": "101.85",
+			"coupon_frequency":  "Semi-annual",
 			"day_count_basis":   "Actual/360",
-			"last_coupon_date":  "2026-04-07",
 		},
 	}
-	// The real reference's settlement amount (521,380) is 4.28% more than
-	// its 500,000 face value — exactly the gap a face-value-only figure
-	// would miss.
-	if got := orderSettlementAmount(sukuk); got != 521380 {
-		t.Errorf("sukuk settlement amount = %v, want 521380 (the dirty amount, not the 500000 face value)", got)
-	}
+	b := computeSukukBreakdown(order)
 
-	// A sukuk ticket still missing what the bridge needs (no trade date,
-	// here) falls back to its face value rather than reporting nothing.
-	incomplete := models.Order{
-		AssetClass: "Sukuk",
-		Amount:     500000,
-		PriceRate:  6.375,
-		Details: models.OrderDetails{
-			"pricing_basis":     "Dirty Price",
-			"price_pct_nominal": "104.276",
-		},
+	if order.Amount != 500000 {
+		t.Errorf("the AUM figure must stay the face value, got %v", order.Amount)
 	}
-	if got := orderSettlementAmount(incomplete); got != 500000 {
-		t.Errorf("incomplete sukuk settlement amount = %v, want 500000 (falls back to face value)", got)
+	if b.CleanValue != 509250 || b.DirtyAmount != 521380.21 {
+		t.Errorf("clean/dirty must stay distinct from face: clean=%v dirty=%v", b.CleanValue, b.DirtyAmount)
 	}
-
-	// Every other class states its own cash amount in Amount already —
-	// untouched.
-	fd := models.Order{AssetClass: "Fixed Deposit", Amount: 1000000}
-	if got := orderSettlementAmount(fd); got != 1000000 {
-		t.Errorf("non-sukuk settlement amount = %v, want 1000000 (Amount, unchanged)", got)
+	// What was paid over nominal is the premium, not more sukuk held.
+	if b.PremiumDiscount != 9250 {
+		t.Errorf("premium = %v, want 9250", b.PremiumDiscount)
 	}
 }

@@ -1,7 +1,5 @@
 package services
 
-import "fundmanagementbackend/internal/models"
-
 // The investment universe, drilled into one asset class: every approved
 // placement raised in it, which portfolio and client it belongs to, which
 // custodian holds it, and the total — converted to KES the same way every
@@ -56,9 +54,6 @@ type assetClassPlacementRow struct {
 	ClientID      string  `gorm:"column:client_id"`
 	CustodianID   string  `gorm:"column:custodian_id"`
 	Custodian     string  `gorm:"column:custodian"`
-	// A sukuk's own terms — read so its row can state its settlement
-	// amount rather than its face value; see orderSettlementAmount.
-	Details models.OrderDetails `gorm:"column:details"`
 }
 
 // AssetClassPlacements is every approved order raised in one asset class —
@@ -89,7 +84,7 @@ func AssetClassPlacements(assetClass string) (*AssetClassSummary, error) {
 	var rows []assetClassPlacementRow
 	err := DB.Table("orders").
 		Select("orders.id AS order_id, orders.instrument_id, orders.counterparty, orders.currency, "+
-			"orders.amount, orders.price_rate, orders.placement_date, orders.maturity_date, orders.details, "+
+			"orders.amount, orders.price_rate, orders.placement_date, orders.maturity_date, "+
 			"portfolios.id AS portfolio_id, portfolios.name AS portfolio_name, portfolios.client_id, "+
 			"COALESCE(portfolios.custodian_id, '') AS custodian_id, "+
 			"COALESCE(NULLIF(portfolios.custodian, ''), 'Unassigned') AS custodian").
@@ -112,19 +107,7 @@ func AssetClassPlacements(assetClass string) (*AssetClassSummary, error) {
 
 	summary := &AssetClassSummary{AssetClass: assetClass, Placements: make([]AssetClassPlacement, 0, len(rows))}
 	for _, row := range rows {
-		// A sukuk's own amount is its settlement (dirty) amount, not its
-		// face value — see orderSettlementAmount — so this row agrees with
-		// the register's own total (ListAssetClassesWithAmounts), built
-		// from the same function.
-		amount := orderSettlementAmount(models.Order{
-			AssetClass:    assetClass,
-			Amount:        row.Amount,
-			Currency:      row.Currency,
-			PriceRate:     row.PriceRate,
-			PlacementDate: row.PlacementDate,
-			Details:       row.Details,
-		})
-		amountKES := toUSD(amount, row.Currency, rates)
+		amountKES := toUSD(row.Amount, row.Currency, rates)
 		summary.TotalKES += amountKES
 		summary.Placements = append(summary.Placements, AssetClassPlacement{
 			OrderID:       row.OrderID,
@@ -137,7 +120,7 @@ func AssetClassPlacements(assetClass string) (*AssetClassSummary, error) {
 			CustodianID:   row.CustodianID,
 			Custodian:     row.Custodian,
 			Currency:      row.Currency,
-			Amount:        round2(amount),
+			Amount:        row.Amount,
 			AmountKES:     round2(amountKES),
 			PriceRate:     row.PriceRate,
 			PlacementDate: row.PlacementDate,
