@@ -228,3 +228,52 @@ func TestSukukBreakdownAgainstIndependentReference(t *testing.T) {
 		t.Errorf("stored counterpart_price_pct = %q, want \"101.850\"", got)
 	}
 }
+
+// orderSettlementAmount is what every AUM, cash-balance and allocation
+// figure in the book is actually built from (see fetchApprovedOrderAmounts)
+// — it must read the dirty settlement amount for a sukuk, not the face
+// value on the ticket, or those figures understate what a sukuk bought
+// above par, or carrying accrued profit, actually cost.
+func TestOrderSettlementAmount(t *testing.T) {
+	trade := "2026-08-22"
+	sukuk := models.Order{
+		AssetClass:    "Sukuk",
+		Amount:        500000, // face value
+		PriceRate:     6.375,
+		PlacementDate: &trade,
+		Details: models.OrderDetails{
+			"pricing_basis":     "Dirty Price",
+			"price_pct_nominal": "104.276",
+			"day_count_basis":   "Actual/360",
+			"last_coupon_date":  "2026-04-07",
+		},
+	}
+	// The real reference's settlement amount (521,380) is 4.28% more than
+	// its 500,000 face value — exactly the gap a face-value-only figure
+	// would miss.
+	if got := orderSettlementAmount(sukuk); got != 521380 {
+		t.Errorf("sukuk settlement amount = %v, want 521380 (the dirty amount, not the 500000 face value)", got)
+	}
+
+	// A sukuk ticket still missing what the bridge needs (no trade date,
+	// here) falls back to its face value rather than reporting nothing.
+	incomplete := models.Order{
+		AssetClass: "Sukuk",
+		Amount:     500000,
+		PriceRate:  6.375,
+		Details: models.OrderDetails{
+			"pricing_basis":     "Dirty Price",
+			"price_pct_nominal": "104.276",
+		},
+	}
+	if got := orderSettlementAmount(incomplete); got != 500000 {
+		t.Errorf("incomplete sukuk settlement amount = %v, want 500000 (falls back to face value)", got)
+	}
+
+	// Every other class states its own cash amount in Amount already —
+	// untouched.
+	fd := models.Order{AssetClass: "Fixed Deposit", Amount: 1000000}
+	if got := orderSettlementAmount(fd); got != 1000000 {
+		t.Errorf("non-sukuk settlement amount = %v, want 1000000 (Amount, unchanged)", got)
+	}
+}

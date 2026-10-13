@@ -32,18 +32,47 @@ type approvedOrderAmount struct {
 // fetchApprovedOrderAmounts is the book, or one portfolio's slice of it, in
 // its rawest useful shape: approved money, by class and by currency, not yet
 // converted or summed. Pass "" for the whole book.
+//
+// Summed in Go rather than in SQL: a sukuk's own row counts its settlement
+// (dirty) amount, not its face value — see orderSettlementAmount — and that
+// is a derivation SQL cannot do without duplicating the day-count business
+// logic there too. Every other class already states its own cash amount in
+// Amount, so this agrees with the old SUM(amount) for all of them; only a
+// sukuk's figure can differ from its face value.
 func fetchApprovedOrderAmounts(portfolioID string) ([]approvedOrderAmount, error) {
-	query := DB.Model(&models.Order{}).
-		Select("portfolio_id, COALESCE(NULLIF(asset_class, ''), 'Unclassified') AS asset_class, "+
-			"COALESCE(NULLIF(currency, ''), ?) AS currency, COALESCE(SUM(amount), 0) AS amount", baseCurrency).
-		Where("status = ?", OrderApproved).
-		Group("portfolio_id, asset_class, currency")
+	query := DB.Where("status = ?", OrderApproved)
 	if portfolioID != "" {
 		query = query.Where("portfolio_id = ?", portfolioID)
 	}
-	var rows []approvedOrderAmount
-	if err := query.Scan(&rows).Error; err != nil {
+	var orders []models.Order
+	if err := query.Find(&orders).Error; err != nil {
 		return nil, err
+	}
+
+	type key struct{ portfolioID, assetClass, currency string }
+	totals := map[key]float64{}
+	order := make([]key, 0, len(orders))
+	for _, each := range orders {
+		assetClass := each.AssetClass
+		if strings.TrimSpace(assetClass) == "" {
+			assetClass = "Unclassified"
+		}
+		currency := strings.TrimSpace(each.Currency)
+		if currency == "" {
+			currency = baseCurrency
+		}
+		k := key{each.PortfolioID, assetClass, currency}
+		if _, seen := totals[k]; !seen {
+			order = append(order, k)
+		}
+		totals[k] += orderSettlementAmount(each)
+	}
+
+	rows := make([]approvedOrderAmount, 0, len(order))
+	for _, k := range order {
+		rows = append(rows, approvedOrderAmount{
+			PortfolioID: k.portfolioID, AssetClass: k.assetClass, Currency: k.currency, Amount: round2(totals[k]),
+		})
 	}
 	return rows, nil
 }

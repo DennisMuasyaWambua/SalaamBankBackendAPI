@@ -333,19 +333,42 @@ func attachSukukCounterpartPrice(order *models.Order) {
 // yet carry what the derivation needs: a face value, a coupon rate, a
 // price, and both the last coupon and trade dates.
 func sukukCounterpartPricePct(order models.Order) (float64, bool) {
+	if !sukukPricingComplete(order) {
+		return 0, false
+	}
+	breakdown := computeSukukBreakdown(order)
+	if breakdown.PricingBasis == "Dirty Price" {
+		return breakdown.CleanPricePct, true
+	}
+	return breakdown.DirtyPricePct, true
+}
+
+// sukukPricingComplete reports whether an order carries everything the
+// clean/dirty bridge needs: a face value, a coupon rate, a price, and both
+// the last coupon and trade dates. Shared by sukukCounterpartPricePct and
+// orderSettlementAmount so both agree on when a ticket is priceable.
+func sukukPricingComplete(order models.Order) bool {
 	price := detailFloat(order.Details, "price_pct_nominal")
 	lastCoupon := order.Details["last_coupon_date"]
 	trade := ""
 	if order.PlacementDate != nil {
 		trade = *order.PlacementDate
 	}
-	if !(order.Amount > 0 && order.PriceRate > 0 && price > 0 && lastCoupon != "" && trade != "") {
-		return 0, false
-	}
+	return order.Amount > 0 && order.PriceRate > 0 && price > 0 && lastCoupon != "" && trade != ""
+}
 
-	breakdown := computeSukukBreakdown(order)
-	if breakdown.PricingBasis == "Dirty Price" {
-		return breakdown.CleanPricePct, true
+// orderSettlementAmount is the cash amount an order actually moves, in its
+// own currency — Amount for every class except sukuk. A sukuk's face value
+// is not what was paid for it: the dirty (settlement) amount — the clean
+// value plus whatever accrued profit changed hands — is, and the two can
+// differ meaningfully for paper bought other than at par or mid-coupon.
+// Falls back to the face value wherever a sukuk's own settlement amount
+// cannot yet be derived (an incomplete ticket missing a date or a price),
+// rather than dropping it from every AUM and allocation figure that reads
+// this.
+func orderSettlementAmount(order models.Order) float64 {
+	if !strings.EqualFold(strings.TrimSpace(order.AssetClass), "sukuk") || !sukukPricingComplete(order) {
+		return order.Amount
 	}
-	return breakdown.DirtyPricePct, true
+	return computeSukukBreakdown(order).DirtyAmount
 }
