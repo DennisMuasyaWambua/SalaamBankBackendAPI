@@ -34,6 +34,114 @@ func round3(value float64) float64 {
 	return math.Round(value*1000) / 1000
 }
 
+// sukukCouponSchedule is the coupon calendar either side of the trade:
+// the coupon date on or before it, and every coupon date after it through
+// maturity, in order. Dates are generated backwards from maturity — each
+// one measured from maturity rather than chained off the one before — so a
+// date clamped to a short month never drags the rest of the schedule with
+// it. A trade falling exactly on a coupon date takes that date as its last,
+// which leaves nothing accrued.
+func sukukCouponSchedule(maturity, trade string, ppy int) (string, []string) {
+	if maturity == "" || trade == "" || ppy <= 0 {
+		return "", nil
+	}
+	if _, err := time.Parse(dateLayout, maturity); err != nil {
+		return "", nil
+	}
+	if _, err := time.Parse(dateLayout, trade); err != nil {
+		return "", nil
+	}
+	step := 12 / ppy
+	if step <= 0 {
+		return "", nil
+	}
+
+	var after []string // newest first while collecting
+	last := ""
+	// Bounded: no sukuk runs for the centuries this many periods would be.
+	for k := 0; k < 2000; k++ {
+		current := maturity
+		if k > 0 {
+			current = sukukAddMonths(maturity, -step*k)
+			if current == "" {
+				break
+			}
+		}
+		if current <= trade {
+			last = current
+			break
+		}
+		after = append(after, current)
+	}
+
+	for i, j := 0, len(after)-1; i < j; i, j = i+1, j-1 {
+		after[i], after[j] = after[j], after[i]
+	}
+	return last, after
+}
+
+// sukukActualDays is the plain count of calendar days between two dates.
+func sukukActualDays(from, to string) int {
+	a, errA := time.Parse(dateLayout, from)
+	b, errB := time.Parse(dateLayout, to)
+	if errA != nil || errB != nil {
+		return 0
+	}
+	return int(b.Sub(a).Hours() / 24)
+}
+
+// sukukYieldToMaturity solves for the nominal annual yield, compounded at
+// the coupon frequency, that discounts every remaining coupon and the
+// principal back to the dirty amount actually paid:
+//
+//	dirty = Σ CFk / (1 + y/n)^(w + k)
+//
+// where w is the fraction of the current coupon period still to run. Solved
+// by bisection rather than a formula: price falls monotonically as yield
+// rises, so bracketing converges without needing a derivative, and a
+// bracket that does not hold reports nothing rather than a wrong number.
+func sukukYieldToMaturity(face, dirty, coupon float64, ppy int, trade, lastCoupon, nextCoupon string, remaining []string) float64 {
+	periods := len(remaining)
+	if periods == 0 || face <= 0 || dirty <= 0 || ppy <= 0 {
+		return 0
+	}
+	if trade == "" || lastCoupon == "" || nextCoupon == "" {
+		return 0
+	}
+	periodDays := sukukActualDays(lastCoupon, nextCoupon)
+	if periodDays <= 0 {
+		return 0
+	}
+	stub := float64(sukukActualDays(trade, nextCoupon)) / float64(periodDays)
+
+	priceAt := func(yield float64) float64 {
+		periodRate := yield / float64(ppy)
+		total := 0.0
+		for k := 0; k < periods; k++ {
+			flow := coupon
+			if k == periods-1 {
+				flow += face
+			}
+			total += flow / math.Pow(1+periodRate, stub+float64(k))
+		}
+		return total
+	}
+
+	low, high := -0.9, 1.0
+	if priceAt(low) < dirty || priceAt(high) > dirty {
+		return 0
+	}
+	for i := 0; i < 200; i++ {
+		mid := (low + high) / 2
+		if priceAt(mid) > dirty {
+			low = mid // priced too high, so the yield is higher than this
+		} else {
+			high = mid
+		}
+	}
+	return (low + high) / 2 * 100
+}
+
 // SukukBreakdown is the pricing sheet behind one sukuk order: what was
 // entered, and what follows from it.
 type SukukBreakdown struct {
@@ -51,6 +159,14 @@ type SukukBreakdown struct {
 	CleanValue        float64 `json:"clean_value"`
 	DirtyPricePct     float64 `json:"dirty_price_pct"`
 	DirtyAmount       float64 `json:"dirty_amount"`
+
+	// What the paper cost against its own nominal, and what it yields:
+	// the current yield on the clean value, and the yield to maturity that
+	// discounts every remaining coupon and the principal back to the dirty
+	// amount actually paid.
+	PremiumDiscount    float64 `json:"premium_discount"`
+	CurrentYieldPct    float64 `json:"current_yield_pct"`
+	YieldToMaturityPct float64 `json:"yield_to_maturity_pct"`
 
 	// Profit going forward, from the next coupon the holding earns.
 	FullCouponReceivable float64 `json:"full_coupon_receivable"`
@@ -174,10 +290,29 @@ func computeSukukBreakdown(order models.Order) SukukBreakdown {
 		yearBasis = 365
 	}
 
-	lastCoupon := details["last_coupon_date"]
 	trade := ""
 	if order.PlacementDate != nil {
-		trade = *order.PlacementDate
+		trade = normaliseDate(*order.PlacementDate)
+	}
+	maturity := ""
+	if order.MaturityDate != nil {
+		maturity = normaliseDate(*order.MaturityDate)
+	}
+
+	// Coupon dates are generated backwards from maturity, never rolled
+	// forward from the last one: measured from maturity the day of the
+	// month cannot drift, where a date clamped to a short month once (a
+	// 31st landing on the 30th) would carry that shift through every
+	// period after it. An entered last coupon date overrides the schedule,
+	// for paper whose own history does not line up with its maturity.
+	lastCoupon, remaining := sukukCouponSchedule(maturity, trade, ppy)
+	nextCoupon := ""
+	if len(remaining) > 0 {
+		nextCoupon = remaining[0]
+	}
+	if stated := strings.TrimSpace(details["last_coupon_date"]); stated != "" {
+		lastCoupon = stated
+		nextCoupon = sukukAddMonths(stated, 12/ppy)
 	}
 
 	days := 0
@@ -207,15 +342,21 @@ func computeSukukBreakdown(order models.Order) SukukBreakdown {
 		dirtyPricePct = dirty / face * 100
 	}
 
+	// The coupon is the fixed rate over the frequency, whatever the
+	// day-count basis says: that basis governs accrual between dates, not
+	// what the paper actually pays each period.
 	coupon := round2(face * rate / 100 / float64(ppy))
 	ownProfit := round2(coupon - accrued)
 	monthly := round2(face * rate / 100 / 12)
 	annual := round2(face * rate / 100)
+	premiumDiscount := round2(cleanValue - face)
 
-	nextCoupon := ""
-	if lastCoupon != "" {
-		nextCoupon = sukukAddMonths(lastCoupon, 12/ppy)
+	currentYield := 0.0
+	if cleanValue != 0 {
+		currentYield = round4(annual / cleanValue * 100)
 	}
+	yieldToMaturity := round4(sukukYieldToMaturity(
+		face, dirty, coupon, ppy, trade, lastCoupon, nextCoupon, remaining))
 
 	var warnings []string
 	if lastCoupon != "" && trade != "" && trade < lastCoupon {
@@ -245,6 +386,9 @@ func computeSukukBreakdown(order models.Order) SukukBreakdown {
 		CleanValue:           cleanValue,
 		DirtyPricePct:        round3(dirtyPricePct),
 		DirtyAmount:          dirty,
+		PremiumDiscount:      premiumDiscount,
+		CurrentYieldPct:      currentYield,
+		YieldToMaturityPct:   yieldToMaturity,
 		FullCouponReceivable: coupon,
 		AccruedRecovery:      accrued,
 		OwnProfitFirstPeriod: ownProfit,
@@ -287,7 +431,7 @@ func sukukDaysBetween(lastCoupon, trade, basis string) int {
 		months := int(b.Month()) - int(a.Month())
 		return years*360 + months*30 + (d2 - d1)
 	}
-	return int(b.Sub(a).Hours() / 24)
+	return sukukActualDays(lastCoupon, trade)
 }
 
 // sukukAddMonths is the next coupon date: the last one, rolled forward by
@@ -349,12 +493,17 @@ func sukukCounterpartPricePct(order models.Order) (float64, bool) {
 // orderSettlementAmount so both agree on when a ticket is priceable.
 func sukukPricingComplete(order models.Order) bool {
 	price := detailFloat(order.Details, "price_pct_nominal")
-	lastCoupon := order.Details["last_coupon_date"]
 	trade := ""
 	if order.PlacementDate != nil {
-		trade = *order.PlacementDate
+		trade = strings.TrimSpace(*order.PlacementDate)
 	}
-	return order.Amount > 0 && order.PriceRate > 0 && price > 0 && lastCoupon != "" && trade != ""
+	// Either end of the coupon calendar will do: a maturity date the
+	// schedule runs backwards from, or a last coupon date stated outright.
+	dated := strings.TrimSpace(order.Details["last_coupon_date"]) != ""
+	if !dated && order.MaturityDate != nil {
+		dated = strings.TrimSpace(*order.MaturityDate) != ""
+	}
+	return order.Amount > 0 && order.PriceRate > 0 && price > 0 && trade != "" && dated
 }
 
 // orderSettlementAmount is the cash amount an order actually moves, in its

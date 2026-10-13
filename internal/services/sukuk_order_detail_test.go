@@ -229,6 +229,85 @@ func TestSukukBreakdownAgainstIndependentReference(t *testing.T) {
 	}
 }
 
+// The spec's own worked example, entered the way the spec states it —
+// clean 101.85, with NO last coupon date given, so the whole coupon
+// calendar has to come backwards off the 7-Apr-2029 maturity: last
+// 7-Apr-2026, next 7-Oct-2026, 137 days accrued.
+func TestSukukSpecWorkedExampleFromMaturity(t *testing.T) {
+	trade := "2026-08-22"
+	maturity := "2029-04-07"
+	order := models.Order{
+		AssetClass:    "Sukuk",
+		Amount:        500000,
+		Currency:      "USD",
+		PriceRate:     6.375,
+		PlacementDate: &trade,
+		MaturityDate:  &maturity,
+		Details: models.OrderDetails{
+			"pricing_basis":     "Clean Price",
+			"price_pct_nominal": "101.85",
+			"coupon_frequency":  "Semi-annual",
+			"day_count_basis":   "Actual/360",
+		},
+	}
+	b := computeSukukBreakdown(order)
+
+	if b.LastCouponDate != "2026-04-07" {
+		t.Errorf("last coupon = %q, want 2026-04-07 (derived from maturity)", b.LastCouponDate)
+	}
+	if b.NextCouponDate != "2026-10-07" {
+		t.Errorf("next coupon = %q, want 2026-10-07 (derived from maturity)", b.NextCouponDate)
+	}
+
+	check := func(name string, got, want float64) {
+		if got != want {
+			t.Errorf("%s = %v, want %v", name, got, want)
+		}
+	}
+	check("DaysAccrued", float64(b.DaysAccrued), 137)
+	check("AccruedProfit", b.AccruedProfit, 12130.21)
+	check("CleanValue", b.CleanValue, 509250)
+	check("DirtyAmount", b.DirtyAmount, 521380.21)
+	check("CleanPricePct", b.CleanPricePct, 101.85)
+	check("DirtyPricePct", b.DirtyPricePct, 104.276)
+	check("PremiumDiscount", b.PremiumDiscount, 9250)
+	check("FullCouponReceivable", b.FullCouponReceivable, 15937.5)
+	check("OwnProfitFirstPeriod", b.OwnProfitFirstPeriod, 3807.29)
+	check("SteadyStateMonthly", b.SteadyStateMonthly, 2656.25)
+	check("AnnualCouponIncome", b.AnnualCouponIncome, 31875)
+	check("CurrentYieldPct", b.CurrentYieldPct, 6.2592)
+
+	check("YieldToMaturityPct", b.YieldToMaturityPct, 5.5878)
+}
+
+// A trade falling exactly on a coupon date takes that date as its last and
+// accrues nothing; par paper bought then must yield its own coupon rate.
+func TestSukukParOnCouponDateYieldsCouponRate(t *testing.T) {
+	trade := "2027-04-07"
+	maturity := "2029-04-07"
+	order := models.Order{
+		AssetClass:    "Sukuk",
+		Amount:        500000,
+		Currency:      "USD",
+		PriceRate:     6.375,
+		PlacementDate: &trade,
+		MaturityDate:  &maturity,
+		Details: models.OrderDetails{
+			"pricing_basis":     "Clean Price",
+			"price_pct_nominal": "100",
+			"coupon_frequency":  "Semi-annual",
+			"day_count_basis":   "Actual/360",
+		},
+	}
+	b := computeSukukBreakdown(order)
+	if b.DaysAccrued != 0 || b.AccruedProfit != 0 {
+		t.Errorf("on a coupon date nothing is accrued: days=%v accrued=%v", b.DaysAccrued, b.AccruedProfit)
+	}
+	if diff := b.YieldToMaturityPct - 6.375; diff > 0.01 || diff < -0.01 {
+		t.Errorf("par on a coupon date must yield the coupon rate, got %v", b.YieldToMaturityPct)
+	}
+}
+
 // orderSettlementAmount is what every AUM, cash-balance and allocation
 // figure in the book is actually built from (see fetchApprovedOrderAmounts)
 // — it must read the dirty settlement amount for a sukuk, not the face
