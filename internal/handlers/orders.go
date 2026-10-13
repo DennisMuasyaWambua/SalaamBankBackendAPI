@@ -131,7 +131,18 @@ func LiquidateOrderHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	order, err := services.LiquidateOrder(actor, chi.URLParam(r, "orderID"))
+	var input struct {
+		EffectiveDate string `json:"effective_date"`
+	}
+	// The effective date is optional — a bare liquidation dates itself today.
+	if r.ContentLength > 0 {
+		if err := decode(r, &input); err != nil {
+			writeError(w, err)
+			return
+		}
+	}
+
+	order, err := services.LiquidateOrder(actor, chi.URLParam(r, "orderID"), input.EffectiveDate)
 	if err != nil {
 		writeError(w, err)
 		return

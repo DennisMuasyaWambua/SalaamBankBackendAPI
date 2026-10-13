@@ -427,7 +427,19 @@ func RolloverOrder(actor *models.User, orderID string, input RolloverInput) (*mo
 	}
 	successor.RolloverOfID = &order.ID
 
-	now := time.Now()
+	// The successor's own start date is also the day the rollover is dated:
+	// the matured leg's profit is credited as of the same moment the new
+	// one begins, not whatever day the desk happened to click the button.
+	// Unlike a liquidation this is not refused for falling in the past — a
+	// rollover ordinarily follows its own placement's maturity date, which
+	// has usually already passed by the time the desk gets to processing
+	// it, and crediting profit only up to that date (not up to today) is
+	// the correct figure: nothing accrues past a placement's own maturity.
+	effectiveDate, err := resolveAsOf(*successor.PlacementDate)
+	if err != nil {
+		return nil, err
+	}
+
 	if err := DB.Transaction(func(tx *gorm.DB) error {
 		if err := insertApprovedOrder(tx, actor, successor); err != nil {
 			return err
@@ -436,7 +448,7 @@ func RolloverOrder(actor *models.User, orderID string, input RolloverInput) (*mo
 			Update("status", OrderRolledOver).Error; err != nil {
 			return err
 		}
-		_, err := postFixedDepositProfitReceived(tx, actor, *order, now)
+		_, err := postFixedDepositProfitReceived(tx, actor, *order, effectiveDate)
 		return err
 	}); err != nil {
 		return nil, err
@@ -454,7 +466,12 @@ func RolloverOrder(actor *models.User, orderID string, input RolloverInput) (*mo
 // worked out fresh from what is still Approved, so nothing else needs to
 // change for the balance to move. Irreversible: once liquidated, a placement
 // is not reopened, only rolled over or raised afresh.
-func LiquidateOrder(actor *models.User, orderID string) (*models.Order, error) {
+//
+// effectiveDate is the day the cash-out is dated — today if left blank, or
+// any other day, past or future: it decides how much profit has accrued to
+// be credited alongside it, the same as a rollover's own placement date
+// does for the leg it closes out.
+func LiquidateOrder(actor *models.User, orderID string, effectiveDate string) (*models.Order, error) {
 	order, err := getOrder(orderID)
 	if err != nil {
 		return nil, err
@@ -466,13 +483,17 @@ func LiquidateOrder(actor *models.User, orderID string) (*models.Order, error) {
 		return nil, Conflict("This placement is not open, so there is nothing to liquidate")
 	}
 
-	now := time.Now()
+	asOf, err := resolveAsOf(effectiveDate)
+	if err != nil {
+		return nil, err
+	}
+
 	if err := DB.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Model(&models.Order{}).Where("id = ?", order.ID).
 			Update("status", OrderLiquidated).Error; err != nil {
 			return err
 		}
-		_, err := postFixedDepositProfitReceived(tx, actor, *order, now)
+		_, err := postFixedDepositProfitReceived(tx, actor, *order, asOf)
 		return err
 	}); err != nil {
 		return nil, err
@@ -480,7 +501,7 @@ func LiquidateOrder(actor *models.User, orderID string) (*models.Order, error) {
 	order.Status = OrderLiquidated
 
 	RecordAudit(actor, AuditModuleOrders, "Liquidated placement", placementLabel(*order),
-		fmt.Sprintf("%.2f %s freed to cash", order.Amount, order.Currency))
+		fmt.Sprintf("%.2f %s freed to cash, effective %s", order.Amount, order.Currency, asOf.Format(dateLayout)))
 	return order, nil
 }
 
