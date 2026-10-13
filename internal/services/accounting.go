@@ -70,45 +70,24 @@ const (
 	// Client Trust Funds (2100 group) — one account per client;
 	// clientFundsAccount provisions and resolves them.
 	AccClientTrustFundsGroup = "2100"
-	// Client Profits (2200 group) — again one account per client, kept
-	// apart from the capital above so a statement can say what a client put
-	// in and what it earned without the two blurring together.
-	AccClientProfitsGroup = "2200"
 
 	// Payables & Accruals (2300 group).
 	AccPayables = "2310"
-	// What the monthly fixed-deposit routine owes onward out of custody:
-	// the firm's own profit-share, the custodian's fee with the duty and
-	// VAT on it, and the second withholding owed to the revenue authority.
-	AccFundMgmtFeePayable         = "2320"
-	AccCustodyFeePayable          = "2330"
-	AccFinalWithholdingTaxPayable = "2360"
 
 	// Fund Equity (3100 group).
 	AccRetainedEarnings = "3110"
 
 	// Investment Income (4100 group) / Other Income (4200 group).
-	AccFixedDepositIncome = "4110"
-	AccRentalIncome       = "4130"
+	AccRentalIncome = "4130"
 	// No generic "fee income" line exists in the firm's chart — billing flows
 	// not tied to a specific asset class default to Other Income.
 	AccFeeIncome = "4220"
-	// The firm's own share of a placement's profit, in its own books — the
-	// mirror of the 5110 expense in the fund's.
-	AccFixedDepositMgmtFeeIncome = "4810"
 
 	// Fund Management Costs (5100 group) / Other Expenses (5300 group).
 	// Neither a general operating expense nor a property expense has its own
 	// line in the firm's chart; both default to Other Expenses.
-	AccFixedDepositMgmtFee = "5110"
-	AccOperatingExpenses   = "5310"
-	AccPropertyExpenses    = "5310"
-
-	// Taxes & custody costs (5200 group), carved out of a placement's gross
-	// profit each month.
-	AccWithholdingTaxAtSource = "5210"
-	AccWithholdingTaxFinal    = "5220"
-	AccCustodyFeeExpense      = "5230"
+	AccOperatingExpenses = "5310"
+	AccPropertyExpenses  = "5310"
 )
 
 // baseCurrency is the reporting currency. Every journal entry is written in it;
@@ -247,20 +226,12 @@ func cashAccountFor(custodianName, currency string) (string, error) {
 // is what creates their account, named after them, in the next free code
 // under the group.
 func clientFundsAccount(clientID string) (string, error) {
-	return clientAccountUnder(AccClientTrustFundsGroup, "Client Trust Funds — ", clientID)
-}
-
-// clientAccountUnder is the shared half of that: find the client's own
-// account under a group, or open one named after them in the next free code
-// beneath it. Both the capital a client places (2100) and the profit it
-// earns (2200) are kept this way, one account per client per group.
-func clientAccountUnder(groupCode, namePrefix, clientID string) (string, error) {
 	if clientID == "" {
-		return "", BadRequest("A client is required to resolve its own ledger account")
+		return "", BadRequest("A client is required to resolve its trust funds account")
 	}
 
 	var existing models.LedgerAccount
-	err := DB.Where("parent_code = ? AND client_id = ?", groupCode, clientID).
+	err := DB.Where("parent_code = ? AND client_id = ?", AccClientTrustFundsGroup, clientID).
 		First(&existing).Error
 	if err == nil {
 		return existing.Code, nil
@@ -275,14 +246,14 @@ func clientAccountUnder(groupCode, namePrefix, clientID string) (string, error) 
 	}
 	name := clientDisplayName(*profile)
 
-	code, err := nextAccountCode(groupCode)
+	code, err := nextAccountCode(AccClientTrustFundsGroup)
 	if err != nil {
 		return "", err
 	}
 
 	account := models.LedgerAccount{
-		Code: code, Name: namePrefix + name, Type: models.AccountLiability,
-		Level: models.AccountLevelAccount, ParentCode: groupCode,
+		Code: code, Name: "Client Trust Funds — " + name, Type: models.AccountLiability,
+		Level: models.AccountLevelAccount, ParentCode: AccClientTrustFundsGroup,
 		NormalBalance: models.NormalBalanceCredit, Statement: models.StatementBalanceSheet,
 		Currency: "MULTI", ClientID: &clientID, IsActive: true, CreatedAt: time.Now(),
 	}

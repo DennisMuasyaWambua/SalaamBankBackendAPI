@@ -184,33 +184,6 @@ func DeleteOrderHandler(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// AccrueFixedDepositProfitHandler recognises one month of a placement's
-// profit — what it earned and everything carved out of it — before any cash
-// moves. Safe to call again on a month already accrued.
-// POST /api/orders/{orderID}/accrue  {"period":"2026-01"}
-func AccrueFixedDepositProfitHandler(w http.ResponseWriter, r *http.Request) {
-	actor, err := currentUser(r)
-	if err != nil {
-		writeError(w, err)
-		return
-	}
-
-	var input struct {
-		Period string `json:"period"`
-	}
-	if err := decode(r, &input); err != nil {
-		writeError(w, err)
-		return
-	}
-
-	result, err := services.AccrueFixedDepositProfit(actor, chi.URLParam(r, "orderID"), input.Period)
-	if err != nil {
-		writeError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, result)
-}
-
 // SukukOrderDetailHandler GET /api/orders/{orderID}/sukuk — the pricing
 // breakdown behind one sukuk order: clean/dirty split, accrued profit, and
 // the coupon profile going forward.

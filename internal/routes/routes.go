@@ -124,7 +124,6 @@ func registerAccountingRoutes(r chi.Router) {
 		r.With(read).Get("/investments", handlers.InvestmentAccountingHandler)
 		r.With(read).Get("/journal", handlers.GeneralLedgerHandler)
 		r.With(read).Get("/trial-balance", handlers.TrialBalanceHandler)
-		r.With(read).Get("/account-movements", handlers.AccountMovementsHandler)
 		r.With(read).Get("/profit-and-loss", handlers.ProfitAndLossHandler)
 		r.With(read).Get("/balance-sheet", handlers.BalanceSheetHandler)
 		r.With(read).Get("/reconciliation", handlers.AccountingReconciliationHandler)
@@ -655,10 +654,6 @@ func registerOrderRoutes(r chi.Router) {
 		// it out — the same authority as the two above.
 		r.With(auth.RequirePermission(services.PermOrdersCreate)).
 			Post("/{orderID}/push-profit", handlers.PushFixedDepositProfitHandler)
-		// Recognising a month's profit in the ledger, which is a posting
-		// rather than a movement of the placement itself.
-		r.With(auth.RequirePermission(services.PermAccountingPost)).
-			Post("/{orderID}/accrue", handlers.AccrueFixedDepositProfitHandler)
 		// Stricter than reject: removes the record entirely rather than
 		// leaving it on file with a decision against it.
 		r.With(auth.RequirePermission(services.PermOrdersApprove)).
