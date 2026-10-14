@@ -69,6 +69,8 @@ func main() {
 	services.EnsureAssetClassesSeeded()
 	// Catches up a deployment seeded before the class was renamed.
 	services.RenameCashAssetClass()
+	// Catches up a deployment seeded before Private Credit existed.
+	services.EnsureAssetClassesBackfilled()
 	// The customer AML/CFT/CPF risk grid, laid down from the firm's
 	// assessment template and thereafter retuned by the risk desk.
 	services.EnsureAmlRiskFactorsSeeded()

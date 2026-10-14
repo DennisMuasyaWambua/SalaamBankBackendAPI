@@ -37,6 +37,16 @@ var defaultAssetClasses = []models.AssetClass{
 		Description: "Income-producing real estate held by the fund."},
 	{Code: "EQUITY", Name: "Equity", MinPct: 0, TargetPct: 0, MaxPct: 20, SortOrder: 6,
 		Description: "Screened Shariah-compliant listed equity."},
+	// Added after the universe above was first seeded, so it carries no
+	// strategic target of its own: giving it one here would retroactively
+	// change what every fund's 100% allocation is read against, which is a
+	// call for whoever owns the IPS to make, not a default to assume.
+	// EnsureAssetClassesBackfilled adds this to a deployment seeded before it
+	// existed; the name must match privateCreditAssetClass exactly, since the
+	// book-wide total only finds an order by matching this class's name
+	// against it — see the equivalent note on WAKALA_FD above.
+	{Code: "PRIVATE_CREDIT", Name: "Private Credit", MinPct: 0, TargetPct: 0, MaxPct: 20, SortOrder: 7,
+		Description: "Financing facilities (Murabaha, Ijara, Musharakah and similar structures) written against client portfolios."},
 }
 
 // EnsureAssetClassesSeeded creates the universe on a fresh install.
@@ -54,6 +64,44 @@ func EnsureAssetClassesSeeded() {
 	if err := DB.Create(&rows).Error; err != nil {
 		return
 	}
+}
+
+// EnsureAssetClassesBackfilled adds a class introduced after a deployment's
+// universe was first seeded — a no-op everywhere that class already exists,
+// by Code, which is the one field SaveAssetClass never lets change (see
+// isCashAssetClass). Checked by Code rather than Name so a deployment that
+// has already renamed the class locally is left alone.
+//
+// Only runs for classes this function explicitly lists — adding a row here
+// is adding a specific class, not catching the whole seed up, since a
+// deployment may have deliberately deleted one of the originals.
+func EnsureAssetClassesBackfilled() {
+	for _, code := range []string{"PRIVATE_CREDIT"} {
+		var existing models.AssetClass
+		err := DB.Where("code = ?", code).First(&existing).Error
+		if err == nil {
+			continue
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			continue
+		}
+		class, found := findDefaultAssetClass(code)
+		if !found {
+			continue
+		}
+		class.ID = uuid.NewString()
+		class.Active = true
+		DB.Create(&class)
+	}
+}
+
+func findDefaultAssetClass(code string) (models.AssetClass, bool) {
+	for _, class := range defaultAssetClasses {
+		if class.Code == code {
+			return class, true
+		}
+	}
+	return models.AssetClass{}, false
 }
 
 // isCashAssetClass reports whether a class is literally the book's cash —
