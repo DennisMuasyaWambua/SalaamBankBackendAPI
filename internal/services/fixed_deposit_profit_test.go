@@ -368,14 +368,20 @@ func TestNextUnpushedMonthMovesExactlyOneMonthAtATime(t *testing.T) {
 
 	pushed := 0.0
 	for i, want := range amounts {
-		got, period := nextUnpushedMonth(months, pushed)
-		if got != want {
-			t.Fatalf("push %d: amount = %.2f, want %.2f (month %d's own figure, not a running total)", i+1, got, want, i+1)
+		got := nextUnpushedMonth(months, pushed)
+		if got.Amount != want {
+			t.Fatalf("push %d: amount = %.2f, want %.2f (month %d's own figure, not a running total)", i+1, got.Amount, want, i+1)
 		}
-		if period != months[i].Period {
-			t.Errorf("push %d: period = %q, want %q", i+1, period, months[i].Period)
+		if got.Period != months[i].Period {
+			t.Errorf("push %d: period = %q, want %q", i+1, got.Period, months[i].Period)
 		}
-		pushed = round2(pushed + got)
+		// The months a push names are what gets accrued, so a one-month push
+		// must name exactly the month its amount came from — anything else
+		// would accrue a different period than it collects.
+		if len(got.Months) != 1 || got.Months[0].Period != months[i].Period {
+			t.Errorf("push %d: selected %d month(s), want exactly %s", i+1, len(got.Months), months[i].Period)
+		}
+		pushed = round2(pushed + got.Amount)
 	}
 }
 
@@ -383,22 +389,60 @@ func TestNextUnpushedMonthFindsNothingOnceEveryElapsedMonthIsPushed(t *testing.T
 	months := exampleMonths(t)
 	total := allUnpushedProfit(months, 0)
 
-	got, period := nextUnpushedMonth(months, total)
-	if got != 0 || period != "" {
-		t.Errorf("fully pushed = (%.2f, %q), want (0, \"\")", got, period)
+	got := nextUnpushedMonth(months, total.Amount)
+	if got.Amount != 0 || got.Period != "" || len(got.Months) != 0 {
+		t.Errorf("fully pushed = (%.2f, %q, %d months), want (0, \"\", 0)",
+			got.Amount, got.Period, len(got.Months))
 	}
 }
 
-// A push that landed off a month boundary — which should never happen in
-// practice, since every push stops at one — must not be read as "nothing
-// pushed yet" and hand back a month already covered.
+// A push that landed off a month boundary — which happens only where a
+// placement's terms were edited after one — must still name the month it
+// fell inside rather than skipping to the next, and must collect only the
+// part of it not already collected rather than the whole month again.
 func TestNextUnpushedMonthIsNotFooledByAFractionOfTheFirstMonth(t *testing.T) {
 	months := exampleMonths(t)
 	amounts := elapsedAmounts(t)
 
-	got, _ := nextUnpushedMonth(months, amounts[0]/2)
-	if got != amounts[0] {
-		t.Errorf("mid-month pushed figure = %.2f, want the first month's own %.2f again, not the second month's", got, amounts[0])
+	half := round2(amounts[0] / 2)
+	got := nextUnpushedMonth(months, half)
+
+	if len(got.Months) != 1 || got.Months[0].Period != months[0].Period {
+		t.Fatalf("mid-month: named %d month(s), want the first one it fell inside", len(got.Months))
+	}
+	// The month accrues whole — its income was earned either way — but only
+	// the uncollected half is collected.
+	if want := round2(amounts[0] - half); got.Amount != want {
+		t.Errorf("mid-month collects %.2f, want the remaining %.2f, not the whole %.2f again",
+			got.Amount, want, amounts[0])
+	}
+	if got.Months[0].AmountReceivable != amounts[0] {
+		t.Errorf("the month named carries %.2f, want its whole %.2f to accrue",
+			got.Months[0].AmountReceivable, amounts[0])
+	}
+}
+
+// The same off-boundary case over a backlog: the whole run of months is
+// named, and the part already collected is taken off once rather than the
+// backlog being over-collected by it.
+func TestAllUnpushedProfitDiscountsAFractionAlreadyCollected(t *testing.T) {
+	months := exampleMonths(t)
+	amounts := elapsedAmounts(t)
+
+	whole := 0.0
+	for _, amount := range amounts {
+		whole = round2(whole + amount)
+	}
+
+	half := round2(amounts[0] / 2)
+	got := allUnpushedProfit(months, half)
+
+	if len(got.Months) != len(amounts) {
+		t.Errorf("named %d month(s), want all %d still owed in whole or part",
+			len(got.Months), len(amounts))
+	}
+	if want := round2(whole - half); got.Amount != want {
+		t.Errorf("backlog collects %.2f, want %.2f", got.Amount, want)
 	}
 }
 
@@ -410,19 +454,60 @@ func TestAllUnpushedProfitSumsEveryElapsedMonthNotYetPushed(t *testing.T) {
 	for _, amount := range amounts {
 		want = round2(want + amount)
 	}
-	if got := allUnpushedProfit(months, 0); got != want {
-		t.Errorf("nothing pushed yet: total = %.2f, want %.2f", got, want)
+	if got := allUnpushedProfit(months, 0); got.Amount != want {
+		t.Errorf("nothing pushed yet: total = %.2f, want %.2f", got.Amount, want)
 	}
 
-	// Already level with the first two months: only the rest is still owed.
+	// Already level with the first two months: only the rest is still owed,
+	// and only the rest is named — the two already pushed must not be accrued
+	// a second time.
 	already := round2(amounts[0] + amounts[1])
-	if got := allUnpushedProfit(months, already); got != round2(want-already) {
-		t.Errorf("partly pushed: remaining = %.2f, want %.2f", got, round2(want-already))
+	got := allUnpushedProfit(months, already)
+	if got.Amount != round2(want-already) {
+		t.Errorf("partly pushed: remaining = %.2f, want %.2f", got.Amount, round2(want-already))
+	}
+	if len(got.Months) != len(amounts)-2 {
+		t.Errorf("partly pushed: named %d month(s), want %d", len(got.Months), len(amounts)-2)
+	}
+	for _, month := range got.Months {
+		if month.Period == months[0].Period || month.Period == months[1].Period {
+			t.Errorf("partly pushed: named %s, which was already pushed", month.Period)
+		}
 	}
 
 	// Fully level: nothing left.
-	if got := allUnpushedProfit(months, want); got != 0 {
-		t.Errorf("fully pushed: remaining = %.2f, want 0", got)
+	if got := allUnpushedProfit(months, want); got.Amount != 0 || len(got.Months) != 0 {
+		t.Errorf("fully pushed: remaining = %.2f over %d month(s), want 0 over 0",
+			got.Amount, len(got.Months))
+	}
+}
+
+// Over the ordinary run of pushes — every one of which stops on a month
+// boundary — the amount a selection carries is exactly the months it names,
+// added up: the accrual is posted from the months and the cash leg from the
+// amount, and the two meet on Accrued Income, so any drift between them
+// would leave that account holding a residue forever. The off-boundary case
+// is the deliberate exception, covered above.
+func TestSelectionAmountAlwaysEqualsTheMonthsItNames(t *testing.T) {
+	months := exampleMonths(t)
+	amounts := elapsedAmounts(t)
+
+	pushed := 0.0
+	for range amounts {
+		for _, selection := range []profitSelection{
+			nextUnpushedMonth(months, pushed),
+			allUnpushedProfit(months, pushed),
+		} {
+			summed := 0.0
+			for _, month := range selection.Months {
+				summed = round2(summed + month.AmountReceivable)
+			}
+			if summed != selection.Amount {
+				t.Fatalf("at %.2f pushed: selection says %.2f but its months add to %.2f",
+					pushed, selection.Amount, summed)
+			}
+		}
+		pushed = round2(pushed + nextUnpushedMonth(months, pushed).Amount)
 	}
 }
 
@@ -432,15 +517,15 @@ func TestAllUnpushedProfitSumsEveryElapsedMonthNotYetPushed(t *testing.T) {
 // agreeing with each other.
 func TestPushingEveryMonthInTurnAddsUpToAllUnpushedProfit(t *testing.T) {
 	months := exampleMonths(t)
-	want := allUnpushedProfit(months, 0)
+	want := allUnpushedProfit(months, 0).Amount
 
 	pushed := 0.0
 	for {
-		amount, _ := nextUnpushedMonth(months, pushed)
-		if amount == 0 {
+		next := nextUnpushedMonth(months, pushed)
+		if next.Amount == 0 {
 			break
 		}
-		pushed = round2(pushed + amount)
+		pushed = round2(pushed + next.Amount)
 	}
 	if pushed != want {
 		t.Errorf("summed one month at a time = %.2f, want %.2f (allUnpushedProfit from a standing start)", pushed, want)
@@ -468,12 +553,12 @@ func TestMarkPushedMonthsAgreesWithNextUnpushedMonth(t *testing.T) {
 			}
 		}
 
-		next, period := nextUnpushedMonth(months, pushed)
-		if next != amounts[i] || period != months[i].Period {
+		next := nextUnpushedMonth(months, pushed)
+		if next.Amount != amounts[i] || next.Period != months[i].Period {
 			t.Fatalf("after %d push(es): next = (%.2f, %q), want (%.2f, %q)",
-				i, next, period, amounts[i], months[i].Period)
+				i, next.Amount, next.Period, amounts[i], months[i].Period)
 		}
-		pushed = round2(pushed + next)
+		pushed = round2(pushed + next.Amount)
 	}
 
 	// Every elapsed month pushed: all of them read Pushed, and none left

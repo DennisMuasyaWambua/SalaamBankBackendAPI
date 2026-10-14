@@ -505,10 +505,18 @@ func LiquidateOrder(actor *models.User, orderID string, effectiveDate string) (*
 	return order, nil
 }
 
-// pushFixedDepositProfit posts the cash leg of a fixed deposit's profit —
-// what the bank actually paid out, net of the withholding it deducts at
-// source — against its portfolio's custody account. Run inside the
-// caller's own transaction, so a push is never left half done.
+// pushFixedDepositProfit books a fixed deposit's profit in full: first the
+// accrual for each month being pushed — the income it earned, the tax and
+// fees carved off it, the manager's share of what is left — then the cash
+// leg, what the bank actually paid out net of the withholding it deducts at
+// source, against its portfolio's custody account. Run inside the caller's
+// own transaction, so a push is never left half done.
+//
+// The two halves meet on Accrued Income: the accrual raises the receivable,
+// the cash leg clears it. They are posted together, against exactly the
+// months the selector names, so the receivable can never be cleared without
+// having been raised — which is what left Accrued Income holding a credit
+// balance for as long as only the cash half was posted.
 //
 // How much is pushed is entirely the selector's call: nextUnpushedMonth
 // moves one month, allUnpushedProfit moves however many months are left
@@ -520,20 +528,23 @@ func LiquidateOrder(actor *models.User, orderID string, effectiveDate string) (*
 // not an error, when the selector finds nothing new to push.
 func pushFixedDepositProfit(tx *gorm.DB, actor *models.User, order models.Order, asOf time.Time,
 	narrate func(period string) string,
-	selectAmount func(months []ProfitScheduleMonth, pushedToDate float64) (amount float64, period string)) (float64, error) {
+	selectMonths func(months []ProfitScheduleMonth, pushedToDate float64) profitSelection) (float64, error) {
 
 	schedule, err := FixedDepositProfitScheduleFor(order.ID, asOf.Format(dateLayout))
 	if err != nil {
 		return 0, err
 	}
-	delta, period := selectAmount(schedule.Months, order.ProfitReceivedToDate)
-	delta = round2(delta)
+	selection := selectMonths(schedule.Months, order.ProfitReceivedToDate)
+	delta := round2(selection.Amount)
 	if delta <= 0 {
 		return 0, nil
 	}
 
-	narration := narrate(period)
+	narration := narrate(selection.Period)
 
+	if err := accrueScheduledProfit(tx, actor.ID, order, schedule.ClientID, selection.Months); err != nil {
+		return 0, err
+	}
 	if err := recordProfitReceivedJournal(tx, actor.ID, order.PortfolioID, schedule.ClientID, order.ID,
 		asOf.Format(dateLayout), delta, schedule.Currency, narration); err != nil {
 		return 0, err
@@ -558,9 +569,7 @@ func postFixedDepositProfitReceived(tx *gorm.DB, actor *models.User, order model
 			return fmt.Sprintf("Profit received on %s, net of withholding tax deducted at source",
 				placementLabel(order))
 		},
-		func(months []ProfitScheduleMonth, pushedToDate float64) (float64, string) {
-			return allUnpushedProfit(months, pushedToDate), ""
-		})
+		allUnpushedProfit)
 }
 
 // pushOneMonthFixedDepositProfit pushes exactly the next unpushed month's

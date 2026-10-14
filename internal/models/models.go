@@ -426,6 +426,16 @@ type Order struct {
 	// credited twice. See postFixedDepositProfitReceived.
 	ProfitReceivedToDate float64 `gorm:"type:decimal(18,2);not null;default:0" json:"profit_received_to_date"`
 
+	// How much of a financing facility's principal has actually been repaid,
+	// in the order's own currency, cumulatively over its term — the profit
+	// half of the same repayments advances ProfitReceivedToDate above. The
+	// two are tracked apart because only this one runs the facility's
+	// receivable down: profit is income, principal is the money coming back.
+	// Always the facility's own amount less this, never a figure recomputed
+	// from the schedule, so a repayment is never collected twice. See
+	// RecordPrivateFinancingRepayment.
+	PrincipalRepaidToDate float64 `gorm:"type:decimal(18,2);not null;default:0" json:"principal_repaid_to_date"`
+
 	// Relations
 	Approval ApprovalRequest `gorm:"foreignKey:ReferenceID" json:"approval,omitempty"`
 }

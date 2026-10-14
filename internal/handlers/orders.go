@@ -170,6 +170,97 @@ func PushFixedDepositProfitHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, result)
 }
 
+// PrivateFinancingScheduleHandler is one facility's repayment schedule —
+// what it amortises on, and what has already been collected against it.
+// GET /api/orders/{orderID}/repayment-schedule?as_of=YYYY-MM-DD
+func PrivateFinancingScheduleHandler(w http.ResponseWriter, r *http.Request) {
+	schedule, err := services.PrivateFinancingScheduleFor(
+		chi.URLParam(r, "orderID"), r.URL.Query().Get("as_of"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, schedule)
+}
+
+// RecordPrivateFinancingRepaymentHandler collects the next repayment now due
+// on a facility — the principal coming back and the profit earned on it.
+// POST /api/orders/{orderID}/record-repayment
+func RecordPrivateFinancingRepaymentHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	result, err := services.RecordPrivateFinancingRepayment(actor, chi.URLParam(r, "orderID"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+// LiquidatePrivateFinancingHandler closes a facility out before its term
+// runs — settled early by the borrower, or written off as irrecoverable.
+// Which one it is must be stated: they are opposite events to the ledger.
+// POST /api/orders/{orderID}/close-facility
+func LiquidatePrivateFinancingHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	var input struct {
+		Outcome       string `json:"outcome"`
+		EffectiveDate string `json:"effective_date"`
+	}
+	if err := decode(r, &input); err != nil {
+		writeError(w, err)
+		return
+	}
+
+	order, err := services.LiquidatePrivateFinancing(actor, chi.URLParam(r, "orderID"),
+		input.Outcome, input.EffectiveDate)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, order)
+}
+
+// UpdatePrivateFinancingSplitHandler changes how a facility divides its
+// profit between the client and the manager, for repayments not yet
+// collected.
+// PATCH /api/orders/{orderID}/profit-split
+func UpdatePrivateFinancingSplitHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	var input struct {
+		ClientSharePct *float64 `json:"client_share_pct"`
+	}
+	if err := decode(r, &input); err != nil {
+		writeError(w, err)
+		return
+	}
+	if input.ClientSharePct == nil {
+		writeError(w, services.BadRequest("client_share_pct is required"))
+		return
+	}
+
+	order, err := services.UpdatePrivateFinancingSplit(actor, chi.URLParam(r, "orderID"), *input.ClientSharePct)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, order)
+}
+
 // DeleteOrderHandler DELETE /api/orders/{orderID}
 func DeleteOrderHandler(w http.ResponseWriter, r *http.Request) {
 	actor, err := currentUser(r)

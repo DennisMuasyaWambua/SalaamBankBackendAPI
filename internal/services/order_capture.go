@@ -191,7 +191,15 @@ var orderCaptureSpecs = map[string]OrderCaptureSpec{
 			{Key: "repayments", Label: "Number of repayments", Type: "number", Required: true},
 			{Key: "repayment_frequency", Label: "Repayment frequency", Type: "select",
 				Options: []string{"Monthly", "Quarterly", "Semi-Annual", "Annual"}},
-			{Key: "first_repayment_date", Label: "First repayment date", Type: "date"},
+			{Key: "first_repayment_date", Label: "First repayment date", Type: "date",
+				Hint: "Blank runs the schedule from one period after the money goes out."},
+			// The split a facility's profit divides on. Unlike a deposit's, the
+			// manager takes the larger share here — and unlike a deposit's, it
+			// may be changed while the facility runs, since a facility is
+			// renegotiated over a term measured in years. See
+			// UpdatePrivateFinancingSplit.
+			{Key: "client_share_pct", Label: "Client share % of profit", Type: "number",
+				Hint: "The firm takes the remainder. Blank uses the standard 30%."},
 			{Key: "security", Label: "Security", Type: "text",
 				Hint: "Collateral taken against the facility."},
 		},

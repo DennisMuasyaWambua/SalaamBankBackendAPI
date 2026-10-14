@@ -71,23 +71,54 @@ const (
 	// clientFundsAccount provisions and resolves them.
 	AccClientTrustFundsGroup = "2100"
 
-	// Payables & Accruals (2300 group).
-	AccPayables = "2310"
+	// Payables & Accruals (2300 group). The three below are what a month's
+	// profit accrual carves off the gross before anything is left for the
+	// client: the manager's own profit-share, the custodian's fee with the
+	// duty and VAT charged on it, and the final withholding due to KRA. Each
+	// is cleared when the money is actually remitted out of custody.
+	AccPayables          = "2310"
+	AccFeePayableSIBK    = "2320"
+	AccCustodyFeePayable = "2330"
+	AccFinalWHTPayable   = "2360"
 
 	// Fund Equity (3100 group).
 	AccRetainedEarnings = "3110"
 
-	// Investment Income (4100 group) / Other Income (4200 group).
-	AccRentalIncome = "4130"
+	// Investment Income (4100 group) / Other Income (4200 group). One income
+	// line per asset class — what a period's accrual recognises the gross
+	// profit in; see investmentIncomeAccount.
+	AccFixedDepositIncome     = "4110"
+	AccPrivateFinancingIncome = "4120"
+	AccRentalIncome           = "4130"
+	AccSukukIncome            = "4140"
+	AccSpecialFundIncome      = "4150"
 	// No generic "fee income" line exists in the firm's chart — billing flows
 	// not tied to a specific asset class default to Other Income.
 	AccFeeIncome = "4220"
 
-	// Fund Management Costs (5100 group) / Other Expenses (5300 group).
-	// Neither a general operating expense nor a property expense has its own
-	// line in the firm's chart; both default to Other Expenses.
+	// Fund Management Costs (5100 group) — the manager's profit-share, one
+	// line per asset class; see managementFeeAccount.
+	AccFixedDepositManagementFee     = "5110"
+	AccPrivateFinancingManagementFee = "5120"
+	AccRentalManagementFee           = "5130"
+	AccSukukManagementFee            = "5140"
+	AccSpecialFundManagementFee      = "5150"
+
+	// Tax & Custody Charges (5200 group) — what an accrual carves off a
+	// period's gross profit before the manager and the client divide it.
+	AccWithholdingTaxAtSource = "5210"
+	AccWithholdingTaxFinal    = "5220"
+	AccCustodyFeeExpense      = "5230"
+
+	// Other Expenses (5300 group). Neither a general operating expense nor a
+	// property expense has its own line in the firm's chart; both default to
+	// Other Expenses.
 	AccOperatingExpenses = "5310"
 	AccPropertyExpenses  = "5310"
+	// Where a facility's principal goes when it will not be recovered. Its
+	// own line rather than Other Expenses, so an irrecoverable facility is
+	// never lost among general costs on the income statement.
+	AccPrivateFinancingWriteOff = "5340"
 )
 
 // baseCurrency is the reporting currency. Every journal entry is written in it;
@@ -167,6 +198,18 @@ func isFixedDepositClass(assetClass string) bool {
 	return strings.Contains(normalised, "deposit") || strings.Contains(normalised, "wakala")
 }
 
+// isPrivateFinancingClass reports whether an asset class is a financing
+// facility — named for the class itself or for any of the structures one is
+// written under, since the desk captures the structure as the class on some
+// records and as a term on others.
+func isPrivateFinancingClass(assetClass string) bool {
+	normalised := strings.ToLower(assetClass)
+	return strings.Contains(normalised, "financ") ||
+		strings.Contains(normalised, "murabaha") ||
+		strings.Contains(normalised, "ijara") ||
+		strings.Contains(normalised, "musharak")
+}
+
 // investmentAccount maps an asset class onto the balance-sheet account the
 // purchase is capitalised in. A Wakala Fixed Deposit resolves here to the
 // Absa account — the only placement bank on record — and resolveAccounts
@@ -181,8 +224,7 @@ func investmentAccount(assetClass string) string {
 		return AccProperty
 	case isFixedDepositClass(assetClass):
 		return AccFixedDeposits
-	case strings.Contains(normalised, "financ"), strings.Contains(normalised, "murabaha"),
-		strings.Contains(normalised, "ijara"), strings.Contains(normalised, "musharak"):
+	case isPrivateFinancingClass(assetClass):
 		return AccPrivateFinancing
 	case strings.Contains(normalised, "special"), strings.Contains(normalised, "mansa"):
 		return AccSpecialFunds
@@ -363,6 +405,7 @@ var chartOfAccountsSeed = []models.LedgerAccount{
 	{Code: "5310", Name: "Other Expenses", Level: "ACCOUNT", ParentCode: "5300", Type: models.AccountExpense, NormalBalance: "DR", Statement: "IS", Notes: ""},
 	{Code: "5320", Name: "Foreign Exchange Loss", Level: "ACCOUNT", ParentCode: "5300", Type: models.AccountExpense, NormalBalance: "DR", Statement: "IS", Notes: "New"},
 	{Code: "5330", Name: "Bank Charges", Level: "ACCOUNT", ParentCode: "5300", Type: models.AccountExpense, NormalBalance: "DR", Statement: "IS", Notes: "New"},
+	{Code: "5340", Name: "Private Financing Write-off", Level: "ACCOUNT", ParentCode: "5300", Type: models.AccountExpense, NormalBalance: "DR", Statement: "IS", Notes: "Facility principal charged off as irrecoverable; clears 1250"},
 }
 
 // EnsureChartOfAccountsSeeded lays the firm's own chart down the first time
@@ -1454,6 +1497,101 @@ func recordProfitReceivedJournal(tx *gorm.DB, actorID int64, portfolioID, client
 		return err
 	}
 	return writeJournalPair(tx, txn, narration)
+}
+
+// recordPrincipalRepaidJournal posts principal coming back on a financing
+// facility: cash into custody against the facility's own receivable. Not
+// income and never on the income statement — the money was always the
+// fund's, it was only out on loan, so this clears what the disbursement
+// capitalised rather than recognising anything.
+//
+// Run inside the caller's own transaction. A zero or negative amount posts
+// nothing and is not an error.
+func recordPrincipalRepaidJournal(tx *gorm.DB, actorID int64, order models.Order, clientID, date string,
+	amount float64, narration string) error {
+
+	if round2(amount) <= 0 {
+		return nil
+	}
+
+	currency := strings.ToUpper(strings.TrimSpace(order.Currency))
+	if currency == "" {
+		currency = baseCurrency
+	}
+	fxRate := 1.0
+	if currency != baseCurrency {
+		rate, err := holdingExchangeRate(currency, date)
+		if err != nil {
+			return err
+		}
+		fxRate = rate
+	}
+
+	portfolio, err := GetPortfolio(order.PortfolioID)
+	if err != nil {
+		return err
+	}
+	cashAccount, err := cashAccountFor(portfolio.Custodian, currency)
+	if err != nil {
+		return err
+	}
+	receivable := investmentAccount(order.AssetClass)
+	if err := requireAccount(cashAccount); err != nil {
+		return err
+	}
+	if err := requireAccount(receivable); err != nil {
+		return err
+	}
+
+	now := time.Now()
+	txn := &models.Transaction{
+		ID:            uuid.NewString(),
+		Reference:     generateReference(models.TxnTypeJournal),
+		TxnType:       models.TxnTypeJournal,
+		TxnDate:       date,
+		PortfolioID:   &order.PortfolioID,
+		ClientID:      &clientID,
+		OrderID:       &order.ID,
+		Currency:      currency,
+		Amount:        round2(amount),
+		FXRate:        fxRate,
+		BaseAmount:    round2(amount * fxRate),
+		DebitAccount:  cashAccount,
+		CreditAccount: receivable,
+		Narration:     narration,
+		Status:        models.TxnPosted,
+		MakerID:       actorID,
+		CheckerID:     &actorID,
+		PostedAt:      &now,
+		CreatedAt:     now,
+	}
+	if err := tx.Create(txn).Error; err != nil {
+		return err
+	}
+	return writeJournalPair(tx, txn, narration)
+}
+
+// writeOffFacility charges what is still owing on a facility off as
+// irrecoverable, clearing its receivable. No cash moves and no profit is
+// recognised: the point of a write-off is that neither ever will.
+//
+// Run inside the caller's own transaction.
+func writeOffFacility(tx *gorm.DB, actor *models.User, order models.Order, clientID, date string,
+	outstanding float64) error {
+
+	if round2(outstanding) <= 0 {
+		return nil
+	}
+
+	narration := fmt.Sprintf("Facility written off as irrecoverable — %s", placementLabel(order))
+	legs := []accrualLeg{{
+		Debit:  AccPrivateFinancingWriteOff,
+		Credit: investmentAccount(order.AssetClass),
+		Amount: round2(outstanding),
+		Detail: narration,
+	}}
+	return postAccrualLegs(tx, actor.ID, order.PortfolioID, clientID, order.ID,
+		date, order.Currency, legs)
 }
 
 func nextEntryNo(tx *gorm.DB) (string, error) {

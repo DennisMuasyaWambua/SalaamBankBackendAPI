@@ -654,6 +654,18 @@ func registerOrderRoutes(r chi.Router) {
 		// it out — the same authority as the two above.
 		r.With(auth.RequirePermission(services.PermOrdersCreate)).
 			Post("/{orderID}/push-profit", handlers.PushFixedDepositProfitHandler)
+		// The same three moves over a financing facility's life: collecting a
+		// repayment as it falls due, closing the facility out once it is
+		// settled early or written off, and renegotiating how its profit
+		// divides. A facility runs for years where a deposit runs for months,
+		// so unlike a deposit's its split may change while it is open — which
+		// is why that last one is an endpoint at all.
+		r.With(auth.RequirePermission(services.PermOrdersCreate)).
+			Post("/{orderID}/record-repayment", handlers.RecordPrivateFinancingRepaymentHandler)
+		r.With(auth.RequirePermission(services.PermOrdersCreate)).
+			Post("/{orderID}/close-facility", handlers.LiquidatePrivateFinancingHandler)
+		r.With(auth.RequirePermission(services.PermOrdersCreate)).
+			Patch("/{orderID}/profit-split", handlers.UpdatePrivateFinancingSplitHandler)
 		// Stricter than reject: removes the record entirely rather than
 		// leaving it on file with a decision against it.
 		r.With(auth.RequirePermission(services.PermOrdersApprove)).
@@ -664,6 +676,9 @@ func registerOrderRoutes(r chi.Router) {
 		// whoever may read the blotter may read it.
 		r.With(auth.RequirePermission(services.PermOrdersRead)).
 			Get("/{orderID}/profit-schedule", handlers.FixedDepositProfitScheduleHandler)
+		// A facility's own equivalent: what it amortises on, period by period.
+		r.With(auth.RequirePermission(services.PermOrdersRead)).
+			Get("/{orderID}/repayment-schedule", handlers.PrivateFinancingScheduleHandler)
 		// The pricing breakdown behind one sukuk order — what the investment
 		// universe opens into when a sukuk placement is clicked.
 		r.With(auth.RequirePermission(services.PermOrdersRead)).

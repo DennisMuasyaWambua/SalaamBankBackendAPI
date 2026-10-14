@@ -425,6 +425,43 @@ func summariseMonths(months []ProfitScheduleMonth, rate float64) (total, earned 
 // it is never mistaken for a sliver of unpushed profit.
 const pushTolerance = 0.005
 
+// profitSelection is the months one push covers, and what they come to. The
+// months travel with the amount because a push does two things to the ledger
+// at once: it accrues each month it covers — the income earned, the tax and
+// fees carved off it, the manager's share of what is left — and then clears
+// the resulting receivable with the cash. Both halves have to name exactly
+// the same months or the receivable they meet on is left with a residue, so
+// Amount is summed from Months rather than worked out alongside them.
+type profitSelection struct {
+	Months []ProfitScheduleMonth
+	Amount float64
+	// The period a one-month push covers, for its narration. Empty where the
+	// selection spans however many months a backlog runs to.
+	Period string
+}
+
+// selectionOf totals the months chosen, less whatever of the first of them
+// was already collected.
+//
+// That subtraction only ever bites where a push landed off a month boundary,
+// which happens if a placement's terms are edited after one: the months are
+// recomputed on the new terms, so a figure that used to sit exactly on a
+// boundary no longer does. The months are still accrued whole — a month's
+// income is earned whether or not part of it was collected early — while the
+// cash collected is only what is genuinely still owed, so the two meet
+// correctly on Accrued Income rather than collecting a slice of a month
+// twice.
+func selectionOf(months []ProfitScheduleMonth, period string, alreadyCollected float64) profitSelection {
+	amount := 0.0
+	for _, month := range months {
+		amount = round2(amount + month.AmountReceivable)
+	}
+	if alreadyCollected > 0 {
+		amount = round2(amount - alreadyCollected)
+	}
+	return profitSelection{Months: months, Amount: amount, Period: period}
+}
+
 // nextUnpushedMonth is the one elapsed month whose own amount receivable has
 // not yet been pushed, in term order — the desk's own "push profit" button
 // moves exactly this and nothing more, so a placement several months behind
@@ -435,35 +472,58 @@ const pushTolerance = 0.005
 // is the only way profit is ever pushed one month at a time — so the
 // months already covered by it align exactly with whole months in the
 // schedule, and the first one that does not is the next to push.
-func nextUnpushedMonth(months []ProfitScheduleMonth, pushedToDate float64) (amount float64, period string) {
+func nextUnpushedMonth(months []ProfitScheduleMonth, pushedToDate float64) profitSelection {
 	cumulative := 0.0
 	for _, month := range months {
 		if !month.Elapsed {
 			break
 		}
+		before := cumulative
 		cumulative = round2(cumulative + month.AmountReceivable)
 		if cumulative > pushedToDate+pushTolerance {
-			return month.AmountReceivable, month.Period
+			return selectionOf([]ProfitScheduleMonth{month}, month.Period,
+				collectedWithin(pushedToDate, before))
 		}
 	}
-	return 0, ""
+	return profitSelection{}
+}
+
+// collectedWithin is how much of the month starting at a given cumulative
+// point was already collected — nothing in the ordinary case, where a push
+// stopped exactly on the boundary before it.
+func collectedWithin(pushedToDate, cumulativeBefore float64) float64 {
+	if overlap := round2(pushedToDate - cumulativeBefore); overlap > 0 {
+		return overlap
+	}
+	return 0
 }
 
 // allUnpushedProfit is every elapsed month's amount receivable not yet
-// pushed, added together — the whole backlog in one figure. Used only when
-// a placement is closing for good, at its own liquidation or the matured leg
-// of a rollover: nothing may be left stranded once there is no order left
-// open to push it from, so closing out pushes however many months that
-// takes in one go, rather than one at a time like the desk's own button.
-func allUnpushedProfit(months []ProfitScheduleMonth, pushedToDate float64) float64 {
-	total := 0.0
+// pushed — the whole backlog in one selection. Used only when a placement is
+// closing for good, at its own liquidation or the matured leg of a rollover:
+// nothing may be left stranded once there is no order left open to push it
+// from, so closing out pushes however many months that takes in one go,
+// rather than one at a time like the desk's own button.
+//
+// Walks the same cumulative line nextUnpushedMonth does, so the two can never
+// disagree about which months are still owed.
+func allUnpushedProfit(months []ProfitScheduleMonth, pushedToDate float64) profitSelection {
+	cumulative, alreadyCollected := 0.0, 0.0
+	owed := make([]ProfitScheduleMonth, 0, len(months))
 	for _, month := range months {
 		if !month.Elapsed {
 			break
 		}
-		total = round2(total + month.AmountReceivable)
+		before := cumulative
+		cumulative = round2(cumulative + month.AmountReceivable)
+		if cumulative > pushedToDate+pushTolerance {
+			if len(owed) == 0 {
+				alreadyCollected = collectedWithin(pushedToDate, before)
+			}
+			owed = append(owed, month)
+		}
 	}
-	return round2(total - pushedToDate)
+	return selectionOf(owed, "", alreadyCollected)
 }
 
 // markPushedMonths sets Pushed on every month already covered by
