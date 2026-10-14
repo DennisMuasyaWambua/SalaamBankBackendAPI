@@ -50,13 +50,22 @@ import (
 	"gorm.io/gorm"
 )
 
-const privateFinancingAssetClass = "Private Financing"
+// privateCreditAssetClass is the name the class goes by. Orders raised
+// before it was renamed carry "Private Financing" instead, which
+// isPrivateFinancingClass still recognises — see the note there.
+const privateCreditAssetClass = "Private Credit"
 
 // DefaultPrivateFinancingClientSharePct is what a facility divides its
 // profit on where it states no split of its own: the client keeps this, the
 // manager the rest. The reverse weighting of a deposit, which is why it has
 // its own default rather than sharing DefaultClientSharePct.
 const DefaultPrivateFinancingClientSharePct = 30.0
+
+// DefaultPrivateCreditCustodyFeePct is the custodian's cut of a facility's
+// profit. Charged on the profit each repayment earns rather than on the
+// principal a twelfth at a time the way a deposit's is, so it is a straight
+// share of profit and not a rate per annum.
+const DefaultPrivateCreditCustodyFeePct = 1.0
 
 // maxFacilityRepayments caps how long a schedule will expand, the same guard
 // maxScheduleMonths puts on a deposit's term.
@@ -90,20 +99,80 @@ func addMonthsClamped(from time.Time, months int) time.Time {
 	return time.Date(target.Year(), target.Month(), day, 0, 0, 0, 0, from.Location())
 }
 
-// How many months one repayment period covers. An unrecognised or missing
-// frequency is monthly, the commonest case and the one the capture form
-// offers first.
-func repaymentPeriodMonths(frequency string) int {
+// midMonthDay is the day semi-monthly instalments fall on, the other being
+// whatever the month's last day happens to be.
+const midMonthDay = 15
+
+// repaymentCadence is how often a facility repays: how many periods a year
+// it has, which is what a period's profit is worked out from, and how its
+// dates step.
+//
+// Months is the ordinary case. Semi-monthly cannot be expressed in whole
+// months, so it steps on its own grid instead — see semiMonthlyDue.
+type repaymentCadence struct {
+	PeriodsPerYear int
+	Months         int
+	SemiMonthly    bool
+}
+
+// cadenceFor reads a captured frequency. An unrecognised or missing one is
+// monthly, the commonest case and the one the capture form offers first.
+func cadenceFor(frequency string) repaymentCadence {
 	switch strings.ToLower(strings.TrimSpace(frequency)) {
+	case "semi-monthly", "semi monthly", "semimonthly", "twice monthly", "fortnightly":
+		return repaymentCadence{PeriodsPerYear: 24, Months: 0, SemiMonthly: true}
 	case "quarterly":
-		return 3
+		return repaymentCadence{PeriodsPerYear: 4, Months: 3}
 	case "semi-annual", "semi annual", "semiannual":
-		return 6
+		return repaymentCadence{PeriodsPerYear: 2, Months: 6}
 	case "annual", "yearly":
-		return 12
+		return repaymentCadence{PeriodsPerYear: 1, Months: 12}
 	default:
-		return 1
+		return repaymentCadence{PeriodsPerYear: 12, Months: 1}
 	}
+}
+
+// dueAt is the day the repayment at the given index falls, counting from the
+// first.
+func (cadence repaymentCadence) dueAt(firstDue time.Time, index int) time.Time {
+	if cadence.SemiMonthly {
+		return semiMonthlyDue(firstDue, index)
+	}
+	step := cadence.Months
+	if step <= 0 {
+		step = 1
+	}
+	return addMonthsClamped(firstDue, step*index)
+}
+
+// semiMonthlyDue walks the semi-monthly grid: the 15th and the last day of
+// each month, alternating. Two instalments a month cannot be stepped in whole
+// months, and stepping a fixed fifteen days instead would drift off the
+// calendar — twenty-four fifteen-day steps fall five days short of a year —
+// so the grid is anchored to the month rather than to a day count.
+//
+// A facility whose first repayment was captured mid-month starts on the
+// nearer rail of that grid: on or before the 15th starts on the 15th,
+// after it starts on the month's last day. The captured date is therefore a
+// starting point rather than an exact first instalment, which is what
+// "semi-monthly" means — the capture form says so.
+func semiMonthlyDue(firstDue time.Time, index int) time.Time {
+	// Which rail the facility starts on: 0 is the 15th, 1 the month's end.
+	startRail := 0
+	if firstDue.Day() > midMonthDay {
+		startRail = 1
+	}
+
+	rail := startRail + index
+	monthOffset, half := rail/2, rail%2
+
+	anchor := time.Date(firstDue.Year(), firstDue.Month()+time.Month(monthOffset), 1,
+		0, 0, 0, 0, firstDue.Location())
+	if half == 1 {
+		// The month's own last day, whatever it is.
+		return anchor.AddDate(0, 1, -1)
+	}
+	return time.Date(anchor.Year(), anchor.Month(), midMonthDay, 0, 0, 0, 0, anchor.Location())
 }
 
 /* ---- Terms ---- */
@@ -111,6 +180,10 @@ func repaymentPeriodMonths(frequency string) int {
 // PrivateFinancingTerms are the terms one facility's schedule was worked out
 // under, and travel with it so a screen never has to assume the split.
 type PrivateFinancingTerms struct {
+	// Charged on the profit each repayment earns, and taken off before the
+	// client and the firm divide what is left — not a rate per annum on the
+	// principal the way a deposit's custody fee is.
+	CustodyFeePct  float64 `json:"custody_fee_pct"`
 	ClientSharePct float64 `json:"client_share_pct"`
 	// What the manager takes — stated rather than left to be inferred, since
 	// it is the larger share on a facility and a reader should not have to
@@ -118,29 +191,40 @@ type PrivateFinancingTerms struct {
 	FirmSharePct float64 `json:"firm_share_pct"`
 	Repayments   int     `json:"repayments"`
 	Frequency    string  `json:"repayment_frequency"`
-	PeriodMonths int     `json:"period_months"`
-	// True where the facility carries a split of its own rather than the
-	// firm's default, so the screen can say so.
+	// How many repayments fall in a year, which is what each period's profit
+	// is worked out from: 24 semi-monthly, 12 monthly, 4 quarterly, and so on.
+	PeriodsPerYear int `json:"periods_per_year"`
+	// True where the facility carries terms of its own rather than the firm's
+	// defaults, so the screen can say so.
 	Overridden bool `json:"overridden"`
 }
 
 // privateFinancingTermsFor reads whatever the facility states for itself over
-// the firm's defaults. A split outside 0–100 is refused rather than applied:
-// it would otherwise pay a client more than the facility earned, or less
-// than nothing.
+// the firm's defaults. A percentage outside 0–100 is refused rather than
+// applied: it would otherwise pay a client more than the facility earned, or
+// less than nothing.
 func privateFinancingTermsFor(details models.OrderDetails) PrivateFinancingTerms {
 	terms := PrivateFinancingTerms{
+		CustodyFeePct:  DefaultPrivateCreditCustodyFeePct,
 		ClientSharePct: DefaultPrivateFinancingClientSharePct,
 		Frequency:      "Monthly",
 	}
 
-	if raw := strings.TrimSpace(details[detailClientSharePct]); raw != "" {
-		value, err := strconv.ParseFloat(strings.TrimSuffix(raw, "%"), 64)
-		if err == nil && value >= 0 && value <= 100 {
-			terms.ClientSharePct = value
-			terms.Overridden = true
+	override := func(key string, target *float64) {
+		raw := strings.TrimSpace(details[key])
+		if raw == "" {
+			return
 		}
+		value, err := strconv.ParseFloat(strings.TrimSuffix(raw, "%"), 64)
+		if err != nil || value < 0 || value > 100 {
+			return
+		}
+		*target = value
+		terms.Overridden = true
 	}
+	override(detailCustodyFeePct, &terms.CustodyFeePct)
+	override(detailClientSharePct, &terms.ClientSharePct)
+
 	if raw := strings.TrimSpace(details[detailRepaymentFrequency]); raw != "" {
 		terms.Frequency = raw
 	}
@@ -151,7 +235,7 @@ func privateFinancingTermsFor(details models.OrderDetails) PrivateFinancingTerms
 	}
 
 	terms.FirmSharePct = round2(100 - terms.ClientSharePct)
-	terms.PeriodMonths = repaymentPeriodMonths(terms.Frequency)
+	terms.PeriodsPerYear = cadenceFor(terms.Frequency).PeriodsPerYear
 	return terms
 }
 
@@ -169,7 +253,14 @@ type PrivateFinancingRepayment struct {
 	// worked out on, and what is left after it.
 	OpeningBalance float64 `json:"opening_balance"`
 	Principal      float64 `json:"principal"`
-	Profit         float64 `json:"profit"`
+	// What the facility earned over the period, before anything comes off it.
+	Profit float64 `json:"profit"`
+	// The custodian's cut of that profit, taken off before the client and the
+	// firm divide what is left.
+	CustodyFee float64 `json:"custody_fee"`
+	// Profit less the custody fee — what there actually is to share.
+	NetProfit float64 `json:"net_profit"`
+	// Principal and gross profit together: what the borrower pays over.
 	Total          float64 `json:"total"`
 	ClosingBalance float64 `json:"closing_balance"`
 	ClientShare    float64 `json:"client_share"`
@@ -206,6 +297,8 @@ type PrivateFinancingSchedule struct {
 	// The whole term, and the part of it already collected.
 	TotalPrincipal float64 `json:"total_principal"`
 	TotalProfit    float64 `json:"total_profit"`
+	TotalCustody   float64 `json:"total_custody_fee"`
+	TotalNetProfit float64 `json:"total_net_profit"`
 	TotalClient    float64 `json:"total_client_share"`
 	TotalFirm      float64 `json:"total_firm_share"`
 
@@ -230,25 +323,31 @@ func buildFacilityRepayments(principal, ratePct float64, firstDue time.Time, asO
 	if count <= 0 || count > maxFacilityRepayments || principal <= 0 {
 		return []PrivateFinancingRepayment{}
 	}
-	step := terms.PeriodMonths
-	if step <= 0 {
-		step = 1
+	cadence := cadenceFor(terms.Frequency)
+	perYear := cadence.PeriodsPerYear
+	if perYear <= 0 {
+		perYear = 12
 	}
 
 	perRepayment := round2(principal / float64(count))
-	periodRate := (ratePct / 100) * float64(step) / 12
+	periodRate := (ratePct / 100) / float64(perYear)
 
 	repayments := make([]PrivateFinancingRepayment, 0, count)
 	owing := principal
 	for i := 0; i < count; i++ {
-		due := addMonthsClamped(firstDue, step*i)
+		due := cadence.dueAt(firstDue, i)
 
 		amount := perRepayment
 		if i == count-1 {
 			amount = round2(owing)
 		}
+		// Profit on what is still owing, then the custodian's cut of that
+		// profit, and only what is left is the client's and the firm's to
+		// divide.
 		profit := round2(owing * periodRate)
-		clientShare := round2(profit * terms.ClientSharePct / 100)
+		custodyFee := round2(profit * terms.CustodyFeePct / 100)
+		net := round2(profit - custodyFee)
+		clientShare := round2(net * terms.ClientSharePct / 100)
 		closing := round2(owing - amount)
 
 		repayments = append(repayments, PrivateFinancingRepayment{
@@ -259,10 +358,12 @@ func buildFacilityRepayments(principal, ratePct float64, firstDue time.Time, asO
 			OpeningBalance: round2(owing),
 			Principal:      amount,
 			Profit:         profit,
+			CustodyFee:     custodyFee,
+			NetProfit:      net,
 			Total:          round2(amount + profit),
 			ClosingBalance: closing,
 			ClientShare:    clientShare,
-			FirmShare:      round2(profit - clientShare),
+			FirmShare:      round2(net - clientShare),
 			Due:            !due.After(asOf),
 		})
 		owing = closing
@@ -271,14 +372,20 @@ func buildFacilityRepayments(principal, ratePct float64, firstDue time.Time, asO
 }
 
 // figuresFor renders one repayment's profit in the shape the shared accrual
-// posts from. A facility withholds no tax and is charged no custody, so only
-// the income and the split carry figures — accrualLegsFor drops the rest
-// rather than posting them as nothing.
+// posts from. A facility withholds no tax, so the whole gross profit is
+// receivable and the withholding legs carry nothing — accrualLegsFor drops
+// those rather than posting them as nothing. The custody fee does carry, and
+// is settled out of custody separately from the profit itself.
 func (repayment PrivateFinancingRepayment) figuresFor() ProfitScheduleFigures {
 	return ProfitScheduleFigures{
-		GrossProfit:      repayment.Profit,
+		GrossProfit: repayment.Profit,
+		// Nothing is deducted at source on a facility, so all of it is paid
+		// over; the custody fee below is a claim against it, not a deduction
+		// from it.
 		AmountReceivable: repayment.Profit,
-		NetDistributable: repayment.Profit,
+		CustodyFee:       repayment.CustodyFee,
+		TotalExpenses:    repayment.CustodyFee,
+		NetDistributable: repayment.NetProfit,
 		ClientShare:      repayment.ClientShare,
 		FirmShare:        repayment.FirmShare,
 	}
@@ -329,11 +436,10 @@ func facilityFirstDue(order models.Order, terms PrivateFinancingTerms) (time.Tim
 	if err != nil {
 		return time.Time{}, BadRequest("This facility's disbursement date is not a date a schedule can run from")
 	}
-	step := terms.PeriodMonths
-	if step <= 0 {
-		step = 1
-	}
-	return addMonthsClamped(disbursed, step), nil
+	// One period on from the disbursement, whatever a period is here — which
+	// for a semi-monthly facility is the next rail of its own grid rather
+	// than a whole month.
+	return cadenceFor(terms.Frequency).dueAt(disbursed, 1), nil
 }
 
 // PrivateFinancingScheduleFor is one facility's repayment schedule, with what
@@ -399,6 +505,8 @@ func PrivateFinancingScheduleFor(orderID, asOf string) (*PrivateFinancingSchedul
 	for _, repayment := range repayments {
 		schedule.TotalPrincipal = round2(schedule.TotalPrincipal + repayment.Principal)
 		schedule.TotalProfit = round2(schedule.TotalProfit + repayment.Profit)
+		schedule.TotalCustody = round2(schedule.TotalCustody + repayment.CustodyFee)
+		schedule.TotalNetProfit = round2(schedule.TotalNetProfit + repayment.NetProfit)
 		schedule.TotalClient = round2(schedule.TotalClient + repayment.ClientShare)
 		schedule.TotalFirm = round2(schedule.TotalFirm + repayment.FirmShare)
 	}

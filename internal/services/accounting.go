@@ -202,9 +202,17 @@ func isFixedDepositClass(assetClass string) bool {
 // facility — named for the class itself or for any of the structures one is
 // written under, since the desk captures the structure as the class on some
 // records and as a term on others.
+//
+// "Credit" is the name the class goes by now; "financing" is kept alongside
+// it because an order is tagged with its class's name at capture, so records
+// raised under the old name are still on the book and must keep resolving to
+// the same accounts. Dropping it would quietly refile their principal into
+// Suspense, which is where investmentAccount sends a class it does not
+// recognise.
 func isPrivateFinancingClass(assetClass string) bool {
 	normalised := strings.ToLower(assetClass)
-	return strings.Contains(normalised, "financ") ||
+	return strings.Contains(normalised, "credit") ||
+		strings.Contains(normalised, "financ") ||
 		strings.Contains(normalised, "murabaha") ||
 		strings.Contains(normalised, "ijara") ||
 		strings.Contains(normalised, "musharak")

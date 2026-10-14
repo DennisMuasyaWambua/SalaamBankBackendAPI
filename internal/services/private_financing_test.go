@@ -70,7 +70,8 @@ func TestFacilityProfitFallsWithTheOutstandingBalance(t *testing.T) {
 }
 
 // The manager takes the larger share on a facility — the reverse of a
-// deposit — and the two shares must always add back to the profit.
+// deposit — and the two shares must always add back to the net profit, after
+// the custodian's cut.
 func TestFacilityDefaultSplitFavoursTheManager(t *testing.T) {
 	terms := exampleFacilityTerms()
 	if terms.ClientSharePct != DefaultPrivateFinancingClientSharePct {
@@ -83,10 +84,98 @@ func TestFacilityDefaultSplitFavoursTheManager(t *testing.T) {
 	}
 
 	for _, repayment := range exampleFacility(t) {
-		if got := round2(repayment.ClientShare + repayment.FirmShare); got != repayment.Profit {
-			t.Errorf("%s: shares add to %.2f, want the profit %.2f",
+		if got := round2(repayment.ClientShare + repayment.FirmShare); got != repayment.NetProfit {
+			t.Errorf("%s: shares add to %.2f, want the net profit %.2f",
+				repayment.Period, got, repayment.NetProfit)
+		}
+		if got := round2(repayment.CustodyFee + repayment.NetProfit); got != repayment.Profit {
+			t.Errorf("%s: custody fee plus net = %.2f, want the gross profit %.2f",
 				repayment.Period, got, repayment.Profit)
 		}
+	}
+}
+
+// The custodian takes a share of the profit a facility earns — not a rate on
+// the principal the way a deposit's custody fee works — and it comes off
+// before the client and the firm divide anything.
+func TestFacilityCustodyFeeIsAShareOfProfitEarned(t *testing.T) {
+	if DefaultPrivateCreditCustodyFeePct != 1 {
+		t.Fatalf("default custody fee = %.2f%%, want 1%%", DefaultPrivateCreditCustodyFeePct)
+	}
+
+	first := exampleFacility(t)[0]
+	// 1,200,000 at 9% for one month is 9,000 of profit; 1% of that is 90.
+	if first.Profit != 9000 {
+		t.Fatalf("fixture: first profit = %.2f, want 9000.00", first.Profit)
+	}
+	if first.CustodyFee != 90 {
+		t.Errorf("custody fee = %.2f, want 90.00 (1%% of the 9,000 earned)", first.CustodyFee)
+	}
+	if first.NetProfit != 8910 {
+		t.Errorf("net profit = %.2f, want 8910.00", first.NetProfit)
+	}
+	// The split applies to the net, not the gross: 30% of 8,910.
+	if first.ClientShare != 2673 {
+		t.Errorf("client share = %.2f, want 2673.00 (30%% of the net)", first.ClientShare)
+	}
+
+	// The fee falls with the profit it is charged on, since the profit falls
+	// with the balance.
+	last := exampleFacility(t)[11]
+	if last.CustodyFee >= first.CustodyFee {
+		t.Errorf("final custody fee %.2f should be below the first %.2f",
+			last.CustodyFee, first.CustodyFee)
+	}
+
+	// A facility may carry its own fee.
+	own := privateFinancingTermsFor(models.OrderDetails{
+		detailRepayments:    "12",
+		detailCustodyFeePct: "2.5",
+	})
+	if own.CustodyFeePct != 2.5 || !own.Overridden {
+		t.Errorf("captured custody fee = %.2f%% (overridden %v), want 2.5%% overridden",
+			own.CustodyFeePct, own.Overridden)
+	}
+}
+
+// Semi-monthly repayments fall twice a month, on the 15th and the month's
+// last day — a cadence that cannot be expressed in whole months at all, and
+// which must not drift off the calendar the way a fixed fifteen-day step
+// would.
+func TestFacilitySemiMonthlyFallsOnTheFifteenthAndMonthEnd(t *testing.T) {
+	terms := privateFinancingTermsFor(models.OrderDetails{
+		detailRepayments:         "6",
+		detailRepaymentFrequency: "Semi-Monthly",
+	})
+	if terms.PeriodsPerYear != 24 {
+		t.Fatalf("semi-monthly = %d periods a year, want 24", terms.PeriodsPerYear)
+	}
+
+	// Starting on the 15th: 15th, month-end, 15th, month-end, …
+	fromMid := buildFacilityRepayments(1_200_000, 9, day("2026-01-15"), day("2026-12-31"), terms)
+	wantMid := []string{
+		"2026-01-15", "2026-01-31", "2026-02-15", "2026-02-28", "2026-03-15", "2026-03-31",
+	}
+	for i, due := range wantMid {
+		if fromMid[i].DueDate != due {
+			t.Errorf("from the 15th, repayment %d falls %s, want %s", i+1, fromMid[i].DueDate, due)
+		}
+	}
+
+	// Starting after the 15th snaps onto the month-end rail instead.
+	fromEnd := buildFacilityRepayments(1_200_000, 9, day("2026-01-31"), day("2026-12-31"), terms)
+	wantEnd := []string{
+		"2026-01-31", "2026-02-15", "2026-02-28", "2026-03-15", "2026-03-31", "2026-04-15",
+	}
+	for i, due := range wantEnd {
+		if fromEnd[i].DueDate != due {
+			t.Errorf("from month-end, repayment %d falls %s, want %s", i+1, fromEnd[i].DueDate, due)
+		}
+	}
+
+	// Half a month's profit, not a whole one: 1,200,000 × 9% ÷ 24.
+	if got := fromMid[0].Profit; got != 4500 {
+		t.Errorf("semi-monthly profit = %.2f, want 4500.00 (half a monthly period)", got)
 	}
 }
 
@@ -105,8 +194,10 @@ func TestFacilitySplitIsOverriddenPerFacility(t *testing.T) {
 	}
 
 	repayments := buildFacilityRepayments(1_200_000, 9, day("2026-01-31"), day("2026-12-31"), terms)
-	if got := repayments[0].ClientShare; got != 4050 {
-		t.Errorf("client share on 9000 profit at 45%% = %.2f, want 4050.00", got)
+	// The split applies to the profit left after the custodian's 1%: 45% of
+	// 8,910, not 45% of the 9,000 gross.
+	if got := repayments[0].ClientShare; got != 4009.50 {
+		t.Errorf("client share at 45%% of the net = %.2f, want 4009.50", got)
 	}
 }
 
@@ -126,12 +217,12 @@ func TestFacilitySplitRefusesAFigureOutsideZeroToAHundred(t *testing.T) {
 }
 
 func TestFacilityRepaymentFrequencySetsThePeriod(t *testing.T) {
-	for frequency, months := range map[string]int{
-		"Monthly": 1, "Quarterly": 3, "Semi-Annual": 6, "Annual": 12,
-		"": 1, "something else": 1,
+	for frequency, perYear := range map[string]int{
+		"Semi-Monthly": 24, "Monthly": 12, "Quarterly": 4, "Semi-Annual": 2, "Annual": 1,
+		"": 12, "something else": 12,
 	} {
-		if got := repaymentPeriodMonths(frequency); got != months {
-			t.Errorf("%q = %d months, want %d", frequency, got, months)
+		if got := cadenceFor(frequency).PeriodsPerYear; got != perYear {
+			t.Errorf("%q = %d periods a year, want %d", frequency, got, perYear)
 		}
 	}
 
@@ -239,9 +330,9 @@ func TestFacilityPayoffSettlesEverythingStillOwing(t *testing.T) {
 }
 
 // A facility accrues through the same path a deposit does, so its profit has
-// to arrive in the shape that path reads — and with none of a deposit's tax
-// or custody charges, which a facility does not carry.
-func TestFacilityAccruesWithNoTaxOrCustodyCharges(t *testing.T) {
+// to arrive in the shape that path reads: no withholding and no VAT or
+// excise, which a facility does not carry, but a custody fee, which it does.
+func TestFacilityAccruesWithCustodyFeeButNoTax(t *testing.T) {
 	repayment := exampleFacility(t)[0]
 	figures := repayment.figuresFor()
 
@@ -250,22 +341,53 @@ func TestFacilityAccruesWithNoTaxOrCustodyCharges(t *testing.T) {
 			figures.GrossProfit, figures.AmountReceivable, repayment.Profit)
 	}
 	if figures.WithholdingTax != 0 || figures.FinalWithholdingTax != 0 ||
-		figures.CustodyFee != 0 || figures.VAT != 0 || figures.ExciseDuty != 0 {
-		t.Error("a facility carries no withholding, custody fee, VAT or excise duty")
+		figures.VAT != 0 || figures.ExciseDuty != 0 {
+		t.Error("a facility carries no withholding, VAT or excise duty")
+	}
+	if figures.CustodyFee != repayment.CustodyFee {
+		t.Errorf("custody fee carried = %.2f, want %.2f", figures.CustodyFee, repayment.CustodyFee)
 	}
 
-	legs := accrualLegsFor(privateFinancingAssetClass, figures, "AEL 3", repayment.Period)
+	legs := accrualLegsFor(privateCreditAssetClass, figures, "AEL 3", repayment.Period)
 	_, income := sumLegs(legs, AccPrivateFinancingIncome)
 	if income != repayment.Profit {
-		t.Errorf("income credited = %.2f, want the whole profit %.2f", income, repayment.Profit)
+		t.Errorf("income credited = %.2f, want the whole gross profit %.2f", income, repayment.Profit)
+	}
+	custody, _ := sumLegs(legs, AccCustodyFeeExpense)
+	if custody != repayment.CustodyFee {
+		t.Errorf("custody fee posted = %.2f, want %.2f", custody, repayment.CustodyFee)
 	}
 	fee, _ := sumLegs(legs, AccPrivateFinancingManagementFee)
 	if fee != repayment.FirmShare {
 		t.Errorf("management fee = %.2f, want the manager's share %.2f", fee, repayment.FirmShare)
 	}
-	if left := round2(income - fee); left != repayment.ClientShare {
-		t.Errorf("income less the fee leaves %.2f, want the client's share %.2f",
+	// The invariant that matters: income less every claim against it leaves
+	// precisely the client's share.
+	if left := round2(income - custody - fee); left != repayment.ClientShare {
+		t.Errorf("income less custody and fee leaves %.2f, want the client's share %.2f",
 			left, repayment.ClientShare)
+	}
+}
+
+// The rename is not cosmetic: an order is tagged with its class's name at
+// capture, and the posting engine routes on that name. Both the new name and
+// the one orders already on the book carry must resolve to the facility's
+// own accounts — never to Suspense, which is where an unrecognised class
+// lands.
+func TestFacilityClassResolvesUnderBothNames(t *testing.T) {
+	for _, name := range []string{"Private Credit", "Private Financing", "Murabaha", "private credit"} {
+		if !isPrivateFinancingClass(name) {
+			t.Errorf("%q is not recognised as a facility", name)
+		}
+		if got := investmentAccount(name); got != AccPrivateFinancing {
+			t.Errorf("%q capitalises to %s, want %s", name, got, AccPrivateFinancing)
+		}
+		if got := investmentIncomeAccount(name); got != AccPrivateFinancingIncome {
+			t.Errorf("%q earns into %s, want %s", name, got, AccPrivateFinancingIncome)
+		}
+		if got := managementFeeAccount(name); got != AccPrivateFinancingManagementFee {
+			t.Errorf("%q charges its fee to %s, want %s", name, got, AccPrivateFinancingManagementFee)
+		}
 	}
 }
 

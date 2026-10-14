@@ -177,7 +177,7 @@ var orderCaptureSpecs = map[string]OrderCaptureSpec{
 				Hint: "In the same currency as the subscription."},
 		},
 	},
-	"private financing": {
+	"private credit": {
 		Sides:           []string{"PLACE"},
 		InstrumentLabel: "Facility reference",
 		AmountLabel:     "Principal",
@@ -190,16 +190,24 @@ var orderCaptureSpecs = map[string]OrderCaptureSpec{
 					"Other Approved Structure"}},
 			{Key: "repayments", Label: "Number of repayments", Type: "number", Required: true},
 			{Key: "repayment_frequency", Label: "Repayment frequency", Type: "select",
-				Options: []string{"Monthly", "Quarterly", "Semi-Annual", "Annual"}},
+				Options: []string{"Semi-Monthly", "Monthly", "Quarterly", "Semi-Annual", "Annual"},
+				Hint:    "Semi-monthly falls on the 15th and the last day of each month."},
 			{Key: "first_repayment_date", Label: "First repayment date", Type: "date",
 				Hint: "Blank runs the schedule from one period after the money goes out."},
-			// The split a facility's profit divides on. Unlike a deposit's, the
-			// manager takes the larger share here — and unlike a deposit's, it
-			// may be changed while the facility runs, since a facility is
-			// renegotiated over a term measured in years. See
-			// UpdatePrivateFinancingSplit.
-			{Key: "client_share_pct", Label: "Client share % of profit", Type: "number",
-				Hint: "The firm takes the remainder. Blank uses the standard 30%."},
+			// A facility's custody fee is charged on the profit it earns, not
+			// on the principal a twelfth at a time the way a deposit's is — so
+			// it is a share of profit like the two below rather than a rate per
+			// annum, and is deducted before the client and the firm divide
+			// what is left.
+			{Key: "custody_fee_pct", Label: "Custody fee % of profit earned", Type: "number",
+				Hint: "Charged on the profit each repayment earns, not on the principal. Blank uses the standard 1%."},
+			// The split a facility's profit divides on, after the custody fee
+			// above. Unlike a deposit's, the manager takes the larger share
+			// here — and unlike a deposit's, it may be changed while the
+			// facility runs, since a facility is renegotiated over a term
+			// measured in years. See UpdatePrivateFinancingSplit.
+			{Key: "client_share_pct", Label: "Client share % of net profit", Type: "number",
+				Hint: "Of the profit left after the custody fee. The firm takes the remainder. Blank uses the standard 30%."},
 			{Key: "security", Label: "Security", Type: "text",
 				Hint: "Collateral taken against the facility."},
 		},
@@ -248,7 +256,7 @@ func ListOrderCaptureSpecs() ([]OrderCaptureSpec, error) {
 		specs = append(specs, spec)
 		seen[strings.ToLower(strings.TrimSpace(class.Name))] = true
 	}
-	for _, name := range []string{"Sukuk", fixedDepositAssetClass, "Property", "Special Fund", "Private Financing"} {
+	for _, name := range []string{"Sukuk", fixedDepositAssetClass, "Property", "Special Fund", privateCreditAssetClass} {
 		if seen[strings.ToLower(name)] {
 			continue
 		}
