@@ -1,17 +1,25 @@
 package services
 
-// Folding a superseded asset class into the one that replaced it.
+// Folding a duplicate asset class into the canonical one.
 //
-// Private credit went by "Private Financing" before it was renamed. A
-// deployment that had already created a class under the old name, and then
-// received PRIVATE_CREDIT from EnsureAssetClassesBackfilled, ends up
-// carrying both — two lines in the investment universe, two entries in its
-// sidebar, and the book's private credit split between them, since a class's
-// total is found by matching its name against the orders tagged with it.
+// Private credit can end up on the register twice, two ways:
 //
-// This folds the old one into the new: the orders move onto the surviving
-// class's name, the live configuration that pointed at the old class points
-// at the new one, and the old class is retired rather than deleted.
+//   - Under its old name. The class went by "Private Financing" before it
+//     was renamed, so a deployment that created it under the old name and
+//     then received PRIVATE_CREDIT from EnsureAssetClassesBackfilled carries
+//     both, with the book split between them — a class's total is found by
+//     matching its name against the orders tagged with it.
+//   - Under the same name but a code of someone's own. A class added by
+//     hand as "Private Credit" sits alongside the seeded PRIVATE_CREDIT, and
+//     because the total is matched on the name, both lines claim the whole
+//     book: the same money is counted twice in the universe, and both
+//     maxima count towards the feasibility check that decides whether an
+//     allocation can reach 100% at all.
+//
+// Either way this folds the duplicate into the canonical class: the orders
+// move onto the surviving class's name where they are not already on it, the
+// live configuration that pointed at the duplicate points at the survivor,
+// and the duplicate is retired rather than deleted.
 //
 // Why retire and not delete: a portfolio allocation copies in the rule it
 // was judged against so that history stands after the IPS moves on, and
@@ -27,6 +35,7 @@ package services
 import (
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 
 	"fundmanagementbackend/internal/models"
@@ -34,11 +43,40 @@ import (
 	"gorm.io/gorm"
 )
 
-// legacyPrivateCreditCodes are the codes a private credit class may have
-// been created under before PRIVATE_CREDIT became its code. Matched by code
-// rather than by name, since the name is exactly what a user may have
-// already changed.
-var legacyPrivateCreditCodes = []string{"PRIVATE_FINANCING", "PRIVATE_CREDIT_OLD", "FINANCING"}
+// privateCreditNames are the names the class is known by. A class carrying
+// one of these is private credit whatever it is coded — and if it is not the
+// canonical class, it is a duplicate of it.
+var privateCreditNames = []string{"private credit", "private financing"}
+
+// isDuplicatePrivateCredit reports whether a class is a second line for
+// private credit that should be folded into the canonical one.
+//
+// The name decides it, not the code, because the name is what the book is
+// counted by: two classes named "Private Credit" each claim every order
+// tagged "Private Credit", so the same money appears twice in the universe
+// and both maxima count towards the check that decides whether an
+// allocation can reach 100% at all — however the two are coded.
+//
+// A code is deliberately not enough on its own. A short code like "PC" is
+// generic enough to be somebody's own class of something else, and a class
+// that has been renamed away from private credit is its own thing: nothing
+// here may retire either.
+func isDuplicatePrivateCredit(class, surviving models.AssetClass) bool {
+	if class.ID == surviving.ID {
+		return false
+	}
+	name := strings.ToLower(strings.TrimSpace(class.Name))
+	if name == strings.ToLower(strings.TrimSpace(surviving.Name)) {
+		return true
+	}
+	if !slices.Contains(privateCreditNames, name) {
+		return false
+	}
+	// Named as private credit, whatever it is coded: still the same class by
+	// the only test that matters to the book, its name. The code list is
+	// consulted only so the log can say a known duplicate code was folded.
+	return true
+}
 
 // ConsolidatePrivateCreditAssetClass folds a superseded private-financing
 // class into PRIVATE_CREDIT, so the universe carries exactly one.
@@ -53,37 +91,18 @@ func ConsolidatePrivateCreditAssetClass() {
 		return
 	}
 
-	var legacies []models.AssetClass
-	if err := DB.Where("code IN ? AND id <> ?", legacyPrivateCreditCodes, surviving.ID).
-		Find(&legacies).Error; err != nil {
+	// Read the whole register and decide in Go rather than in SQL: the test
+	// is on the name as much as the code, and it is short enough to be read
+	// in one place — see isDuplicatePrivateCredit.
+	var classes []models.AssetClass
+	if err := DB.Find(&classes).Error; err != nil {
 		return
 	}
-	// A class carrying the old *name* under some other code is folded in
-	// too: the name is what an order was tagged with, so two classes named
-	// "Private Financing" and "Private Credit" split the book however they
-	// are coded.
-	var byName []models.AssetClass
-	if err := DB.Where("LOWER(name) = ? AND id <> ?", "private financing", surviving.ID).
-		Find(&byName).Error; err == nil {
-		for _, class := range byName {
-			if !containsClass(legacies, class.ID) {
-				legacies = append(legacies, class)
-			}
-		}
-	}
-
-	for _, legacy := range legacies {
-		foldAssetClass(legacy, surviving)
-	}
-}
-
-func containsClass(classes []models.AssetClass, id string) bool {
 	for _, class := range classes {
-		if class.ID == id {
-			return true
+		if isDuplicatePrivateCredit(class, surviving) {
+			foldAssetClass(class, surviving)
 		}
 	}
-	return false
 }
 
 // foldAssetClass moves one superseded class's orders and live configuration
@@ -93,12 +112,11 @@ func containsClass(classes []models.AssetClass, id string) bool {
 // was reclassified rather than leaving a silent change to real records to be
 // discovered later.
 func foldAssetClass(legacy, surviving models.AssetClass) {
-	if strings.EqualFold(legacy.Name, surviving.Name) {
-		// Two classes under one name: the orders already read as the
-		// surviving class's, so only the duplicate row itself has to go.
-		retireAssetClass(legacy, surviving, 0)
-		return
-	}
+	// Two classes under one name need no re-tagging: every order already
+	// reads as the surviving class's, which is exactly why both lines were
+	// claiming the same money. Only the duplicate's own configuration has
+	// to move, and then the row itself goes.
+	sameName := strings.EqualFold(strings.TrimSpace(legacy.Name), strings.TrimSpace(surviving.Name))
 
 	var orders int64
 	err := DB.Transaction(func(tx *gorm.DB) error {
@@ -108,13 +126,15 @@ func foldAssetClass(legacy, surviving models.AssetClass) {
 		// resolve to the same ledger accounts through
 		// isPrivateFinancingClass, so a facility's principal and profit were
 		// always booked where they are now.
-		result := tx.Model(&models.Order{}).
-			Where("asset_class = ?", legacy.Name).
-			Update("asset_class", surviving.Name)
-		if result.Error != nil {
-			return result.Error
+		if !sameName {
+			result := tx.Model(&models.Order{}).
+				Where("asset_class = ?", legacy.Name).
+				Update("asset_class", surviving.Name)
+			if result.Error != nil {
+				return result.Error
+			}
+			orders = result.RowsAffected
 		}
-		orders = result.RowsAffected
 
 		// Live configuration: a fund's band for the class, an IPS version's
 		// band, and a fund's own holding lines. These say what may be held
