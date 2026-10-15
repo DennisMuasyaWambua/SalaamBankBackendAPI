@@ -34,6 +34,7 @@ type PrivateCreditFacility struct {
 	PortfolioName string `json:"portfolio_name"`
 	ClientID      string `json:"client_id"`
 	ClientName    string `json:"client_name"`
+	CustodianID   string `json:"custodian_id"`
 	Custodian     string `json:"custodian"`
 	Currency      string `json:"currency"`
 	Status        string `json:"status"`
@@ -133,6 +134,7 @@ type privateCreditRow struct {
 	PortfolioID           string              `gorm:"column:portfolio_id"`
 	PortfolioName         string              `gorm:"column:portfolio_name"`
 	ClientID              string              `gorm:"column:client_id"`
+	CustodianID           string              `gorm:"column:custodian_id"`
 	Custodian             string              `gorm:"column:custodian"`
 }
 
@@ -156,6 +158,7 @@ func PrivateCreditFacilities(assetClass string, asOf string) (*PrivateCreditBook
 			"orders.status, orders.placement_date, orders.details, "+
 			"orders.principal_repaid_to_date, orders.profit_received_to_date, "+
 			"portfolios.id AS portfolio_id, portfolios.name AS portfolio_name, portfolios.client_id, "+
+			"COALESCE(portfolios.custodian_id, '') AS custodian_id, "+
 			"COALESCE(NULLIF(portfolios.custodian, ''), 'Unassigned') AS custodian").
 		Joins("JOIN portfolios ON portfolios.id = orders.portfolio_id").
 		Where("orders.asset_class = ? AND orders.status = ?", assetClass, OrderApproved).
@@ -217,6 +220,7 @@ func privateCreditFacilityFor(row privateCreditRow, at time.Time) PrivateCreditF
 		PortfolioID:           row.PortfolioID,
 		PortfolioName:         row.PortfolioName,
 		ClientID:              row.ClientID,
+		CustodianID:           row.CustodianID,
 		Custodian:             row.Custodian,
 		Currency:              row.Currency,
 		Status:                row.Status,
