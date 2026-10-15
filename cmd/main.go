@@ -71,6 +71,12 @@ func main() {
 	services.RenameCashAssetClass()
 	// Catches up a deployment seeded before Private Credit existed.
 	services.EnsureAssetClassesBackfilled()
+	// Folds a class created under the old "Private Financing" name into
+	// Private Credit, on a deployment that ended up carrying both — two
+	// lines in the universe for one asset class, with the book split
+	// between them. Must run after the backfill above, which is what
+	// guarantees the surviving class exists.
+	services.ConsolidatePrivateCreditAssetClass()
 	// The customer AML/CFT/CPF risk grid, laid down from the firm's
 	// assessment template and thereafter retuned by the risk desk.
 	services.EnsureAmlRiskFactorsSeeded()

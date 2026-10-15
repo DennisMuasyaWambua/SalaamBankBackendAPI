@@ -589,6 +589,25 @@ type PrivateFinancingSchedule struct {
 
 	PrincipalRepaidToDate float64 `json:"principal_repaid_to_date"`
 	ProfitReceivedToDate  float64 `json:"profit_received_to_date"`
+
+	// What the facility has earned so far this calendar year, and what the
+	// whole year will earn — the reading a desk wants part way through a
+	// multi-year term, where the term's own total says nothing about how the
+	// year is going.
+	//
+	// Year to date means every repayment falling in this calendar year that
+	// has already fallen due; scheduled means the year's repayments whether
+	// or not they have. Earned, not collected: a repayment that has fallen
+	// due counts here even where nobody has yet pressed collect, which is
+	// what distinguishes these from ProfitReceivedToDate above.
+	YearToDateYear     int     `json:"year_to_date_year"`
+	ProfitYearToDate   float64 `json:"profit_year_to_date"`
+	ClientYearToDate   float64 `json:"client_share_year_to_date"`
+	FirmYearToDate     float64 `json:"firm_share_year_to_date"`
+	CustodyYearToDate  float64 `json:"custody_fee_year_to_date"`
+	ProfitThisYear     float64 `json:"profit_scheduled_this_year"`
+	RepaymentsToDate   int     `json:"repayments_due_year_to_date"`
+	RepaymentsThisYear int     `json:"repayments_scheduled_this_year"`
 	// What is still owing on the facility — the figure the receivable in the
 	// ledger should agree with.
 	Outstanding float64 `json:"outstanding"`
@@ -948,7 +967,36 @@ func PrivateFinancingScheduleFor(orderID, asOf string) (*PrivateFinancingSchedul
 	if len(repayments) > 0 {
 		schedule.PaymentPerRepayment = repayments[0].Total
 	}
+	schedule.sumYearToDate(at.Year())
 	return schedule, nil
+}
+
+// sumYearToDate fills in how the facility's current calendar year is going:
+// what it has earned so far in the year, and what the whole year will earn.
+//
+// A facility runs for years, so the term's totals say nothing about the year
+// a reader is actually in — and the facility year the schedule groups on is
+// not a calendar year either, since it counts from whenever the money went
+// out. This is the calendar year, which is the one a report is drawn up for.
+func (schedule *PrivateFinancingSchedule) sumYearToDate(year int) {
+	schedule.YearToDateYear = year
+	prefix := strconv.Itoa(year)
+
+	for _, repayment := range schedule.Repayments {
+		if !strings.HasPrefix(repayment.DueDate, prefix) {
+			continue
+		}
+		schedule.RepaymentsThisYear++
+		schedule.ProfitThisYear = round2(schedule.ProfitThisYear + repayment.Profit)
+		if !repayment.Due {
+			continue
+		}
+		schedule.RepaymentsToDate++
+		schedule.ProfitYearToDate = round2(schedule.ProfitYearToDate + repayment.Profit)
+		schedule.CustodyYearToDate = round2(schedule.CustodyYearToDate + repayment.CustodyFee)
+		schedule.ClientYearToDate = round2(schedule.ClientYearToDate + repayment.ClientShare)
+		schedule.FirmYearToDate = round2(schedule.FirmYearToDate + repayment.FirmShare)
+	}
 }
 
 // markCollectedRepayments flags each repayment already covered by what has

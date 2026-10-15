@@ -472,6 +472,69 @@ func TestFacilityMatchesTheReportingWorkbook(t *testing.T) {
 	}
 }
 
+// A facility runs for years, so the term's totals say nothing about the
+// calendar year a reader is actually in. Year to date is what has fallen due
+// in this year — earned, whether or not anyone has pressed collect.
+func TestFacilityYearToDateCountsThisCalendarYearOnly(t *testing.T) {
+	terms := privateFinancingTermsFor(models.OrderDetails{
+		detailFacilityYears:      "2",
+		detailRepaymentFrequency: "Semi-Monthly",
+		detailCustodyFeePct:      "1",
+		detailClientSharePct:     "30",
+	})
+	// 1,000,000 at 9% over two years is 180,000 of profit over 48
+	// repayments: 3,750 each. The term starts on 12 January 2026, so 2026
+	// carries 24 of them and 2027 the other 24.
+	repayments := buildFacilityRepayments(1_000_000, 9, day("2026-01-12"), day("2026-07-24"), terms)
+	schedule := &PrivateFinancingSchedule{Repayments: repayments}
+	schedule.sumYearToDate(2026)
+
+	if schedule.YearToDateYear != 2026 {
+		t.Fatalf("year to date is for %d, want 2026", schedule.YearToDateYear)
+	}
+	// By 24 July, fourteen of 2026's repayments have fallen due: both rails
+	// of each month from January through July.
+	if schedule.RepaymentsToDate != 14 || schedule.RepaymentsThisYear != 24 {
+		t.Errorf("%d of %d repayments due year to date, want 14 of 24",
+			schedule.RepaymentsToDate, schedule.RepaymentsThisYear)
+	}
+	if schedule.ProfitYearToDate != round2(14*3750) {
+		t.Errorf("profit year to date = %.2f, want %.2f",
+			schedule.ProfitYearToDate, round2(14*3750))
+	}
+	if schedule.ProfitThisYear != round2(24*3750) {
+		t.Errorf("profit scheduled this year = %.2f, want %.2f",
+			schedule.ProfitThisYear, round2(24*3750))
+	}
+	// The shares and the custodian's cut add back to the profit earned, as
+	// they do everywhere else.
+	if got := round2(schedule.ClientYearToDate + schedule.FirmYearToDate + schedule.CustodyYearToDate); got != schedule.ProfitYearToDate {
+		t.Errorf("year-to-date shares and custody add to %.2f, want the profit %.2f",
+			got, schedule.ProfitYearToDate)
+	}
+
+	// The following year counts its own repayments, not the term's total.
+	next := &PrivateFinancingSchedule{Repayments: repayments}
+	next.sumYearToDate(2027)
+	if next.RepaymentsThisYear != 24 {
+		t.Errorf("2027 carries %d repayments, want 24", next.RepaymentsThisYear)
+	}
+	// Nothing in 2027 has fallen due as at the schedule's own as-of date.
+	if next.ProfitYearToDate != 0 {
+		t.Errorf("2027 profit year to date = %.2f, want 0 — none of it has fallen due",
+			next.ProfitYearToDate)
+	}
+
+	// A year the facility does not run in earns nothing and is scheduled
+	// nothing, rather than falling back on the term.
+	none := &PrivateFinancingSchedule{Repayments: repayments}
+	none.sumYearToDate(2030)
+	if none.ProfitThisYear != 0 || none.RepaymentsThisYear != 0 {
+		t.Errorf("a year outside the term shows %.2f over %d repayments, want nothing",
+			none.ProfitThisYear, none.RepaymentsThisYear)
+	}
+}
+
 // The two rollups are the same repayments counted another way, so they must
 // add to the same money: a semi-monthly facility is two repayments a month
 // and twenty-four a year.
