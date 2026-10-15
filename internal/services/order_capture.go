@@ -188,12 +188,28 @@ var orderCaptureSpecs = map[string]OrderCaptureSpec{
 			{Key: "structure", Label: "Structure", Type: "select", Required: true,
 				Options: []string{"Murabaha", "Ijara", "Musharakah", "Diminishing Musharakah",
 					"Other Approved Structure"}},
-			{Key: "repayments", Label: "Number of repayments", Type: "number", Required: true},
+			{Key: "advance", Label: "Advance", Type: "number",
+				Hint: "Paid over at the outset, so it is never financed and never scheduled. The schedule amortises the principal less this."},
+			// A facility is quoted in years and repayments a year, so either
+			// the term or the repayment count will do — whichever is
+			// captured fills the other in.
+			{Key: "facility_years", Label: "Facility period (years)", Type: "number",
+				Hint: "What the term's profit is struck on. Blank works it out from the repayments below."},
+			{Key: "repayments", Label: "Number of repayments", Type: "number",
+				Hint: "Blank works it out from the facility period and the frequency — four years semi-monthly is 96."},
 			{Key: "repayment_frequency", Label: "Repayment frequency", Type: "select",
 				Options: []string{"Semi-Monthly", "Monthly", "Quarterly", "Semi-Annual", "Annual"},
-				Hint:    "Semi-monthly falls on the 15th and the last day of each month."},
+				Hint:    "Semi-monthly falls twice a month, on the two days named below."},
+			{Key: "semi_monthly_days", Label: "Semi-monthly repayment days", Type: "text",
+				Hint: "The two days of the month a semi-monthly facility repays on. Blank uses the 12th and the 24th; \"15,31\" is the 15th and the month's last day."},
 			{Key: "first_repayment_date", Label: "First repayment date", Type: "date",
 				Hint: "Blank runs the schedule from one period after the money goes out."},
+			// Flat is how a facility is quoted and scheduled; reducing
+			// balance is the alternative, and must be stated rather than
+			// assumed since the two apportion the same total differently.
+			{Key: "profit_basis", Label: "Profit basis", Type: "select",
+				Options: []string{"Flat", "Reducing Balance"},
+				Hint:    "Flat strikes the term's profit once and divides it evenly. Reducing balance works each period's out on what is still owing. Blank is flat."},
 			// A facility's custody fee is charged on the profit it earns, not
 			// on the principal a twelfth at a time the way a deposit's is — so
 			// it is a share of profit like the two below rather than a rate per

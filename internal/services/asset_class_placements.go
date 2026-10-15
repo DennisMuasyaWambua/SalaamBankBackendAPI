@@ -32,11 +32,16 @@ type AssetClassPlacement struct {
 // The cash-like class carries no placements: cash is never "placed" via an
 // order, so it is drilled into by custodian instead — see
 // CustodianBalances.
+// Private credit carries a second view of the same orders alongside the
+// placement rows: a facility is not described by its ticket, so the section
+// shows what each one's schedule comes to over its term — see
+// PrivateCreditFacilities.
 type AssetClassSummary struct {
 	AssetClass        string                 `json:"asset_class"`
 	TotalKES          float64                `json:"total_kes"`
 	Placements        []AssetClassPlacement  `json:"placements"`
 	CustodianBalances []CustodianCashBalance `json:"custodian_balances,omitempty"`
+	PrivateCredit     *PrivateCreditBook     `json:"private_credit,omitempty"`
 }
 
 // assetClassPlacementRow is what the join returns, before conversion.
@@ -128,5 +133,18 @@ func AssetClassPlacements(assetClass string) (*AssetClassSummary, error) {
 		})
 	}
 	summary.TotalKES = round2(summary.TotalKES)
+
+	// A facility's ticket says almost nothing about it, so private credit
+	// gets its schedule-level view of the same orders under the placement
+	// rows. A facility whose terms will not expand is still listed there,
+	// with the reason against it, so the two views always carry the same
+	// orders.
+	if isPrivateFinancingClass(assetClass) {
+		book, err := PrivateCreditFacilities(assetClass, "")
+		if err != nil {
+			return nil, err
+		}
+		summary.PrivateCredit = book
+	}
 	return summary, nil
 }

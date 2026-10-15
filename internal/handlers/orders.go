@@ -243,6 +243,9 @@ func UpdatePrivateFinancingSplitHandler(w http.ResponseWriter, r *http.Request) 
 
 	var input struct {
 		ClientSharePct *float64 `json:"client_share_pct"`
+		// The month the new split applies from, as YYYY-MM. Blank is the
+		// current month — the ordinary case, a change agreed now.
+		EffectiveFrom string `json:"effective_from"`
 	}
 	if err := decode(r, &input); err != nil {
 		writeError(w, err)
@@ -253,7 +256,8 @@ func UpdatePrivateFinancingSplitHandler(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	order, err := services.UpdatePrivateFinancingSplit(actor, chi.URLParam(r, "orderID"), *input.ClientSharePct)
+	order, err := services.UpdatePrivateFinancingSplit(actor, chi.URLParam(r, "orderID"),
+		*input.ClientSharePct, input.EffectiveFrom)
 	if err != nil {
 		writeError(w, err)
 		return

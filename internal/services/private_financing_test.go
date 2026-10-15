@@ -1,6 +1,7 @@
 package services
 
 import (
+	"strconv"
 	"testing"
 
 	"fundmanagementbackend/internal/models"
@@ -24,6 +25,21 @@ func exampleFacility(t *testing.T) []PrivateFinancingRepayment {
 	return buildFacilityRepayments(1_200_000, 9, day("2026-01-31"), day("2026-12-31"), exampleFacilityTerms())
 }
 
+// The same facility written on a reducing balance instead, which a facility
+// must now say of itself.
+func reducingFacilityTerms() PrivateFinancingTerms {
+	return privateFinancingTermsFor(models.OrderDetails{
+		detailRepayments:         "12",
+		detailRepaymentFrequency: "Monthly",
+		detailProfitBasis:        ProfitBasisReducingBalance,
+	})
+}
+
+func reducingFacility(t *testing.T) []PrivateFinancingRepayment {
+	t.Helper()
+	return buildFacilityRepayments(1_200_000, 9, day("2026-01-31"), day("2026-12-31"), reducingFacilityTerms())
+}
+
 func TestFacilityRepaymentsReturnExactlyThePrincipalAdvanced(t *testing.T) {
 	repayments := exampleFacility(t)
 	if len(repayments) != 12 {
@@ -42,11 +58,106 @@ func TestFacilityRepaymentsReturnExactlyThePrincipalAdvanced(t *testing.T) {
 	}
 }
 
-// Profit falls as the balance does — that is what a reducing-balance
-// facility means, and it is the one convention the reporting workbook is not
-// consistent about, so it is pinned deliberately.
-func TestFacilityProfitFallsWithTheOutstandingBalance(t *testing.T) {
+// A flat facility strikes the whole term's profit once and divides it
+// evenly: every repayment is the same amount and carries the same profit.
+// This is the default, and it is how the reporting workbook schedules a
+// facility, so it is pinned against the workbook's own arithmetic.
+func TestFacilityFlatBasisDividesTheTermsProfitEvenly(t *testing.T) {
+	terms := exampleFacilityTerms()
+	if terms.ProfitBasis != ProfitBasisFlat {
+		t.Fatalf("default profit basis = %q, want %q", terms.ProfitBasis, ProfitBasisFlat)
+	}
+	if terms.Years != 1 {
+		t.Fatalf("twelve monthly repayments = %.4f years, want 1", terms.Years)
+	}
+
 	repayments := exampleFacility(t)
+	// 1,200,000 at 9% for one year is 108,000 of profit over twelve
+	// repayments: 9,000 each, every repayment alike.
+	for _, repayment := range repayments {
+		if repayment.Profit != 9000 {
+			t.Errorf("%s: profit = %.2f, want 9000.00 on a flat facility",
+				repayment.Period, repayment.Profit)
+		}
+		if repayment.Total != 109000 {
+			t.Errorf("%s: repayment = %.2f, want 109000.00 (100,000 principal + 9,000 profit)",
+				repayment.Period, repayment.Total)
+		}
+	}
+
+	// Cost price and principal both close at exactly zero.
+	last := repayments[len(repayments)-1]
+	if last.ClosingBalance != 0 || last.EndingBalance != 0 {
+		t.Errorf("final repayment leaves %.2f principal and %.2f of the cost price, want both 0",
+			last.ClosingBalance, last.EndingBalance)
+	}
+	if first := repayments[0]; first.EndingBalance != round2(1_308_000-109_000) {
+		t.Errorf("after one repayment %.2f of the cost price is left, want %.2f",
+			first.EndingBalance, round2(1_308_000-109_000))
+	}
+}
+
+// A facility quoted in years need not have its repayments counted out by
+// hand: four years semi-monthly is ninety-six of them, and the term's profit
+// is struck on the years either way.
+func TestFacilityTermInYearsImpliesItsRepayments(t *testing.T) {
+	terms := privateFinancingTermsFor(models.OrderDetails{
+		detailFacilityYears:      "4",
+		detailRepaymentFrequency: "Semi-Monthly",
+	})
+	if terms.Repayments != 96 {
+		t.Errorf("four years semi-monthly = %d repayments, want 96", terms.Repayments)
+	}
+	if terms.Years != 4 {
+		t.Errorf("term = %.2f years, want 4", terms.Years)
+	}
+
+	// 1,000,000 at 9% over four years is 360,000 of profit, whatever the
+	// cadence: the term is what it is struck on.
+	repayments := buildFacilityRepayments(1_000_000, 9, day("2025-12-12"), day("2025-12-12"), terms)
+	total := 0.0
+	for _, repayment := range repayments {
+		total = round2(total + repayment.Profit)
+	}
+	if total != 360_000 {
+		t.Errorf("term's profit = %.2f, want 360000.00 (1,000,000 × 9%% × 4)", total)
+	}
+}
+
+// An advance is settled at the outset, so it is never financed: it earns no
+// profit and is never scheduled.
+func TestFacilityAdvanceIsNeitherFinancedNorScheduled(t *testing.T) {
+	terms := privateFinancingTermsFor(models.OrderDetails{
+		detailRepayments: "12",
+		detailAdvance:    "200000",
+	})
+	if terms.Advance != 200_000 {
+		t.Fatalf("advance = %.2f, want 200000.00", terms.Advance)
+	}
+
+	repayments := buildFacilityRepayments(1_200_000, 9, day("2026-01-31"), day("2026-12-31"), terms)
+	principal, profit := 0.0, 0.0
+	for _, repayment := range repayments {
+		principal = round2(principal + repayment.Principal)
+		profit = round2(profit + repayment.Profit)
+	}
+	// Only the million financed amortises, and only it earns.
+	if principal != 1_000_000 {
+		t.Errorf("principal scheduled = %.2f, want 1000000.00 (1,200,000 less the 200,000 advance)", principal)
+	}
+	if profit != 90_000 {
+		t.Errorf("profit over the term = %.2f, want 90000.00 (1,000,000 × 9%%)", profit)
+	}
+}
+
+// Profit falls as the balance does — that is what a reducing-balance
+// facility means, and a facility written that way must say so, since the
+// house convention is flat.
+func TestFacilityProfitFallsWithTheOutstandingBalance(t *testing.T) {
+	if !reducingFacilityTerms().Overridden {
+		t.Error("a facility stating a reducing balance should read as overridden")
+	}
+	repayments := reducingFacility(t)
 
 	// First month: the whole principal is outstanding, one month at 9% a year.
 	if got := repayments[0].Profit; got != 9000 {
@@ -119,10 +230,10 @@ func TestFacilityCustodyFeeIsAShareOfProfitEarned(t *testing.T) {
 		t.Errorf("client share = %.2f, want 2673.00 (30%% of the net)", first.ClientShare)
 	}
 
-	// The fee falls with the profit it is charged on, since the profit falls
-	// with the balance.
-	last := exampleFacility(t)[11]
-	if last.CustodyFee >= first.CustodyFee {
+	// On a reducing-balance facility the fee falls with the profit it is
+	// charged on, since the profit falls with the balance.
+	last := reducingFacility(t)[11]
+	if last.CustodyFee >= reducingFacility(t)[0].CustodyFee {
 		t.Errorf("final custody fee %.2f should be below the first %.2f",
 			last.CustodyFee, first.CustodyFee)
 	}
@@ -138,11 +249,11 @@ func TestFacilityCustodyFeeIsAShareOfProfitEarned(t *testing.T) {
 	}
 }
 
-// Semi-monthly repayments fall twice a month, on the 15th and the month's
-// last day — a cadence that cannot be expressed in whole months at all, and
-// which must not drift off the calendar the way a fixed fifteen-day step
-// would.
-func TestFacilitySemiMonthlyFallsOnTheFifteenthAndMonthEnd(t *testing.T) {
+// Semi-monthly repayments fall twice a month, on the 12th and the 24th
+// unless the facility names its own two days — a cadence that cannot be
+// expressed in whole months at all, and which must not drift off the
+// calendar the way a fixed fifteen-day step would.
+func TestFacilitySemiMonthlyFallsOnTheTwelfthAndTwentyFourth(t *testing.T) {
 	terms := privateFinancingTermsFor(models.OrderDetails{
 		detailRepayments:         "6",
 		detailRepaymentFrequency: "Semi-Monthly",
@@ -150,32 +261,269 @@ func TestFacilitySemiMonthlyFallsOnTheFifteenthAndMonthEnd(t *testing.T) {
 	if terms.PeriodsPerYear != 24 {
 		t.Fatalf("semi-monthly = %d periods a year, want 24", terms.PeriodsPerYear)
 	}
+	if got := terms.SemiMonthlyDays; len(got) != 2 || got[0] != 12 || got[1] != 24 {
+		t.Fatalf("default semi-monthly days = %v, want [12 24]", got)
+	}
 
-	// Starting on the 15th: 15th, month-end, 15th, month-end, …
-	fromMid := buildFacilityRepayments(1_200_000, 9, day("2026-01-15"), day("2026-12-31"), terms)
-	wantMid := []string{
+	// Starting on the 12th: 12th, 24th, 12th, 24th, …
+	fromFirst := buildFacilityRepayments(1_200_000, 9, day("2025-12-12"), day("2026-12-31"), terms)
+	wantFirst := []string{
+		"2025-12-12", "2025-12-24", "2026-01-12", "2026-01-24", "2026-02-12", "2026-02-24",
+	}
+	for i, due := range wantFirst {
+		if fromFirst[i].DueDate != due {
+			t.Errorf("from the 12th, repayment %d falls %s, want %s", i+1, fromFirst[i].DueDate, due)
+		}
+	}
+
+	// Starting after the 12th snaps onto the 24th rail instead.
+	fromSecond := buildFacilityRepayments(1_200_000, 9, day("2025-12-20"), day("2026-12-31"), terms)
+	wantSecond := []string{
+		"2025-12-24", "2026-01-12", "2026-01-24", "2026-02-12", "2026-02-24", "2026-03-12",
+	}
+	for i, due := range wantSecond {
+		if fromSecond[i].DueDate != due {
+			t.Errorf("from the 24th, repayment %d falls %s, want %s", i+1, fromSecond[i].DueDate, due)
+		}
+	}
+
+	// Half a year's profit over six of twenty-four periods: the term here is
+	// six twenty-fourths of a year, so 1,200,000 × 9% × 6/24 = 27,000,
+	// which is 4,500 a repayment.
+	if got := fromFirst[0].Profit; got != 4500 {
+		t.Errorf("semi-monthly profit = %.2f, want 4500.00 (half a monthly period)", got)
+	}
+}
+
+// A facility repaying on its own two days says so, and a day past the end of
+// a short month clamps to that month's last — which is how a facility
+// written to the 15th and month-end is captured.
+func TestFacilitySemiMonthlyDaysAreTheFacilitysOwn(t *testing.T) {
+	terms := privateFinancingTermsFor(models.OrderDetails{
+		detailRepayments:         "6",
+		detailRepaymentFrequency: "Semi-Monthly",
+		detailSemiMonthlyDays:    "15,31",
+	})
+	if got := terms.SemiMonthlyDays; len(got) != 2 || got[0] != 15 || got[1] != 31 {
+		t.Fatalf("captured semi-monthly days = %v, want [15 31]", got)
+	}
+	if !terms.Overridden {
+		t.Error("a facility naming its own repayment days should read as overridden")
+	}
+
+	repayments := buildFacilityRepayments(1_200_000, 9, day("2026-01-15"), day("2026-12-31"), terms)
+	want := []string{
 		"2026-01-15", "2026-01-31", "2026-02-15", "2026-02-28", "2026-03-15", "2026-03-31",
 	}
-	for i, due := range wantMid {
-		if fromMid[i].DueDate != due {
-			t.Errorf("from the 15th, repayment %d falls %s, want %s", i+1, fromMid[i].DueDate, due)
+	for i, due := range want {
+		if repayments[i].DueDate != due {
+			t.Errorf("repayment %d falls %s, want %s", i+1, repayments[i].DueDate, due)
 		}
 	}
 
-	// Starting after the 15th snaps onto the month-end rail instead.
-	fromEnd := buildFacilityRepayments(1_200_000, 9, day("2026-01-31"), day("2026-12-31"), terms)
-	wantEnd := []string{
-		"2026-01-31", "2026-02-15", "2026-02-28", "2026-03-15", "2026-03-31", "2026-04-15",
+	// Nonsense days leave the house pair standing rather than scheduling a
+	// facility onto a day that does not exist.
+	for _, raw := range []string{"", "12", "0,40", "12,12", "the 12th and 24th"} {
+		got := privateFinancingTermsFor(models.OrderDetails{
+			detailRepayments:         "6",
+			detailRepaymentFrequency: "Semi-Monthly",
+			detailSemiMonthlyDays:    raw,
+		})
+		if len(got.SemiMonthlyDays) != 2 || got.SemiMonthlyDays[0] != 12 || got.SemiMonthlyDays[1] != 24 {
+			t.Errorf("days %q were read as %v, want the default [12 24] to stand", raw, got.SemiMonthlyDays)
+		}
 	}
-	for i, due := range wantEnd {
-		if fromEnd[i].DueDate != due {
-			t.Errorf("from month-end, repayment %d falls %s, want %s", i+1, fromEnd[i].DueDate, due)
+}
+
+// The split may be renegotiated while a facility runs. A change bites from
+// the start of the month it names — both of a semi-monthly month's
+// repayments together — and nothing before it is restated.
+func TestFacilityShareChangeAppliesFromItsMonthAndRestatesNothing(t *testing.T) {
+	terms := privateFinancingTermsFor(models.OrderDetails{
+		detailRepayments:         "8",
+		detailRepaymentFrequency: "Semi-Monthly",
+		detailClientSharePct:     "30",
+		detailShareChanges:       "2026-02=80",
+	})
+	if len(terms.ShareChanges) != 1 || terms.ShareChanges[0].ClientSharePct != 80 {
+		t.Fatalf("share changes = %+v, want one change to 80%%", terms.ShareChanges)
+	}
+
+	repayments := buildFacilityRepayments(1_200_000, 9, day("2026-01-12"), day("2026-12-31"), terms)
+	wantPct := []float64{30, 30, 80, 80, 80, 80, 80, 80}
+	for i, want := range wantPct {
+		if repayments[i].ClientSharePct != want {
+			t.Errorf("repayment %d (%s) divided on %.0f%%, want %.0f%%",
+				i+1, repayments[i].DueDate, repayments[i].ClientSharePct, want)
+		}
+		if got := round2(repayments[i].ClientShare + repayments[i].FirmShare); got != repayments[i].NetProfit {
+			t.Errorf("repayment %d: shares add to %.2f, want the net profit %.2f",
+				i+1, got, repayments[i].NetProfit)
 		}
 	}
 
-	// Half a month's profit, not a whole one: 1,200,000 × 9% ÷ 24.
-	if got := fromMid[0].Profit; got != 4500 {
-		t.Errorf("semi-monthly profit = %.2f, want 4500.00 (half a monthly period)", got)
+	// Both January repayments keep the original split; both February ones
+	// move. A change never divides a month between two splits.
+	if repayments[1].Period != "2026-01" || repayments[2].Period != "2026-02" {
+		t.Fatalf("fixture: repayments 2 and 3 fall %s and %s, want 2026-01 and 2026-02",
+			repayments[1].Period, repayments[2].Period)
+	}
+
+	// A clause naming no month, or a percentage outside 0–100, is dropped
+	// rather than guessed at.
+	for _, raw := range []string{"80", "nonsense=80", "2026-02=140", "2026-02=-1", "2026-13=50"} {
+		if got := parseShareChanges(raw); len(got) != 0 {
+			t.Errorf("share change %q was read as %+v, want it dropped", raw, got)
+		}
+	}
+}
+
+// The whole thing end to end, pinned against the reporting workbook's own
+// worked facility: USD 1,430,307.69 at 9% over four years, repaying on the
+// 12th and the 24th from a disbursement on 1 December 2025, custody 1% of
+// profit, the client on 30% of the net until the split was renegotiated to
+// 80% from August 2026.
+//
+// Every figure below is the workbook's. If any of them moves, the schedule
+// this system bills on has stopped agreeing with the one the desk reports
+// on, which is the thing most worth catching.
+func TestFacilityMatchesTheReportingWorkbook(t *testing.T) {
+	details := models.OrderDetails{
+		detailFacilityYears:      "4",
+		detailRepaymentFrequency: "Semi-Monthly",
+		detailCustodyFeePct:      "1",
+		detailClientSharePct:     "30",
+		detailShareChanges:       "2026-08=80",
+	}
+	terms := privateFinancingTermsFor(details)
+
+	disbursed := "2025-12-01"
+	firstDue, err := facilityFirstDue(models.Order{PlacementDate: &disbursed, Details: details}, terms)
+	if err != nil {
+		t.Fatalf("first repayment date: %v", err)
+	}
+	// Money out on the 1st repays on the 12th — the next rail of the grid,
+	// not a whole period later and never the day of disbursement itself.
+	if got := firstDue.Format(dateLayout); got != "2025-12-12" {
+		t.Fatalf("first repayment falls %s, want 2025-12-12", got)
+	}
+
+	repayments := buildFacilityRepayments(1_430_307.69, 9, firstDue, day("2030-01-01"), terms)
+	if len(repayments) != 96 {
+		t.Fatalf("four years on the 12th and 24th = %d repayments, want 96", len(repayments))
+	}
+
+	for _, want := range []struct {
+		what string
+		got  float64
+		then float64
+	}{
+		{"repayment", repayments[0].Total, 20_262.69},
+		{"principal per repayment", repayments[0].Principal, 14_899.04},
+		{"profit per repayment", repayments[0].Profit, 5_363.65},
+		{"custody fee per repayment", repayments[0].CustodyFee, 53.64},
+	} {
+		if want.got != want.then {
+			t.Errorf("%s = %.2f, want %.2f", want.what, want.got, want.then)
+		}
+	}
+
+	profit, custody, client, firm := 0.0, 0.0, 0.0, 0.0
+	for _, repayment := range repayments {
+		profit = round2(profit + repayment.Profit)
+		custody = round2(custody + repayment.CustodyFee)
+		client = round2(client + repayment.ClientShare)
+		firm = round2(firm + repayment.FirmShare)
+	}
+	if profit != 514_910.77 {
+		t.Errorf("term's profit = %.2f, want 514910.77 (1,430,307.69 × 9%% × 4)", profit)
+	}
+	if custody != 5_149.44 {
+		t.Errorf("custody fee over the term = %.2f, want 5149.44", custody)
+	}
+	if got := round2(client + firm); got != round2(profit-custody) {
+		t.Errorf("shares add to %.2f, want the net profit %.2f", got, round2(profit-custody))
+	}
+
+	// The renegotiation bites in August, and takes both of that month's
+	// repayments with it.
+	for _, want := range []struct {
+		index int
+		due   string
+		pct   float64
+	}{
+		{14, "2026-07-12", 30}, {15, "2026-07-24", 30},
+		{16, "2026-08-12", 80}, {17, "2026-08-24", 80},
+	} {
+		repayment := repayments[want.index]
+		if repayment.DueDate != want.due || repayment.ClientSharePct != want.pct {
+			t.Errorf("repayment %d falls %s on %.0f%%, want %s on %.0f%%",
+				repayment.Number, repayment.DueDate, repayment.ClientSharePct, want.due, want.pct)
+		}
+	}
+
+	last := repayments[len(repayments)-1]
+	if last.DueDate != "2029-11-24" {
+		t.Errorf("final repayment falls %s, want 2029-11-24", last.DueDate)
+	}
+	if last.ClosingBalance != 0 || last.EndingBalance != 0 {
+		t.Errorf("facility closes owing %.2f principal and %.2f of its cost price, want both 0",
+			last.ClosingBalance, last.EndingBalance)
+	}
+}
+
+// The two rollups are the same repayments counted another way, so they must
+// add to the same money: a semi-monthly facility is two repayments a month
+// and twenty-four a year.
+func TestFacilityRollupsAgreeWithTheRepaymentsTheyGroup(t *testing.T) {
+	terms := privateFinancingTermsFor(models.OrderDetails{
+		detailFacilityYears:      "2",
+		detailRepaymentFrequency: "Semi-Monthly",
+	})
+	repayments := buildFacilityRepayments(1_000_000, 9, day("2026-01-12"), day("2026-06-30"), terms)
+	if len(repayments) != 48 {
+		t.Fatalf("two years semi-monthly = %d repayments, want 48", len(repayments))
+	}
+
+	months := groupRepayments(repayments,
+		func(r PrivateFinancingRepayment) string { return r.Period },
+		func(r PrivateFinancingRepayment) string { return r.Label })
+	years := groupRepayments(repayments,
+		func(r PrivateFinancingRepayment) string { return strconv.Itoa(r.FacilityYear) },
+		func(r PrivateFinancingRepayment) string { return "Year " + strconv.Itoa(r.FacilityYear) })
+
+	if len(months) != 24 {
+		t.Errorf("forty-eight semi-monthly repayments fall in %d months, want 24", len(months))
+	}
+	if len(years) != 2 {
+		t.Errorf("a two-year term groups into %d years, want 2", len(years))
+	}
+	if months[0].LastNumber != 2 || len(months[0].DueDates) != 2 {
+		t.Errorf("first month covers repayments to %d over %d dates, want 2 and 2",
+			months[0].LastNumber, len(months[0].DueDates))
+	}
+
+	for _, group := range [][]PrivateFinancingPeriod{months, years} {
+		principal, profit, client := 0.0, 0.0, 0.0
+		for _, period := range group {
+			principal = round2(principal + period.Principal)
+			profit = round2(profit + period.Profit)
+			client = round2(client + period.ClientShare)
+		}
+		if principal != 1_000_000 {
+			t.Errorf("rollup principal = %.2f, want 1000000.00", principal)
+		}
+		if profit != 180_000 {
+			t.Errorf("rollup profit = %.2f, want 180000.00 (1,000,000 × 9%% × 2)", profit)
+		}
+		if client == 0 {
+			t.Error("rollup client share came to nothing")
+		}
+	}
+	// The last group closes the facility out, as the last repayment does.
+	if last := years[len(years)-1]; last.ClosingBalance != 0 || last.EndingBalance != 0 {
+		t.Errorf("final year leaves %.2f principal and %.2f cost price, want both 0",
+			last.ClosingBalance, last.EndingBalance)
 	}
 }
 
