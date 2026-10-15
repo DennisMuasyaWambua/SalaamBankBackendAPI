@@ -183,8 +183,12 @@ func PrivateFinancingScheduleHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, schedule)
 }
 
-// RecordPrivateFinancingRepaymentHandler collects the next repayment now due
-// on a facility — the principal coming back and the profit earned on it.
+// RecordPrivateFinancingRepaymentHandler collects the next repayment due on
+// a facility — the principal coming back and the profit earned on it.
+//
+// The body may state the day the money actually came in; blank is today.
+// That date is what the postings carry and what the schedule is read at, so
+// cash banked on the 12th and recorded on the 14th still lands on the 12th.
 // POST /api/orders/{orderID}/record-repayment
 func RecordPrivateFinancingRepaymentHandler(w http.ResponseWriter, r *http.Request) {
 	actor, err := currentUser(r)
@@ -193,7 +197,19 @@ func RecordPrivateFinancingRepaymentHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	result, err := services.RecordPrivateFinancingRepayment(actor, chi.URLParam(r, "orderID"))
+	// An empty body is still a valid request: it means "collected today".
+	var input struct {
+		CollectedOn string `json:"collected_on"`
+	}
+	if r.ContentLength > 0 {
+		if err := decode(r, &input); err != nil {
+			writeError(w, err)
+			return
+		}
+	}
+
+	result, err := services.RecordPrivateFinancingRepayment(actor,
+		chi.URLParam(r, "orderID"), input.CollectedOn)
 	if err != nil {
 		writeError(w, err)
 		return

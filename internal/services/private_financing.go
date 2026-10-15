@@ -1072,12 +1072,14 @@ func remainingRepayments(repayments []PrivateFinancingRepayment,
 
 // PrivateFinancingRepaymentResult is what one collection came to.
 type PrivateFinancingRepaymentResult struct {
-	OrderID   string  `json:"order_id"`
-	Period    string  `json:"period"`
-	Principal float64 `json:"principal"`
-	Profit    float64 `json:"profit"`
-	Total     float64 `json:"total"`
-	Currency  string  `json:"currency"`
+	OrderID string `json:"order_id"`
+	Period  string `json:"period"`
+	// The day the money came in, which is what the postings are dated.
+	CollectedOn string  `json:"collected_on"`
+	Principal   float64 `json:"principal"`
+	Profit      float64 `json:"profit"`
+	Total       float64 `json:"total"`
+	Currency    string  `json:"currency"`
 	// What is still owing once this is in.
 	Outstanding float64 `json:"outstanding"`
 	Collected   bool    `json:"collected"`
@@ -1162,7 +1164,20 @@ func collectRepayments(tx *gorm.DB, actor *models.User, order models.Order, clie
 //
 // Collecting again before another repayment falls due is harmless: it finds
 // nothing newly owed and collects nothing.
-func RecordPrivateFinancingRepayment(actor *models.User, orderID string) (*PrivateFinancingRepaymentResult, error) {
+// collectedOn is the day the money actually came in, which the caller
+// states: cash is banked on a date, and it is routinely recorded a day or
+// two later. Blank is today, the ordinary case.
+//
+// The date does two things at once, deliberately. It dates the postings, so
+// the ledger says when the money arrived rather than when somebody typed it
+// in; and it is the as-of date the schedule is read at, so what counts as
+// having fallen due is judged on that same day. Those cannot sensibly
+// differ: collecting as at the 12th means collecting the repayment that was
+// due by the 12th.
+//
+// A date in the future is refused. It would let a repayment be collected
+// before it falls due, and post cash into a period that has not happened.
+func RecordPrivateFinancingRepayment(actor *models.User, orderID, collectedOn string) (*PrivateFinancingRepaymentResult, error) {
 	order, err := requireFacility(orderID)
 	if err != nil {
 		return nil, err
@@ -1171,8 +1186,16 @@ func RecordPrivateFinancingRepayment(actor *models.User, orderID string) (*Priva
 		return nil, Conflict("This facility is not open, so there is nothing to collect")
 	}
 
-	now := time.Now()
-	schedule, err := PrivateFinancingScheduleFor(order.ID, now.Format(dateLayout))
+	at, err := resolveAsOf(collectedOn)
+	if err != nil {
+		return nil, BadRequest("The collection date must be a date formatted YYYY-MM-DD")
+	}
+	today := time.Now().UTC()
+	if at.After(time.Date(today.Year(), today.Month(), today.Day(), 0, 0, 0, 0, time.UTC)) {
+		return nil, BadRequest("A repayment cannot be collected on a future date")
+	}
+
+	schedule, err := PrivateFinancingScheduleFor(order.ID, at.Format(dateLayout))
 	if err != nil {
 		return nil, err
 	}
@@ -1182,7 +1205,9 @@ func RecordPrivateFinancingRepayment(actor *models.User, orderID string) (*Priva
 		return &PrivateFinancingRepaymentResult{
 			OrderID: order.ID, Currency: order.Currency,
 			Outstanding: schedule.Outstanding, Collected: false,
-			Message: "No repayment has fallen due on this facility since the last one was collected.",
+			Message: fmt.Sprintf(
+				"No repayment had fallen due on this facility as at %s that has not already been collected.",
+				at.Format(dateLayout)),
 		}, nil
 	}
 
@@ -1190,7 +1215,7 @@ func RecordPrivateFinancingRepayment(actor *models.User, orderID string) (*Priva
 	if err := DB.Transaction(func(tx *gorm.DB) error {
 		var err error
 		principal, profit, err = collectRepayments(tx, actor, *order, schedule.ClientID,
-			[]PrivateFinancingRepayment{*next}, now)
+			[]PrivateFinancingRepayment{*next}, at)
 		return err
 	}); err != nil {
 		return nil, err
@@ -1198,14 +1223,15 @@ func RecordPrivateFinancingRepayment(actor *models.User, orderID string) (*Priva
 
 	outstanding := round2(schedule.Outstanding - principal)
 	RecordAudit(actor, AuditModuleOrders, "Collected facility repayment", placementLabel(*order),
-		fmt.Sprintf("%.2f %s principal and %.2f profit for %s; %.2f still owing",
-			principal, order.Currency, profit, next.Period, outstanding))
+		fmt.Sprintf("%.2f %s principal and %.2f profit for %s, collected %s; %.2f still owing",
+			principal, order.Currency, profit, next.Period, at.Format(dateLayout), outstanding))
 
 	return &PrivateFinancingRepaymentResult{
-		OrderID: order.ID, Period: next.Period,
+		OrderID: order.ID, Period: next.Period, CollectedOn: at.Format(dateLayout),
 		Principal: principal, Profit: profit, Total: round2(principal + profit),
 		Currency: order.Currency, Outstanding: outstanding, Collected: true,
-		Message: fmt.Sprintf("Repayment %d of %d collected.", next.Number, len(schedule.Repayments)),
+		Message: fmt.Sprintf("Repayment %d of %d collected, dated %s.",
+			next.Number, len(schedule.Repayments), at.Format(dateLayout)),
 	}, nil
 }
 
