@@ -187,11 +187,30 @@ func ListAssetClassesWithAmounts(includeInactive bool) ([]AssetClassView, error)
 		}
 	}
 
+	// Property, like cash, is never placed through an order: a building is
+	// acquired into its own register and revalued there, so what the book
+	// holds in it is the register's own current value, not a sum of order
+	// amounts — which would read nought. See services/property.go.
+	var property float64
+	for _, class := range classes {
+		if isPropertyAssetClass(class.Name) {
+			summary, err := BuildPropertySummary()
+			if err != nil {
+				return nil, err
+			}
+			property = summary.InvestmentBalance
+			break
+		}
+	}
+
 	views := make([]AssetClassView, 0, len(classes))
 	for _, class := range classes {
 		amount := totals[class.Name]
-		if isCashAssetClass(class) {
+		switch {
+		case isCashAssetClass(class):
 			amount = cash
+		case isPropertyAssetClass(class.Name):
+			amount = property
 		}
 		views = append(views, AssetClassView{AssetClass: class, AmountKES: round2(amount)})
 	}

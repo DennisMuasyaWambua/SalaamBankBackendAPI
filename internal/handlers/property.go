@@ -89,6 +89,19 @@ func ListLeasesHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 // CreateLeaseHandler POST /api/property/leases
+// RentScheduleHandler is one lease's rent over its whole term: what the
+// tenant is invoiced each quarter, and how the rent inside it divides.
+// GET /api/property/leases/{leaseID}/rent-schedule?as_of=YYYY-MM-DD
+func RentScheduleHandler(w http.ResponseWriter, r *http.Request) {
+	schedule, err := services.RentScheduleFor(
+		chi.URLParam(r, "leaseID"), r.URL.Query().Get("as_of"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, schedule)
+}
+
 func CreateLeaseHandler(w http.ResponseWriter, r *http.Request) {
 	actor, err := currentUser(r)
 	if err != nil {

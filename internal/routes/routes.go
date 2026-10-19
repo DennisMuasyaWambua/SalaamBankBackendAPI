@@ -727,6 +727,10 @@ func registerPropertyRoutes(r chi.Router) {
 		r.With(write).Post("/tenants", handlers.CreateTenantHandler)
 		r.With(read).Get("/leases", handlers.ListLeasesHandler)
 		r.With(write).Post("/leases", handlers.CreateLeaseHandler)
+		// What one lease bills over its whole term — the quarterly invoices
+		// it escalates through, and how the rent in each divides. Reading
+		// the register, so the same permission as the rest of it.
+		r.With(read).Get("/leases/{leaseID}/rent-schedule", handlers.RentScheduleHandler)
 
 		r.With(read).Get("/rent-invoices", handlers.ListRentInvoicesHandler)
 		r.With(post).Post("/rent-invoices", handlers.CreateRentInvoiceHandler)

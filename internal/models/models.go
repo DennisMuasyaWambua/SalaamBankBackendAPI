@@ -879,6 +879,13 @@ const (
 
 // Lease is one tenant's contract on one property. Whether it is active,
 // upcoming or expired is read off the dates rather than stored.
+//
+// The fields below AnnualRent are the commercial terms a rent schedule is
+// worked out from — area by rate, escalating each anniversary, billed a
+// quarter in advance. They are optional: a lease that states none is a flat
+// AnnualRent billed on its Frequency, which is how every lease on the book
+// was captured before the schedule existed, and still bills correctly. See
+// services/rent_schedule.go.
 type Lease struct {
 	ID         string    `gorm:"type:char(36);primaryKey" json:"id"`
 	PropertyID string    `gorm:"type:char(36);not null;index" json:"property_id"`
@@ -889,7 +896,40 @@ type Lease struct {
 	Frequency  string    `gorm:"size:20;not null" json:"frequency"`
 	CreatedBy  int64     `json:"created_by"`
 	CreatedAt  time.Time `json:"created_at"`
+
+	// Lettable area the rent is struck on, and the two rates per square
+	// foot: what the tenant pays for rent and parking, and the service
+	// charge billed alongside it. The service charge is billed but never
+	// shared — it reimburses a cost rather than earning anything.
+	AreaSqft           float64 `gorm:"type:decimal(18,2);not null;default:0" json:"area_sqft"`
+	RentRatePerSqft    float64 `gorm:"type:decimal(18,4);not null;default:0" json:"rent_rate_per_sqft"`
+	ServiceRatePerSqft float64 `gorm:"type:decimal(18,4);not null;default:0" json:"service_rate_per_sqft"`
+	// Whether the rates above are quoted per month or per quarter. A
+	// monthly rate bills three months to a quarterly invoice; a quarterly
+	// one bills as stated. See RateBasisMonthly.
+	RateBasis string `gorm:"size:10;not null;default:'MONTHLY'" json:"rate_basis"`
+	// Put up by this much on each lease anniversary.
+	EscalationPct float64 `gorm:"type:decimal(6,3);not null;default:0" json:"escalation_pct"`
+	// Whether the escalation lifts the service charge too, or the rent
+	// alone. Most leases escalate the rent only.
+	EscalateService bool `gorm:"not null;default:false" json:"escalate_service"`
+	// The client's share of the rent — not of the service charge. Blank
+	// (zero) on a lease captured before the split existed, which the
+	// schedule reads as the firm's standard share rather than as nothing.
+	ClientSharePct float64 `gorm:"type:decimal(5,2);not null;default:0" json:"client_share_pct"`
+	// Renegotiations of that share, and of the rent rate, each effective
+	// from the start of a month — "2026-08=80;2027-01=60". Stored as one
+	// string for the same reason a facility's are: they are read together,
+	// written rarely, and never queried on.
+	ShareChanges string `gorm:"type:text" json:"share_changes"`
+	RateChanges  string `gorm:"type:text" json:"rate_changes"`
 }
+
+// How a lease's rates are quoted.
+const (
+	RateBasisMonthly   = "MONTHLY"
+	RateBasisQuarterly = "QUARTERLY"
+)
 
 // PropertyValuation is one revaluation. Recording it moves the property's
 // current value; the previous value is copied here so the history stands

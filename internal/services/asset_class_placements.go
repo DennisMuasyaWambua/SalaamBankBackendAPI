@@ -42,6 +42,9 @@ type AssetClassSummary struct {
 	Placements        []AssetClassPlacement  `json:"placements"`
 	CustodianBalances []CustodianCashBalance `json:"custodian_balances,omitempty"`
 	PrivateCredit     *PrivateCreditBook     `json:"private_credit,omitempty"`
+	// Property carries its register's own figures instead of placements:
+	// the class is originated in that register, not on the blotter.
+	Property *PropertySummary `json:"property,omitempty"`
 }
 
 // assetClassPlacementRow is what the join returns, before conversion.
@@ -84,6 +87,24 @@ func AssetClassPlacements(assetClass string) (*AssetClassSummary, error) {
 		}
 		summary.TotalKES = round2(summary.TotalKES)
 		return summary, nil
+	}
+
+	// Property, like cash, is never placed through an order: it is acquired
+	// into its own register, let, revalued and billed there. The universe's
+	// property section is that register — see services/property.go and the
+	// property page the class opens into — so the class's own total is the
+	// register's current value and there are no placements to list.
+	if isPropertyAssetClass(assetClass) {
+		summary, err := BuildPropertySummary()
+		if err != nil {
+			return nil, err
+		}
+		return &AssetClassSummary{
+			AssetClass: assetClass,
+			TotalKES:   summary.InvestmentBalance,
+			Placements: []AssetClassPlacement{},
+			Property:   summary,
+		}, nil
 	}
 
 	var rows []assetClassPlacementRow

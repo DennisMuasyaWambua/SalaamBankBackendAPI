@@ -473,6 +473,19 @@ type CreateLeaseInput struct {
 	EndDate    string  `json:"end_date"`
 	AnnualRent float64 `json:"annual_rent"`
 	Frequency  string  `json:"frequency"`
+
+	// The commercial terms a rent schedule is worked out from. All
+	// optional: a lease that states none bills its flat AnnualRent on its
+	// Frequency, exactly as before. See services/rent_schedule.go.
+	AreaSqft           float64 `json:"area_sqft"`
+	RentRatePerSqft    float64 `json:"rent_rate_per_sqft"`
+	ServiceRatePerSqft float64 `json:"service_rate_per_sqft"`
+	RateBasis          string  `json:"rate_basis"`
+	EscalationPct      float64 `json:"escalation_pct"`
+	EscalateService    bool    `json:"escalate_service"`
+	ClientSharePct     float64 `json:"client_share_pct"`
+	ShareChanges       string  `json:"share_changes"`
+	RateChanges        string  `json:"rate_changes"`
 }
 
 func CreateLease(actor *models.User, input CreateLeaseInput) (*LeaseRow, error) {
@@ -510,6 +523,17 @@ func CreateLease(actor *models.User, input CreateLeaseInput) (*LeaseRow, error) 
 		return nil, BadRequest("Rent frequency must be MONTHLY, QUARTERLY, SEMI_ANNUAL or ANNUAL")
 	}
 
+	rateBasis := strings.ToUpper(strings.TrimSpace(input.RateBasis))
+	if rateBasis != models.RateBasisQuarterly {
+		rateBasis = models.RateBasisMonthly
+	}
+	if input.ClientSharePct < 0 || input.ClientSharePct > 100 {
+		return nil, BadRequest("The client's share of rent must be between 0 and 100 per cent")
+	}
+	if input.AreaSqft < 0 || input.RentRatePerSqft < 0 || input.ServiceRatePerSqft < 0 {
+		return nil, BadRequest("Area and rates cannot be negative")
+	}
+
 	lease := models.Lease{
 		ID:         uuid.NewString(),
 		PropertyID: property.ID,
@@ -520,6 +544,18 @@ func CreateLease(actor *models.User, input CreateLeaseInput) (*LeaseRow, error) 
 		Frequency:  frequency,
 		CreatedBy:  actor.ID,
 		CreatedAt:  time.Now(),
+
+		// The schedule terms, where the lease was captured with them. Left
+		// at zero the lease simply bills its flat annual rent, as before.
+		AreaSqft:           input.AreaSqft,
+		RentRatePerSqft:    input.RentRatePerSqft,
+		ServiceRatePerSqft: input.ServiceRatePerSqft,
+		RateBasis:          rateBasis,
+		EscalationPct:      input.EscalationPct,
+		EscalateService:    input.EscalateService,
+		ClientSharePct:     input.ClientSharePct,
+		ShareChanges:       strings.TrimSpace(input.ShareChanges),
+		RateChanges:        strings.TrimSpace(input.RateChanges),
 	}
 	if err := DB.Create(&lease).Error; err != nil {
 		return nil, err

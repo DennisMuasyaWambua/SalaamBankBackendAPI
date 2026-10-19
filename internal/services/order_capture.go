@@ -143,23 +143,6 @@ var orderCaptureSpecs = map[string]OrderCaptureSpec{
 				Hint: "The firm takes the remainder. Blank uses the standard 80%."},
 		},
 	},
-	"property": {
-		Sides:           []string{"BUY", "SELL"},
-		InstrumentLabel: "Property",
-		AmountLabel:     "Acquisition value",
-		RateLabel:       "Yield %",
-		PlacementLabel:  "Acquisition date",
-		MaturityLabel:   "Expected disposal",
-		Fields: []OrderCaptureField{
-			{Key: "location", Label: "Location", Type: "text", Required: true},
-			{Key: "tenant", Label: "Tenant", Type: "text",
-				Hint: "Where the property is let on acquisition."},
-			{Key: "annual_rent", Label: "Annual rent", Type: "number"},
-			{Key: "rent_frequency", Label: "Rent frequency", Type: "select",
-				Options: []string{"Monthly", "Quarterly", "Semi-Annual", "Annual"}},
-			{Key: "next_valuation", Label: "Next valuation", Type: "date"},
-		},
-	},
 	"special fund": {
 		Sides:           []string{"BUY", "SELL"},
 		InstrumentLabel: "Fund name",
@@ -230,6 +213,13 @@ var orderCaptureSpecs = map[string]OrderCaptureSpec{
 	},
 }
 
+// isPropertyAssetClass reports whether a class is investment property, which
+// is originated in its own register rather than on the order blotter.
+func isPropertyAssetClass(assetClass string) bool {
+	normalised := strings.ToLower(strings.TrimSpace(assetClass))
+	return strings.Contains(normalised, "propert") || strings.Contains(normalised, "real estate")
+}
+
 // OrderCaptureSpecFor is how one asset class is captured, falling back to the
 // neutral spec for a class this file says nothing about.
 func OrderCaptureSpecFor(assetClass string) OrderCaptureSpec {
@@ -267,12 +257,21 @@ func ListOrderCaptureSpecs() ([]OrderCaptureSpec, error) {
 	specs := make([]OrderCaptureSpec, 0, len(classes)+len(orderCaptureSpecs))
 	seen := make(map[string]bool, len(classes))
 	for _, class := range classes {
+		// Property is not raised here. A building is acquired, let, revalued
+		// and billed through its own register — see services/property.go —
+		// which holds the tenants, leases, rent invoices and valuations an
+		// order has nowhere to put. Offering it on the blotter would give the
+		// desk a second, poorer way to record the same asset, so the class is
+		// left out of the capture form entirely.
+		if isPropertyAssetClass(class.Name) {
+			continue
+		}
 		spec := OrderCaptureSpecFor(class.Name)
 		spec.InUniverse = true
 		specs = append(specs, spec)
 		seen[strings.ToLower(strings.TrimSpace(class.Name))] = true
 	}
-	for _, name := range []string{"Sukuk", fixedDepositAssetClass, "Property", "Special Fund", privateCreditAssetClass} {
+	for _, name := range []string{"Sukuk", fixedDepositAssetClass, "Special Fund", privateCreditAssetClass} {
 		if seen[strings.ToLower(name)] {
 			continue
 		}

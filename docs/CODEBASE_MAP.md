@@ -212,13 +212,14 @@ A KYC override needs ≥20 chars of justification, a risk-acceptance tick, an ap
 |---|---|
 | `funds.go` | the fund vehicle: creation, participants, permitted classes, valuations/holdings, the holdings report, CSV import, concentration measurement |
 | `fund_unit_holders.go` | unit-holder statement — how fund value and profit divide among holders |
-| `orders.go`, `order_capture.go` | order lifecycle; declarative per-asset-class capture specs driving form, blotter and `Order.Details` |
+| `orders.go`, `order_capture.go` | order lifecycle; declarative per-asset-class capture specs driving form, blotter and `Order.Details`. Property is deliberately absent — see `isPropertyAssetClass`. |
 | `sukuk_order_detail.go` | sukuk pricing sheet: clean/dirty bridge, accrued profit, coupon schedule, YTM by bisection |
 | `allocations.go` | allocation versions: pure band validator, `balanceToHundred` suggester, approve workflow |
 | `asset_classes.go`, `asset_class_placements.go` | the investment universe and the IPS document register; per-class drill-down |
 | `portfolios.go`, `portfolio_create.go`, `portfolio_edit.go` | read/summary/delete-guard; the creation wizard + activation gate; amendment rules |
 | `aum.go` | **the single source of truth for every AUM/cash/allocation figure** |
-| `property.go` | property register, tenants, leases, rent invoicing, expenses, valuations |
+| `rent_schedule.go` | one lease's rent over its term: quarterly invoices billed in advance, escalating each anniversary, with the rent (never the service charge) divided client/SIBK on the share in force each month |
+| `property.go` | property register, tenants, leases, rent invoicing, expenses, valuations. Property is **not** raised on the order blotter: the class is excluded from the capture specs, and the investment universe's Property class opens into this register instead of a placement list. Its universe total is the register's current value, the same special case cash gets. |
 | `dashboard.go`, `reports.go`, `search.go`, `documents.go`, `notifications.go`, `errors.go`, `initialization.go` | platform support |
 
 **Fund lifecycle:** DRAFT → ACTIVE → CLOSED (closing requires zero active participants/portfolios). Valuations: DRAFT (editable, can carry forward the prior FINAL holdings minus matured lines) → FINAL (locked; writes fund AUM and each participant portfolio's share; class-band breaches become warnings, never refusals). Participation % is always recomputed from units, never trusted from storage.
