@@ -45,6 +45,11 @@ type AssetClassSummary struct {
 	// Property carries its register's own figures instead of placements:
 	// the class is originated in that register, not on the blotter.
 	Property *PropertySummary `json:"property,omitempty"`
+	// Cash's own detail, alongside CustodianBalances: a full statement per
+	// custody cash account, read off the general ledger those accounts
+	// post to — see CashUniverseStatements for why this is built from the
+	// ledger rather than from the simpler figure the balances above use.
+	CashStatements []CashAccountStatement `json:"cash_statements,omitempty"`
 }
 
 // assetClassPlacementRow is what the join returns, before conversion.
@@ -77,10 +82,18 @@ func AssetClassPlacements(assetClass string) (*AssetClassSummary, error) {
 		if err != nil {
 			return nil, err
 		}
+		// Every posting against every custody cash account, as a statement —
+		// no date range given, so each opens on the account's inception and
+		// runs to today, the same as opening the account's full history.
+		statements, err := CashUniverseStatements("", "")
+		if err != nil {
+			return nil, err
+		}
 		summary := &AssetClassSummary{
 			AssetClass:        assetClass,
 			Placements:        []AssetClassPlacement{},
 			CustodianBalances: balances,
+			CashStatements:    statements,
 		}
 		for _, balance := range balances {
 			summary.TotalKES += balance.AmountKES

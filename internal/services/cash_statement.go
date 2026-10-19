@@ -1,0 +1,232 @@
+package services
+
+// The investment universe's Cash segment, read off the same custody cash
+// accounts the general ledger posts to — one statement per account, in the
+// shape a custodian's own statement reads: an opening balance, every
+// posting since, a running balance after each, and the period's totals.
+//
+// This is deliberately built from the ledger (JournalEntry against the
+// 1100-group custody accounts) rather than from the simpler figure the
+// universe's Cash KPI itself uses (AUM less what is invested — see
+// computeBookAUM). That figure is a running total with no transaction
+// history behind it; it cannot be unpacked into a line-by-line statement.
+// The ledger can, because every posting that moved it — profit received,
+// custody fees, a placement going out, a transfer to the firm's own
+// account — was captured there as a journal entry in the first place. A
+// difference between the two is not a bug in either: it is exactly what
+// Custody & Reconciliation exists to catch, and seeing both is more useful
+// than hiding one.
+
+import (
+	"strings"
+
+	"fundmanagementbackend/internal/models"
+)
+
+// CashStatementLine is one posting against a custody cash account, presented
+// the way a bank reads it to the customer rather than the way the ledger
+// keeps it: a debit to the account — our books' asset increasing — is money
+// in, shown in Credit; a credit — the asset falling — is money out, shown in
+// Debit. See cashAccounts in billing.go, which established the same
+// reading for the banking feed this shares its accounts with.
+type CashStatementLine struct {
+	Date     string  `json:"date"`
+	EntryNo  string  `json:"entry_no"`
+	Category string  `json:"category"`
+	Details  string  `json:"details"`
+	Debit    float64 `json:"debit"`  // money out
+	Credit   float64 `json:"credit"` // money in
+	Balance  float64 `json:"balance"`
+}
+
+// CashAccountStatement is one custody cash account's statement over a
+// period: the account it is, its currency, its opening balance, every
+// posting against it in the period, and where it closes.
+type CashAccountStatement struct {
+	AccountCode    string              `json:"account_code"`
+	AccountName    string              `json:"account_name"`
+	Currency       string              `json:"currency"`
+	From           string              `json:"from,omitempty"`
+	To             string              `json:"to,omitempty"`
+	OpeningBalance float64             `json:"opening_balance"`
+	Lines          []CashStatementLine `json:"lines"`
+	TotalDebit     float64             `json:"total_debit"`
+	TotalCredit    float64             `json:"total_credit"`
+	ClosingBalance float64             `json:"closing_balance"`
+}
+
+// cashAccountCurrency reads the currency a custody account is held in off
+// its own code — the same pairing cashAccountFor posts against, so the two
+// can never disagree: every code here names exactly one custodian and one
+// currency.
+func cashAccountCurrency(code string) string {
+	switch code {
+	case AccCashBOAKES, AccCashAbsaKES:
+		return "KES"
+	case AccCashBOAUSD, AccCashAbsaUSD:
+		return "USD"
+	default:
+		return baseCurrency
+	}
+}
+
+// cashStatementCategory is the short tag a posting carries on the
+// statement, the way a bank's own carries "FEES" or "FUND TRF" beside the
+// fuller narrative — read off the kind of transaction that raised it.
+func cashStatementCategory(txnType string) string {
+	labels := map[string]string{
+		models.TxnTypeReceipt:        "Client Funds",
+		models.TxnTypeInvestment:     "Investment",
+		models.TxnTypeProfit:         "Profit Accrued",
+		models.TxnTypeProfitReceived: "Profit Received",
+		models.TxnTypeFee:            "Fees",
+		models.TxnTypeWithdrawal:     "Withdrawal",
+		models.TxnTypeTransfer:       "Fund Transfer",
+		models.TxnTypeJournal:        "Journal",
+	}
+	if label, found := labels[txnType]; found {
+		return label
+	}
+	return "Journal"
+}
+
+// transactionCategoryLookup is cashStatementCategory's label for a set of
+// transactions, keyed by transaction ID — one query rather than one per
+// posting, the same shape reversedTransactionIDs and accountLookup use.
+func transactionCategoryLookup(transactionIDs []string) (map[string]string, error) {
+	if len(transactionIDs) == 0 {
+		return map[string]string{}, nil
+	}
+	var rows []struct {
+		ID      string `gorm:"column:id"`
+		TxnType string `gorm:"column:txn_type"`
+	}
+	if err := DB.Model(&models.Transaction{}).
+		Select("id, txn_type").
+		Where("id IN ?", transactionIDs).
+		Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	categories := make(map[string]string, len(rows))
+	for _, row := range rows {
+		categories[row.ID] = cashStatementCategory(row.TxnType)
+	}
+	return categories, nil
+}
+
+// buildCashStatementLines is the arithmetic half of a statement, kept free
+// of the database so it can be checked on its own: every leg already in
+// date order, folded into an opening balance, the lines in the window, and
+// the period's totals.
+//
+// from and to narrow which postings are shown — blank on either leaves that
+// end open. The opening balance always nets every posting before the
+// window starts regardless, so a statement for May opens on the account's
+// true position that day rather than on zero.
+func buildCashStatementLines(legs []models.JournalEntry, categories map[string]string,
+	from, to string) (opening float64, lines []CashStatementLine, totalDebit, totalCredit, closing float64) {
+
+	lines = []CashStatementLine{}
+	running := 0.0
+	for _, leg := range legs {
+		date := normaliseDate(leg.EntryDate)
+
+		// A debit here is a rise in the asset — money in; a credit is money
+		// out. See CashStatementLine's own comment.
+		var in, out float64
+		if leg.Side == models.SideDebit {
+			in = leg.Amount
+		} else {
+			out = leg.Amount
+		}
+
+		if from != "" && date < from {
+			running = round2(running + in - out)
+			opening = running
+			continue
+		}
+		if to != "" && date > to {
+			continue
+		}
+
+		running = round2(running + in - out)
+		lines = append(lines, CashStatementLine{
+			Date:     date,
+			EntryNo:  leg.EntryNo,
+			Category: categories[leg.TransactionID],
+			Details:  leg.Narrative,
+			Debit:    round2(out),
+			Credit:   round2(in),
+			Balance:  running,
+		})
+		totalDebit = round2(totalDebit + out)
+		totalCredit = round2(totalCredit + in)
+	}
+	closing = running
+	return
+}
+
+// BuildCashAccountStatement is one custody cash account read as a bank
+// statement: an opening balance, every posting in the period in date order
+// with a running balance after each, and the period's totals.
+func BuildCashAccountStatement(accountCode, from, to string) (*CashAccountStatement, error) {
+	accounts, err := accountLookup()
+	if err != nil {
+		return nil, err
+	}
+	account, known := accounts[accountCode]
+	if !known {
+		return nil, NotFound("Account not found")
+	}
+
+	var legs []models.JournalEntry
+	if err := DB.Where("account_code = ?", accountCode).
+		Order("entry_date ASC, created_at ASC").Find(&legs).Error; err != nil {
+		return nil, err
+	}
+
+	txnIDs := make([]string, 0, len(legs))
+	for _, leg := range legs {
+		txnIDs = append(txnIDs, leg.TransactionID)
+	}
+	categories, err := transactionCategoryLookup(txnIDs)
+	if err != nil {
+		return nil, err
+	}
+
+	fromDate := strings.TrimSpace(from)
+	toDate := strings.TrimSpace(to)
+	opening, lines, totalDebit, totalCredit, closing :=
+		buildCashStatementLines(legs, categories, fromDate, toDate)
+
+	return &CashAccountStatement{
+		AccountCode:    accountCode,
+		AccountName:    account.Name,
+		Currency:       cashAccountCurrency(accountCode),
+		From:           fromDate,
+		To:             toDate,
+		OpeningBalance: opening,
+		Lines:          lines,
+		TotalDebit:     totalDebit,
+		TotalCredit:    totalCredit,
+		ClosingBalance: closing,
+	}, nil
+}
+
+// CashUniverseStatements is every custody cash account's statement over the
+// given period — the Cash section of the investment universe. Every account
+// the banking feed covers is included even where it carries no postings in
+// the period, the same way a custodian still issues a statement for an
+// account that saw no activity: its opening and closing balances are the
+// answer, not an absent row.
+func CashUniverseStatements(from, to string) ([]CashAccountStatement, error) {
+	statements := make([]CashAccountStatement, 0, len(cashAccounts))
+	for _, code := range cashAccounts {
+		statement, err := BuildCashAccountStatement(code, from, to)
+		if err != nil {
+			return nil, err
+		}
+		statements = append(statements, *statement)
+	}
+	return statements, nil
+}

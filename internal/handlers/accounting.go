@@ -212,6 +212,33 @@ func GeneralLedgerHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, rows)
 }
 
+// CashStatementsHandler GET /api/accounting/cash-statements?account=&from=&to=
+// One custody cash account's statement, or — with no account named — every
+// one of them: the investment universe's Cash section, and the raw material
+// behind it for a reader who wants to narrow the date range.
+func CashStatementsHandler(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	account := query.Get("account")
+	from, to := query.Get("from"), query.Get("to")
+
+	if account == "" {
+		statements, err := services.CashUniverseStatements(from, to)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, statements)
+		return
+	}
+
+	statement, err := services.BuildCashAccountStatement(account, from, to)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, statement)
+}
+
 // TrialBalanceHandler GET /api/accounting/trial-balance?from=&to=
 func TrialBalanceHandler(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
