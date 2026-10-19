@@ -291,15 +291,90 @@ func ListProperties() ([]PropertyRow, error) {
 	return rows, nil
 }
 
+// PropertyTypes is what a building may be registered as, in the order the
+// register offers them.
+var PropertyTypes = []string{
+	models.PropertyOffice,
+	models.PropertyRetail,
+	models.PropertyIndustrial,
+	models.PropertyResidential,
+	models.PropertyLand,
+	models.PropertyMixedUse,
+}
+
+// PropertyHoldings is how the title may be held.
+var PropertyHoldings = []string{
+	models.HeldBySPV,
+	models.HeldByNominee,
+	models.HeldByBank,
+	models.HeldByClient,
+}
+
+func isOneOf(value string, allowed []string) bool {
+	for _, option := range allowed {
+		if option == value {
+			return true
+		}
+	}
+	return false
+}
+
+// nextPropertyReference draws PROP-0001 upward. It reads the highest
+// reference in use rather than counting rows, so a property removed before
+// it was ever let cannot hand its number to the next one registered.
+func nextPropertyReference() (string, error) {
+	var references []string
+	if err := DB.Model(&models.Property{}).
+		Where("reference IS NOT NULL AND reference <> ''").
+		Pluck("reference", &references).Error; err != nil {
+		return "", err
+	}
+	highest := 0
+	for _, reference := range references {
+		var drawn int
+		if _, err := fmt.Sscanf(reference, "PROP-%d", &drawn); err == nil && drawn > highest {
+			highest = drawn
+		}
+	}
+	return fmt.Sprintf("PROP-%04d", highest+1), nil
+}
+
+// addMonths is a date moved on by whole months — what a next-valuation date
+// a year out is worked out with.
+func addMonths(date string, months int) (string, error) {
+	parsed, err := time.Parse(dateLayout, date)
+	if err != nil {
+		return "", err
+	}
+	return parsed.AddDate(0, months, 0).Format(dateLayout), nil
+}
+
 type CreatePropertyInput struct {
-	Name             string  `json:"name"`
-	Location         string  `json:"location"`
-	AcquisitionValue float64 `json:"acquisition_value"`
-	// Defaults to the acquisition value: a property is worth what was paid
-	// for it until a valuation says otherwise.
-	CurrentValue     float64 `json:"current_value"`
-	NextValuation    string  `json:"next_valuation"`
+	Name        string `json:"name"`
+	Type        string `json:"type"`
+	Location    string `json:"location"`
+	TitleNumber string `json:"title_number"`
+	// What occupancy % and a lease's vacant-area check are worked out
+	// against.
 	LettableAreaSqft float64 `json:"lettable_area_sqft"`
+
+	// Acquisition. The date and the value are both required: the value is
+	// the cost basis every return on the asset is measured from.
+	AcquisitionDate  string  `json:"acquisition_date"`
+	Currency         string  `json:"currency"`
+	AcquisitionValue float64 `json:"acquisition_value"`
+	HeldBy           string  `json:"held_by"`
+	// Blank is the fund itself rather than any one mandate.
+	PortfolioID string `json:"portfolio_id"`
+
+	// Valuation. Defaults to the acquisition value and date: a property is
+	// worth what was paid for it, on the day it was paid for, until a
+	// valuer says otherwise.
+	CurrentValue  float64 `json:"current_value"`
+	ValuationDate string  `json:"valuation_date"`
+	Valuer        string  `json:"valuer"`
+	// Left empty this falls 12 months after the valuation date.
+	NextValuation string `json:"next_valuation"`
 }
 
 func CreateProperty(actor *models.User, input CreatePropertyInput) (*models.Property, error) {
@@ -310,15 +385,78 @@ func CreateProperty(actor *models.User, input CreatePropertyInput) (*models.Prop
 	if len(name) > 200 {
 		return nil, BadRequest("Property name must be 200 characters or fewer")
 	}
-	if input.AcquisitionValue < 0 || input.CurrentValue < 0 {
+	location := strings.TrimSpace(input.Location)
+	if location == "" {
+		return nil, BadRequest("The property's location is required")
+	}
+
+	propertyType := strings.TrimSpace(input.Type)
+	if propertyType == "" {
+		propertyType = models.PropertyOffice
+	}
+	if !isOneOf(propertyType, PropertyTypes) {
+		return nil, BadRequest("Property type must be one of " + strings.Join(PropertyTypes, ", "))
+	}
+	heldBy := strings.TrimSpace(input.HeldBy)
+	if heldBy == "" {
+		heldBy = models.HeldBySPV
+	}
+	if !isOneOf(heldBy, PropertyHoldings) {
+		return nil, BadRequest("Held by must be one of " + strings.Join(PropertyHoldings, ", "))
+	}
+
+	// The acquisition value is the cost basis every return on the asset is
+	// measured from, so it is required rather than defaulted to nothing.
+	acquisitionDate, err := requiredDate(input.AcquisitionDate)
+	if err != nil {
+		return nil, err
+	}
+	if input.AcquisitionValue <= 0 {
+		return nil, BadRequest("The acquisition value must be greater than zero")
+	}
+	if input.CurrentValue < 0 {
 		return nil, BadRequest("Values cannot be negative")
 	}
 	if input.LettableAreaSqft < 0 {
 		return nil, BadRequest("Lettable area cannot be negative")
 	}
-	nextValuation, err := optionalDate(input.NextValuation)
+
+	// A property is worth what was paid for it, on the day it was paid for,
+	// until a valuer says otherwise.
+	current := input.CurrentValue
+	if current == 0 {
+		current = input.AcquisitionValue
+	}
+	valuationDate := strings.TrimSpace(input.ValuationDate)
+	if valuationDate == "" {
+		valuationDate = acquisitionDate
+	}
+	valuationDate, err = requiredDate(valuationDate)
 	if err != nil {
 		return nil, err
+	}
+	// Left empty, the next valuation falls 12 months after this one.
+	nextValuationDate := strings.TrimSpace(input.NextValuation)
+	if nextValuationDate == "" {
+		if nextValuationDate, err = addMonths(valuationDate, 12); err != nil {
+			return nil, BadRequest("The valuation date is not a date a year can be counted from")
+		}
+	}
+	nextValuation, err := optionalDate(nextValuationDate)
+	if err != nil {
+		return nil, err
+	}
+
+	var portfolioID *string
+	if chosen := strings.TrimSpace(input.PortfolioID); chosen != "" {
+		var exists int64
+		if err := DB.Model(&models.Portfolio{}).Where("id = ?", chosen).Count(&exists).Error; err != nil {
+			return nil, err
+		}
+		if exists == 0 {
+			return nil, NotFound("Portfolio not found")
+		}
+		portfolioID = &chosen
 	}
 
 	var clash models.Property
@@ -330,18 +468,27 @@ func CreateProperty(actor *models.User, input CreatePropertyInput) (*models.Prop
 		return nil, err
 	}
 
-	current := input.CurrentValue
-	if current == 0 {
-		current = input.AcquisitionValue
+	reference, err := nextPropertyReference()
+	if err != nil {
+		return nil, err
 	}
 
 	now := time.Now()
 	property := models.Property{
 		ID:               uuid.NewString(),
+		Reference:        reference,
 		Name:             name,
-		Location:         strings.TrimSpace(input.Location),
+		Type:             propertyType,
+		Location:         location,
+		TitleNumber:      strings.TrimSpace(input.TitleNumber),
 		AcquisitionValue: round2(input.AcquisitionValue),
+		Currency:         currencyOrBase(input.Currency),
+		AcquisitionDate:  &acquisitionDate,
+		HeldBy:           heldBy,
+		PortfolioID:      portfolioID,
 		CurrentValue:     round2(current),
+		ValuationDate:    &valuationDate,
+		Valuer:           strings.TrimSpace(input.Valuer),
 		NextValuation:    nextValuation,
 		LettableAreaSqft: round2(input.LettableAreaSqft),
 		CreatedBy:        actor.ID,
@@ -354,11 +501,12 @@ func CreateProperty(actor *models.User, input CreatePropertyInput) (*models.Prop
 		}
 		// The first valuation is implicit in registering the property: it
 		// moves from the acquisition value to the market value entered, on
-		// the day it was added.
+		// the date the valuation itself carries.
 		return tx.Create(&models.PropertyValuation{
 			ID:            uuid.NewString(),
 			PropertyID:    property.ID,
-			ValuationDate: now.Format(dateLayout),
+			ValuationDate: valuationDate,
+			Valuer:        property.Valuer,
 			PreviousValue: property.AcquisitionValue,
 			CurrentValue:  property.CurrentValue,
 			NextValuation: nextValuation,
@@ -370,8 +518,9 @@ func CreateProperty(actor *models.User, input CreatePropertyInput) (*models.Prop
 		return nil, err
 	}
 
-	RecordAudit(actor, AuditModuleProperty, "Added property", property.Name,
-		"acquired at "+money(property.AcquisitionValue)+", valued at "+money(property.CurrentValue))
+	RecordAudit(actor, AuditModuleProperty, "Added property", property.Reference+" "+property.Name,
+		property.Type+" at "+property.Location+", acquired at "+money(property.AcquisitionValue)+
+			", valued at "+money(property.CurrentValue))
 	return &property, nil
 }
 
@@ -388,9 +537,11 @@ func getProperty(propertyID string) (*models.Property, error) {
 }
 
 func normalisePropertyDates(property *models.Property) {
-	if property.NextValuation != nil {
-		trimmed := normaliseDate(*property.NextValuation)
-		property.NextValuation = &trimmed
+	for _, date := range []**string{&property.AcquisitionDate, &property.ValuationDate, &property.NextValuation} {
+		if *date != nil {
+			trimmed := normaliseDate(**date)
+			*date = &trimmed
+		}
 	}
 }
 

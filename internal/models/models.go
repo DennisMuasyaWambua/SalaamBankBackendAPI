@@ -853,14 +853,50 @@ type Bill struct {
    of the system already keeps. Amounts are in the base currency, like every
    other balance. */
 
+// What kind of building it is. The register filters and groups on this, so
+// it is a closed list rather than free text.
+const (
+	PropertyOffice      = "Commercial Office"
+	PropertyRetail      = "Retail"
+	PropertyIndustrial  = "Industrial"
+	PropertyResidential = "Residential"
+	PropertyLand        = "Land"
+	PropertyMixedUse    = "Mixed-use"
+)
+
+// Who holds the title. Free text is not accepted: the four below are the
+// only arrangements the bank uses.
+const (
+	HeldBySPV     = "SPV (property holding company)"
+	HeldByNominee = "Custodian nominee"
+	HeldByBank    = "Salaam Investment Bank"
+	HeldByClient  = "Client directly"
+)
+
 type Property struct {
-	ID               string  `gorm:"type:char(36);primaryKey" json:"id"`
-	Name             string  `gorm:"size:200;not null;uniqueIndex" json:"name"`
-	Location         string  `gorm:"size:200" json:"location"`
+	ID string `gorm:"type:char(36);primaryKey" json:"id"`
+	// PROP-0001, drawn in the order properties were registered.
+	Reference string `gorm:"size:20;index" json:"reference"`
+	Name      string `gorm:"size:200;not null;uniqueIndex" json:"name"`
+	Type      string `gorm:"size:40" json:"type"`
+	Location  string `gorm:"size:200" json:"location"`
+	// The registered title the building sits on — "LR No. 209/1234".
+	TitleNumber      string  `gorm:"size:120" json:"title_number"`
 	AcquisitionValue float64 `gorm:"type:decimal(18,2);not null;default:0" json:"acquisition_value"`
+	// Set on the property and inherited by its leases, bills and valuations,
+	// so a total is never struck across two currencies.
+	Currency string `gorm:"size:10;not null;default:'USD'" json:"currency"`
+	// When it was bought, who holds the title, and the portfolio it is
+	// allocated to — nil being the fund itself rather than any one mandate.
+	AcquisitionDate *string `gorm:"type:date" json:"acquisition_date"`
+	HeldBy          string  `gorm:"size:60" json:"held_by"`
+	PortfolioID     *string `gorm:"type:char(36);index" json:"portfolio_id"`
 	// Kept in step with the latest valuation; the valuation history is the
 	// record of how it got here.
 	CurrentValue float64 `gorm:"type:decimal(18,2);not null;default:0" json:"current_value"`
+	// The valuation CurrentValue came from, and who signed it.
+	ValuationDate *string `gorm:"type:date" json:"valuation_date"`
+	Valuer        string  `gorm:"size:150" json:"valuer"`
 	// Nullable: a date column rejects "".
 	NextValuation *string `gorm:"type:date" json:"next_valuation"`
 	// The lettable area a lease's leasable area is checked against, and

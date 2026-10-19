@@ -111,7 +111,37 @@ func SynchronizeDatabase() {
 	backfillClientNumbers()
 	ensureOrderNumberSequence()
 	backfillOrderNumbers()
+	backfillPropertyReferences()
 	slog.Info("Migrations applied successfully!")
+}
+
+// backfillPropertyReferences gives every property registered before the
+// register carried a reference one of its own, oldest first, so PROP-0001
+// is the first property the firm bought rather than whichever row a query
+// happens to return first.
+func backfillPropertyReferences() {
+	var propertyIDs []string
+	if err := DB.Model(&models.Property{}).
+		Where("reference IS NULL OR reference = ''").
+		Order("created_at ASC").
+		Pluck("id", &propertyIDs).Error; err != nil {
+		slog.Error("Failed to find properties needing a reference", "error", err)
+		return
+	}
+	for _, propertyID := range propertyIDs {
+		reference, err := nextPropertyReference()
+		if err != nil {
+			slog.Error("Failed to draw a property reference", "error", err)
+			return
+		}
+		if err := DB.Model(&models.Property{}).Where("id = ?", propertyID).
+			Update("reference", reference).Error; err != nil {
+			slog.Error("Failed to backfill property reference", "property_id", propertyID, "error", err)
+		}
+	}
+	if len(propertyIDs) > 0 {
+		slog.Info("Backfilled property references", "properties", len(propertyIDs))
+	}
 }
 
 // ensureClientNumberSequence creates the sequence CreateClient draws from to
