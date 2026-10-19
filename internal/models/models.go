@@ -983,6 +983,16 @@ type Lease struct {
 	// written rarely, and never queried on.
 	ShareChanges string `gorm:"type:text" json:"share_changes"`
 	RateChanges  string `gorm:"type:text" json:"rate_changes"`
+
+	// Where the tenant pays. RentCustodianID points at the custodian
+	// register and RentCustodian carries the name alongside it, the same
+	// pairing a portfolio keeps — reconciliation matches a receipt against
+	// the statement this custodian sends, so the name has to be the
+	// register's own rather than one typed afresh on every lease. The
+	// account is that custodian's collection account.
+	RentCustodianID *string `gorm:"type:char(36);index" json:"rent_custodian_id"`
+	RentCustodian   string  `gorm:"size:150" json:"rent_custodian"`
+	RentAccount     string  `gorm:"size:150" json:"rent_account"`
 }
 
 // How a lease's rates are quoted. Quarterly is kept alongside Annual for the

@@ -728,13 +728,20 @@ func loadLeases() ([]models.Lease, error) {
 
 type CreateLeaseInput struct {
 	PropertyID string `json:"property_id"`
+	// The tenant, either picked off the register by id or typed by name. A
+	// name not already on the register is added to it.
 	TenantID   string `json:"tenant_id"`
+	TenantName string `json:"tenant_name"`
 	StartDate  string `json:"start_date"`
 	EndDate    string `json:"end_date"`
 	// Either may be given with the start date; whichever is blank is
 	// computed from the other two, per the spec. Given both, the term wins
 	// and the end date is recomputed from it.
-	TermMonths int     `json:"term_months"`
+	TermMonths int `json:"term_months"`
+	// Derived from the area and rate where those are given, since the rent
+	// a lease bills is area by rate and a second figure kept beside it is a
+	// figure that will eventually disagree. Supply it only for a lease
+	// captured on a flat rent with no area or rate behind it.
 	AnnualRent float64 `json:"annual_rent"`
 	Frequency  string  `json:"frequency"`
 
@@ -750,6 +757,37 @@ type CreateLeaseInput struct {
 	ClientSharePct     float64 `json:"client_share_pct"`
 	ShareChanges       string  `json:"share_changes"`
 	RateChanges        string  `json:"rate_changes"`
+
+	// Where the rent is received. The custodian comes off the register, by
+	// id or by name; the account is that custodian's own.
+	RentCustodianID string `json:"rent_custodian_id"`
+	RentCustodian   string `json:"rent_custodian"`
+	RentAccount     string `json:"rent_account"`
+}
+
+// resolveLeaseTenant finds the tenant a lease names — by id where the form
+// picked one off the register, by name where it was typed. A name not on
+// the register is added to it: a lease is how most tenants first arrive,
+// and making the desk register one separately beforehand only invites the
+// same party being entered twice under two spellings.
+func resolveLeaseTenant(actor *models.User, tenantID, name string) (*models.Tenant, error) {
+	if trimmed := strings.TrimSpace(tenantID); trimmed != "" {
+		return getTenant(trimmed)
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil, BadRequest("The tenant is required")
+	}
+
+	var existing models.Tenant
+	err := DB.Where("lower(name) = lower(?)", name).First(&existing).Error
+	if err == nil {
+		return &existing, nil
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
+	}
+	return CreateTenant(actor, CreateTenantInput{Name: name})
 }
 
 func CreateLease(actor *models.User, input CreateLeaseInput) (*LeaseRow, error) {
@@ -757,7 +795,7 @@ func CreateLease(actor *models.User, input CreateLeaseInput) (*LeaseRow, error) 
 	if err != nil {
 		return nil, err
 	}
-	tenant, err := getTenant(strings.TrimSpace(input.TenantID))
+	tenant, err := resolveLeaseTenant(actor, input.TenantID, input.TenantName)
 	if err != nil {
 		return nil, err
 	}
@@ -795,9 +833,6 @@ func CreateLease(actor *models.User, input CreateLeaseInput) (*LeaseRow, error) 
 	default:
 		return nil, BadRequest("Either the lease's end date or its term in months is required")
 	}
-	if input.AnnualRent <= 0 {
-		return nil, BadRequest("Annual rent must be greater than zero")
-	}
 	frequency := strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(input.Frequency), "-", "_"))
 	if frequency == "" {
 		frequency = models.RentQuarterly
@@ -820,6 +855,33 @@ func CreateLease(actor *models.User, input CreateLeaseInput) (*LeaseRow, error) 
 		return nil, BadRequest("Area and rates cannot be negative")
 	}
 
+	// The rent a lease bills is area by rate, so the annual figure is worked
+	// out from the terms rather than typed beside them — two figures for one
+	// amount is two figures that will eventually disagree. A lease captured
+	// on a flat rent with no area or rate behind it states its own.
+	annualRent := round2(input.AnnualRent)
+	if annualRent <= 0 {
+		terms := rentScheduleTermsFor(models.Lease{
+			AreaSqft:        input.AreaSqft,
+			RentRatePerSqft: input.RentRatePerSqft,
+			RateBasis:       rateBasis,
+			Frequency:       frequency,
+		})
+		annualRent = round2(terms.AreaSqft * terms.MonthlyRentRate * 12)
+	}
+	if annualRent <= 0 {
+		return nil, BadRequest(
+			"Capture the leasable area and the rent rate per square foot, or an annual rent for a lease that has neither")
+	}
+
+	// Rent is received into a custodian account, and the custodian is the
+	// register's own so a receipt can be matched against the statement it
+	// sends. See resolveCustodian.
+	custodian, err := resolveCustodian(input.RentCustodianID, input.RentCustodian)
+	if err != nil {
+		return nil, err
+	}
+
 	lease := models.Lease{
 		ID:         uuid.NewString(),
 		PropertyID: property.ID,
@@ -827,7 +889,7 @@ func CreateLease(actor *models.User, input CreateLeaseInput) (*LeaseRow, error) 
 		StartDate:  start,
 		EndDate:    end,
 		TermMonths: termMonths,
-		AnnualRent: round2(input.AnnualRent),
+		AnnualRent: annualRent,
 		Frequency:  frequency,
 		CreatedBy:  actor.ID,
 		CreatedAt:  time.Now(),
@@ -843,6 +905,11 @@ func CreateLease(actor *models.User, input CreateLeaseInput) (*LeaseRow, error) 
 		ClientSharePct:     input.ClientSharePct,
 		ShareChanges:       strings.TrimSpace(input.ShareChanges),
 		RateChanges:        strings.TrimSpace(input.RateChanges),
+		RentAccount:        strings.TrimSpace(input.RentAccount),
+	}
+	if custodian != nil {
+		lease.RentCustodianID = &custodian.ID
+		lease.RentCustodian = custodian.Name
 	}
 	if err := DB.Create(&lease).Error; err != nil {
 		return nil, err
