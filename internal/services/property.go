@@ -2,6 +2,7 @@ package services
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -46,6 +47,41 @@ func leaseStatus(start, end string, today time.Time) string {
 	default:
 		return LeaseActive
 	}
+}
+
+// leaseEndFromTerm is start date + term in months − 1 day, the spec's own
+// formula for keeping the end date in step with the term.
+func leaseEndFromTerm(start string, termMonths int) (string, error) {
+	parsed, err := time.Parse(dateLayout, start)
+	if err != nil {
+		return "", err
+	}
+	return parsed.AddDate(0, termMonths, -1).Format(dateLayout), nil
+}
+
+// leaseTermFromDates is the whole months between start and end, rounded
+// down — the spec's own formula for reading a term back off an end date.
+func leaseTermFromDates(start, end string) (int, error) {
+	s, err := time.Parse(dateLayout, start)
+	if err != nil {
+		return 0, err
+	}
+	e, err := time.Parse(dateLayout, end)
+	if err != nil {
+		return 0, err
+	}
+	// The day after the end date is where the next term would start, so
+	// counting whole months to there is what makes a term of exactly N
+	// months land on N rather than N-1.
+	e = e.AddDate(0, 0, 1)
+	months := (e.Year()-s.Year())*12 + int(e.Month()-s.Month())
+	if e.Day() < s.Day() {
+		months--
+	}
+	if months < 0 {
+		months = 0
+	}
+	return months, nil
 }
 
 // rentPerPeriod is the rent one bill carries for a lease.
@@ -155,6 +191,48 @@ type PropertyRow struct {
 	Tenants      []string `json:"tenants"`
 	// Rent received against this year's invoices on the property.
 	RentYTD float64 `json:"rent_ytd"`
+
+	// Sum of leased area on today's active leases, and what that leaves of
+	// the lettable area — zero and the full lettable area respectively where
+	// nothing is let. OccupancyPct is nil where LettableAreaSqft is blank:
+	// occupancy cannot be calculated and is left as entered, per the spec.
+	LeasedAreaSqft float64  `json:"leased_area_sqft"`
+	VacantAreaSqft float64  `json:"vacant_area_sqft"`
+	OccupancyPct   *float64 `json:"occupancy_pct"`
+}
+
+// occupiedAreaOn is the leased area on a property's active leases today,
+// excluding the named lease — so a lease being resized or renewed checks
+// itself against every other lease, not against its own current footprint.
+func occupiedAreaOn(leases []models.Lease, propertyID, excludeLeaseID string, now time.Time) float64 {
+	var area float64
+	for _, lease := range leases {
+		if lease.PropertyID != propertyID || lease.ID == excludeLeaseID {
+			continue
+		}
+		if leaseStatus(lease.StartDate, lease.EndDate, now) == LeaseActive {
+			area += lease.AreaSqft
+		}
+	}
+	return area
+}
+
+// occupancyFor turns a property's lettable area and what is leased on it
+// into the occupancy %, capped at 100, and the vacant area left over.
+// OccupancyPct comes back nil where lettable area is blank, per the spec.
+func occupancyFor(lettableArea, leasedArea float64) (vacant float64, occupancy *float64) {
+	vacant = round2(lettableArea - leasedArea)
+	if vacant < 0 {
+		vacant = 0
+	}
+	if lettableArea <= 0 {
+		return vacant, nil
+	}
+	pct := round2(leasedArea / lettableArea * 100)
+	if pct > 100 {
+		pct = 100
+	}
+	return vacant, &pct
 }
 
 func ListProperties() ([]PropertyRow, error) {
@@ -198,11 +276,16 @@ func ListProperties() ([]PropertyRow, error) {
 		if tenants == nil {
 			tenants = []string{}
 		}
+		leasedArea := occupiedAreaOn(leases, property.ID, "", now)
+		vacant, occupancy := occupancyFor(property.LettableAreaSqft, leasedArea)
 		rows = append(rows, PropertyRow{
-			Property:     property,
-			ActiveLeases: int64(len(tenants)),
-			Tenants:      tenants,
-			RentYTD:      round2(rentByProperty[property.ID]),
+			Property:       property,
+			ActiveLeases:   int64(len(tenants)),
+			Tenants:        tenants,
+			RentYTD:        round2(rentByProperty[property.ID]),
+			LeasedAreaSqft: round2(leasedArea),
+			VacantAreaSqft: vacant,
+			OccupancyPct:   occupancy,
 		})
 	}
 	return rows, nil
@@ -214,8 +297,9 @@ type CreatePropertyInput struct {
 	AcquisitionValue float64 `json:"acquisition_value"`
 	// Defaults to the acquisition value: a property is worth what was paid
 	// for it until a valuation says otherwise.
-	CurrentValue  float64 `json:"current_value"`
-	NextValuation string  `json:"next_valuation"`
+	CurrentValue     float64 `json:"current_value"`
+	NextValuation    string  `json:"next_valuation"`
+	LettableAreaSqft float64 `json:"lettable_area_sqft"`
 }
 
 func CreateProperty(actor *models.User, input CreatePropertyInput) (*models.Property, error) {
@@ -228,6 +312,9 @@ func CreateProperty(actor *models.User, input CreatePropertyInput) (*models.Prop
 	}
 	if input.AcquisitionValue < 0 || input.CurrentValue < 0 {
 		return nil, BadRequest("Values cannot be negative")
+	}
+	if input.LettableAreaSqft < 0 {
+		return nil, BadRequest("Lettable area cannot be negative")
 	}
 	nextValuation, err := optionalDate(input.NextValuation)
 	if err != nil {
@@ -256,11 +343,30 @@ func CreateProperty(actor *models.User, input CreatePropertyInput) (*models.Prop
 		AcquisitionValue: round2(input.AcquisitionValue),
 		CurrentValue:     round2(current),
 		NextValuation:    nextValuation,
+		LettableAreaSqft: round2(input.LettableAreaSqft),
 		CreatedBy:        actor.ID,
 		CreatedAt:        now,
 		UpdatedAt:        now,
 	}
-	if err := DB.Create(&property).Error; err != nil {
+	err = DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&property).Error; err != nil {
+			return err
+		}
+		// The first valuation is implicit in registering the property: it
+		// moves from the acquisition value to the market value entered, on
+		// the day it was added.
+		return tx.Create(&models.PropertyValuation{
+			ID:            uuid.NewString(),
+			PropertyID:    property.ID,
+			ValuationDate: now.Format(dateLayout),
+			PreviousValue: property.AcquisitionValue,
+			CurrentValue:  property.CurrentValue,
+			NextValuation: nextValuation,
+			CreatedBy:     actor.ID,
+			CreatedAt:     now,
+		}).Error
+	})
+	if err != nil {
 		return nil, err
 	}
 
@@ -418,6 +524,9 @@ type LeaseRow struct {
 	TenantName    string  `json:"tenant_name"`
 	RentPerPeriod float64 `json:"rent_per_period"`
 	Status        string  `json:"status"`
+	// Set when the lease's area exceeds what the property has vacant — a
+	// visible warning rather than a block, per the spec.
+	Warning string `json:"warning,omitempty"`
 }
 
 func ListLeases() ([]LeaseRow, error) {
@@ -467,10 +576,14 @@ func loadLeases() ([]models.Lease, error) {
 }
 
 type CreateLeaseInput struct {
-	PropertyID string  `json:"property_id"`
-	TenantID   string  `json:"tenant_id"`
-	StartDate  string  `json:"start_date"`
-	EndDate    string  `json:"end_date"`
+	PropertyID string `json:"property_id"`
+	TenantID   string `json:"tenant_id"`
+	StartDate  string `json:"start_date"`
+	EndDate    string `json:"end_date"`
+	// Either may be given with the start date; whichever is blank is
+	// computed from the other two, per the spec. Given both, the term wins
+	// and the end date is recomputed from it.
+	TermMonths int     `json:"term_months"`
 	AnnualRent float64 `json:"annual_rent"`
 	Frequency  string  `json:"frequency"`
 
@@ -500,17 +613,36 @@ func CreateLease(actor *models.User, input CreateLeaseInput) (*LeaseRow, error) 
 
 	start := strings.TrimSpace(input.StartDate)
 	end := strings.TrimSpace(input.EndDate)
-	if start == "" || end == "" {
-		return nil, BadRequest("Lease start and end dates are required")
+	if start == "" {
+		return nil, BadRequest("The lease start date is required")
 	}
 	if _, err := time.Parse(dateLayout, start); err != nil {
 		return nil, BadRequest("Dates must be formatted YYYY-MM-DD")
 	}
-	if _, err := time.Parse(dateLayout, end); err != nil {
-		return nil, BadRequest("Dates must be formatted YYYY-MM-DD")
-	}
-	if end < start {
-		return nil, BadRequest("The lease cannot end before it starts")
+
+	// The end date and the term are kept in step: given a term, the end
+	// date is computed from it; given only an end date, the term is read
+	// back off it.
+	termMonths := input.TermMonths
+	switch {
+	case termMonths > 0:
+		end, err = leaseEndFromTerm(start, termMonths)
+		if err != nil {
+			return nil, BadRequest("The lease start date is not a date a term can run from")
+		}
+	case end != "":
+		if _, err := time.Parse(dateLayout, end); err != nil {
+			return nil, BadRequest("Dates must be formatted YYYY-MM-DD")
+		}
+		if end < start {
+			return nil, BadRequest("The lease cannot end before it starts")
+		}
+		termMonths, err = leaseTermFromDates(start, end)
+		if err != nil {
+			return nil, BadRequest("These dates could not be read as a term")
+		}
+	default:
+		return nil, BadRequest("Either the lease's end date or its term in months is required")
 	}
 	if input.AnnualRent <= 0 {
 		return nil, BadRequest("Annual rent must be greater than zero")
@@ -524,7 +656,10 @@ func CreateLease(actor *models.User, input CreateLeaseInput) (*LeaseRow, error) 
 	}
 
 	rateBasis := strings.ToUpper(strings.TrimSpace(input.RateBasis))
-	if rateBasis != models.RateBasisQuarterly {
+	switch rateBasis {
+	case models.RateBasisQuarterly, models.RateBasisAnnual:
+		// kept as given
+	default:
 		rateBasis = models.RateBasisMonthly
 	}
 	if input.ClientSharePct < 0 || input.ClientSharePct > 100 {
@@ -540,6 +675,7 @@ func CreateLease(actor *models.User, input CreateLeaseInput) (*LeaseRow, error) 
 		TenantID:   tenant.ID,
 		StartDate:  start,
 		EndDate:    end,
+		TermMonths: termMonths,
 		AnnualRent: round2(input.AnnualRent),
 		Frequency:  frequency,
 		CreatedBy:  actor.ID,
@@ -563,7 +699,23 @@ func CreateLease(actor *models.User, input CreateLeaseInput) (*LeaseRow, error) 
 
 	RecordAudit(actor, AuditModuleProperty, "Added lease", property.Name,
 		tenant.Name+" "+start+" to "+end+", "+money(lease.AnnualRent)+" a year "+strings.ToLower(frequency))
+
 	row := decorateLease(lease, property.Name, tenant.Name, time.Now())
+	// A lease exceeding the property's vacant area is still saved — the
+	// spec leaves the hard-stop question open — but is flagged so the desk
+	// sees it rather than finding out later.
+	if input.AreaSqft > 0 && property.LettableAreaSqft > 0 {
+		leases, err := loadLeases()
+		if err == nil {
+			occupied := occupiedAreaOn(leases, property.ID, lease.ID, time.Now())
+			vacant, _ := occupancyFor(property.LettableAreaSqft, occupied)
+			if input.AreaSqft > vacant {
+				row.Warning = fmt.Sprintf(
+					"This lease's %.0f sqft exceeds the %.0f sqft left vacant on %s.",
+					input.AreaSqft, vacant, property.Name)
+			}
+		}
+	}
 	return &row, nil
 }
 
@@ -647,6 +799,18 @@ type CreateRentInvoiceInput struct {
 	IssueDate   string  `json:"issue_date"`
 	DueDate     string  `json:"due_date"`
 	Description string  `json:"description"`
+
+	// Set when the invoice is raised from a rent schedule row rather than
+	// typed by hand: the untaxed lines it was built from, the tax on them,
+	// and how the rent and parking line split between the client and
+	// SIBK — kept on the invoice itself rather than re-derived later. Amount
+	// is still the figure actually posted (rent + service + tax); these are
+	// only its breakdown.
+	RentAmount    float64 `json:"rent_amount"`
+	ServiceAmount float64 `json:"service_amount"`
+	TaxAmount     float64 `json:"tax_amount"`
+	ClientShare   float64 `json:"client_share"`
+	SIBKShare     float64 `json:"sibk_share"`
 }
 
 // CreateRentInvoice raises the receivable for one rent period: Dr Accounts
@@ -696,6 +860,11 @@ func CreateRentInvoice(actor *models.User, input CreateRentInvoiceInput) (*RentI
 		IncomeAccount: AccRentalIncome,
 		Amount:        amount,
 		Description:   description,
+		RentAmount:    round2(input.RentAmount),
+		ServiceAmount: round2(input.ServiceAmount),
+		TaxAmount:     round2(input.TaxAmount),
+		ClientShare:   round2(input.ClientShare),
+		SIBKShare:     round2(input.SIBKShare),
 	})
 	if err != nil {
 		return nil, err

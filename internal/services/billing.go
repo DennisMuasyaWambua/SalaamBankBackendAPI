@@ -36,6 +36,15 @@ type CreateInvoiceInput struct {
 	Amount        float64 `json:"amount"`
 	FXRate        float64 `json:"fx_rate"`
 	Description   string  `json:"description"`
+
+	// Set by the property module on a rent invoice raised from a rent
+	// schedule row; left zero on any other invoice. See Invoice's own
+	// comment in internal/models.
+	RentAmount    float64 `json:"rent_amount"`
+	ServiceAmount float64 `json:"service_amount"`
+	TaxAmount     float64 `json:"tax_amount"`
+	ClientShare   float64 `json:"client_share"`
+	SIBKShare     float64 `json:"sibk_share"`
 }
 
 type CreateBillInput struct {
@@ -119,6 +128,11 @@ func CreateInvoice(actor *models.User, input CreateInvoiceInput) (*models.Invoic
 		Description:   strings.TrimSpace(input.Description),
 		CreatedBy:     actor.ID,
 		CreatedAt:     time.Now(),
+		RentAmount:    round2(input.RentAmount),
+		ServiceAmount: round2(input.ServiceAmount),
+		TaxAmount:     round2(input.TaxAmount),
+		ClientShare:   round2(input.ClientShare),
+		SIBKShare:     round2(input.SIBKShare),
 	}
 	if clientID := strings.TrimSpace(input.ClientID); clientID != "" {
 		invoice.ClientID = &clientID

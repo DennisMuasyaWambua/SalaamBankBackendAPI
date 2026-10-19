@@ -46,9 +46,16 @@ import (
 // larger part for managing the asset.
 const DefaultLeaseClientSharePct = 30.0
 
-// maxLeaseQuarters caps how far a schedule will expand, the same guard the
+// DefaultSalesTaxPct is charged on the untaxed amount of every bill — rent
+// and parking and the service charge alike — per the sample bill. Per
+// section 11 of the spec this rate, and whether it reaches the service
+// charge too, is still to be confirmed with the finance team; until then
+// every lease bills at this one rate.
+const DefaultSalesTaxPct = 16.0
+
+// maxLeasePeriods caps how far a schedule will expand, the same guard the
 // other schedules carry against a term captured centuries out.
-const maxLeaseQuarters = 240
+const maxLeasePeriods = 480
 
 /* ---- Terms ---- */
 
@@ -58,14 +65,24 @@ type RentScheduleTerms struct {
 	RentRatePerSqft    float64 `json:"rent_rate_per_sqft"`
 	ServiceRatePerSqft float64 `json:"service_rate_per_sqft"`
 	RateBasis          string  `json:"rate_basis"`
-	// How many months of rate one quarterly invoice bills: 3 on a monthly
-	// rate, 1 on a quarterly one.
+	// The rent and service rates above, normalised to a monthly figure — a
+	// per-year rate divided by 12, a per-quarter rate (kept for leases
+	// captured before the spec settled on month/year) divided by 3.
+	MonthlyRentRate    float64 `json:"monthly_rent_rate"`
+	MonthlyServiceRate float64 `json:"monthly_service_rate"`
+	// How a bill is raised: monthly, quarterly, semi-annual or annual — the
+	// lease's own Frequency. MonthsPerInvoice is how many months one bill
+	// covers (1/3/6/12); InvoicesPerYear is how many bills a year that is,
+	// which is also where each lease anniversary falls.
+	Frequency        string  `json:"frequency"`
 	MonthsPerInvoice int     `json:"months_per_invoice"`
+	InvoicesPerYear  int     `json:"invoices_per_year"`
+	SalesTaxPct      float64 `json:"sales_tax_pct"`
 	EscalationPct    float64 `json:"escalation_pct"`
 	EscalateService  bool    `json:"escalate_service"`
 	ClientSharePct   float64 `json:"client_share_pct"`
 	FirmSharePct     float64 `json:"firm_share_pct"`
-	// How long the lease runs, and how many quarterly invoices that is.
+	// How long the lease runs, and how many invoices that is.
 	Years    float64 `json:"years"`
 	Invoices int     `json:"invoices"`
 
@@ -123,19 +140,38 @@ func rentScheduleTermsFor(lease models.Lease) RentScheduleTerms {
 		RentRatePerSqft:    lease.RentRatePerSqft,
 		ServiceRatePerSqft: lease.ServiceRatePerSqft,
 		RateBasis:          strings.ToUpper(strings.TrimSpace(lease.RateBasis)),
+		SalesTaxPct:        DefaultSalesTaxPct,
 		EscalationPct:      lease.EscalationPct,
 		EscalateService:    lease.EscalateService,
 		ClientSharePct:     lease.ClientSharePct,
 		ShareChanges:       parseShareChanges(lease.ShareChanges),
 		RateChanges:        parseRateChanges(lease.RateChanges),
 	}
-	if terms.RateBasis != models.RateBasisQuarterly {
+
+	// The rate quoted per year is divided by 12; per quarter (kept only for
+	// leases captured before the spec settled on month/year) by 3. Anything
+	// else, including the default, is read as already monthly.
+	monthlyDivisor := 1.0
+	switch terms.RateBasis {
+	case models.RateBasisAnnual:
+		monthlyDivisor = 12
+	case models.RateBasisQuarterly:
+		monthlyDivisor = 3
+	default:
 		terms.RateBasis = models.RateBasisMonthly
 	}
-	terms.MonthsPerInvoice = 3
-	if terms.RateBasis == models.RateBasisQuarterly {
-		terms.MonthsPerInvoice = 1
+	terms.MonthlyRentRate = terms.RentRatePerSqft / monthlyDivisor
+	terms.MonthlyServiceRate = terms.ServiceRatePerSqft / monthlyDivisor
+
+	terms.Frequency = strings.ToUpper(strings.TrimSpace(lease.Frequency))
+	invoicesPerYear, known := periodsPerYear[terms.Frequency]
+	if !known {
+		terms.Frequency = models.RentQuarterly
+		invoicesPerYear = periodsPerYear[models.RentQuarterly]
 	}
+	terms.InvoicesPerYear = invoicesPerYear
+	terms.MonthsPerInvoice = 12 / invoicesPerYear
+
 	if terms.ClientSharePct <= 0 {
 		terms.ClientSharePct = DefaultLeaseClientSharePct
 	}
@@ -169,7 +205,8 @@ type RentMonth struct {
 
 	Rent          float64 `json:"rent"`
 	ServiceCharge float64 `json:"service_charge"`
-	Net           float64 `json:"net"`
+	// Rent and parking plus service charge, before tax.
+	Net float64 `json:"net"`
 
 	ClientSharePct float64 `json:"client_share_pct"`
 	FirmSharePct   float64 `json:"firm_share_pct"`
@@ -191,7 +228,13 @@ type RentInvoiceSchedule struct {
 
 	Rent          float64 `json:"rent"`
 	ServiceCharge float64 `json:"service_charge"`
-	Net           float64 `json:"net"`
+	// Rent and parking plus service charge, before tax.
+	Net float64 `json:"net"`
+	// Sales tax on the untaxed amount, and the amount including it — the
+	// figure the bill's own total is raised for. Sharing is always worked
+	// out on the untaxed rent and parking; tax is never shared.
+	SalesTax float64 `json:"sales_tax"`
+	Total    float64 `json:"total"`
 
 	ClientShare float64 `json:"client_share"`
 	FirmShare   float64 `json:"firm_share"`
@@ -224,6 +267,8 @@ type RentSchedule struct {
 	TotalRent          float64 `json:"total_rent"`
 	TotalServiceCharge float64 `json:"total_service_charge"`
 	TotalNet           float64 `json:"total_net"`
+	TotalSalesTax      float64 `json:"total_sales_tax"`
+	TotalGross         float64 `json:"total_gross"`
 	TotalClientShare   float64 `json:"total_client_share"`
 	TotalFirmShare     float64 `json:"total_firm_share"`
 	// What the first invoice comes to, which is the figure a lease is
@@ -248,67 +293,90 @@ func monthLabel(index int) string {
 	return fmt.Sprintf("%s %d", monthNames[index%12], index/12)
 }
 
-// buildRentSchedule expands one lease's term into quarterly invoices. Kept
-// free of the database so the arithmetic can be checked on its own.
+// buildRentSchedule expands one lease's term into bills raised at its own
+// billing frequency — monthly, quarterly, semi-annual or annual. Kept free
+// of the database so the arithmetic can be checked on its own.
 //
-// Escalation lands on each lease anniversary — every fourth invoice — and a
-// captured rate change overrides the escalated rate from the first invoice
-// dated on or after the month it names.
-func buildRentSchedule(startMonth int, quarters int, asOfMonth int,
+// Escalation lands on each lease anniversary — the first bill of every
+// lease year, since every frequency divides 12 evenly — and a captured rate
+// change overrides the escalated rate from the first bill dated on or after
+// the month it names.
+func buildRentSchedule(startMonth int, periods int, asOfMonth int,
 	terms RentScheduleTerms) ([]RentInvoiceSchedule, []RentMonth) {
 
-	if quarters <= 0 || quarters > maxLeaseQuarters || terms.AreaSqft <= 0 {
+	monthsPerInvoice := terms.MonthsPerInvoice
+	if monthsPerInvoice <= 0 {
+		monthsPerInvoice = 3
+	}
+	invoicesPerYear := terms.InvoicesPerYear
+	if invoicesPerYear <= 0 {
+		invoicesPerYear = 12 / monthsPerInvoice
+	}
+	if periods <= 0 || periods > maxLeasePeriods || terms.AreaSqft <= 0 {
 		return []RentInvoiceSchedule{}, []RentMonth{}
 	}
 
-	multiplier := float64(terms.MonthsPerInvoice)
-	rentRate, serviceRate := terms.RentRatePerSqft, terms.ServiceRatePerSqft
+	multiplier := float64(monthsPerInvoice)
+	rentRate, serviceRate := terms.MonthlyRentRate, terms.MonthlyServiceRate
+	if rentRate == 0 && serviceRate == 0 {
+		// A lease captured before rates were normalised to monthly: fall
+		// back to the raw rate as quoted, treated as already monthly.
+		rentRate, serviceRate = terms.RentRatePerSqft, terms.ServiceRatePerSqft
+	}
+	taxRate := terms.SalesTaxPct
+	if taxRate <= 0 {
+		taxRate = DefaultSalesTaxPct
+	}
 
-	invoices := make([]RentInvoiceSchedule, 0, quarters)
-	months := make([]RentMonth, 0, quarters*3)
+	invoices := make([]RentInvoiceSchedule, 0, periods)
+	months := make([]RentMonth, 0, periods*monthsPerInvoice)
 
-	for q := 0; q < quarters; q++ {
-		start := startMonth + 3*q
+	for q := 0; q < periods; q++ {
+		start := startMonth + monthsPerInvoice*q
 
-		// Each anniversary — every fourth quarterly invoice — puts the rate
-		// up. The service charge follows only where the lease says so.
-		if q > 0 && q%4 == 0 {
+		// Each anniversary — the first bill of every lease year — puts the
+		// rate up. The service charge follows only where the lease says so.
+		if q > 0 && q%invoicesPerYear == 0 {
 			rentRate = rentRate * (1 + terms.EscalationPct/100)
 			if terms.EscalateService {
 				serviceRate = serviceRate * (1 + terms.EscalationPct/100)
 			}
 		}
 		// A captured rate change replaces the escalated rate from the first
-		// invoice dated on or after its month.
+		// bill dated on or after its month.
 		for _, change := range terms.RateChanges {
-			if at, ok := monthIndex(change.EffectiveFrom); ok && at <= start && (q == 0 || at > start-3) {
+			if at, ok := monthIndex(change.EffectiveFrom); ok && at <= start && (q == 0 || at > start-monthsPerInvoice) {
 				rentRate = change.RatePerSqft
 			}
 		}
 
 		rent := round2(terms.AreaSqft * rentRate * multiplier)
 		service := round2(terms.AreaSqft * serviceRate * multiplier)
+		untaxed := round2(rent + service)
+		tax := round2(untaxed * taxRate / 100)
 
 		invoice := RentInvoiceSchedule{
 			Number:        q + 1,
-			Label:         monthLabel(start) + " – " + monthLabel(start+2),
+			Label:         monthLabel(start) + " – " + monthLabel(start+monthsPerInvoice-1),
 			Period:        monthKey(start),
-			LeaseYear:     q/4 + 1,
+			LeaseYear:     q/invoicesPerYear + 1,
 			RatePerSqft:   rentRate,
 			Rent:          rent,
 			ServiceCharge: service,
-			Net:           round2(rent + service),
+			Net:           untaxed,
+			SalesTax:      tax,
+			Total:         round2(untaxed + tax),
 			Due:           start <= asOfMonth,
-			Months:        make([]RentMonth, 0, 3),
+			Months:        make([]RentMonth, 0, monthsPerInvoice),
 		}
 
-		// The quarter split into its three months, so a share change that
-		// lands mid-quarter divides the money correctly. The last month
-		// absorbs the rounding, so the three add to the invoice exactly.
+		// The period split into its months, so a share change that lands
+		// mid-period divides the money correctly. The last month absorbs
+		// the rounding, so the months always add back to the bill exactly.
 		var rentSoFar, serviceSoFar float64
-		for m := 0; m < 3; m++ {
-			monthRent, monthService := round2(rent/3), round2(service/3)
-			if m == 2 {
+		for m := 0; m < monthsPerInvoice; m++ {
+			monthRent, monthService := round2(rent/multiplier), round2(service/multiplier)
+			if m == monthsPerInvoice-1 {
 				monthRent, monthService = round2(rent-rentSoFar), round2(service-serviceSoFar)
 			}
 			rentSoFar, serviceSoFar = round2(rentSoFar+monthRent), round2(serviceSoFar+monthService)
@@ -322,7 +390,7 @@ func buildRentSchedule(startMonth int, quarters int, asOfMonth int,
 				Period:         period,
 				Label:          monthLabel(start + m),
 				InvoiceNumber:  q + 1,
-				LeaseYear:      q/4 + 1,
+				LeaseYear:      q/invoicesPerYear + 1,
 				Rent:           monthRent,
 				ServiceCharge:  monthService,
 				Net:            round2(monthRent + monthService),
@@ -383,14 +451,14 @@ func RentScheduleFor(leaseID, asOf string) (*RentSchedule, error) {
 
 	startMonth := start.Year()*12 + int(start.Month()) - 1
 	endMonth := end.Year()*12 + int(end.Month()) - 1
-	// Whole quarters, rounded up: a term ending part way through a quarter
-	// is still billed that quarter, since rent is taken in advance.
-	quarters := (endMonth-startMonth)/3 + 1
-	terms.Invoices = quarters
-	terms.Years = round2(float64(quarters) / 4)
+	// Whole billing periods, rounded up: a term ending part way through one
+	// is still billed that period, since rent is taken in advance.
+	periods := (endMonth-startMonth)/terms.MonthsPerInvoice + 1
+	terms.Invoices = periods
+	terms.Years = round2(float64(periods) / float64(terms.InvoicesPerYear))
 
 	asOfMonth := at.Year()*12 + int(at.Month()) - 1
-	invoices, months := buildRentSchedule(startMonth, quarters, asOfMonth, terms)
+	invoices, months := buildRentSchedule(startMonth, periods, asOfMonth, terms)
 
 	schedule := &RentSchedule{
 		LeaseID:    lease.ID,
@@ -407,6 +475,8 @@ func RentScheduleFor(leaseID, asOf string) (*RentSchedule, error) {
 		schedule.TotalRent = round2(schedule.TotalRent + invoice.Rent)
 		schedule.TotalServiceCharge = round2(schedule.TotalServiceCharge + invoice.ServiceCharge)
 		schedule.TotalNet = round2(schedule.TotalNet + invoice.Net)
+		schedule.TotalSalesTax = round2(schedule.TotalSalesTax + invoice.SalesTax)
+		schedule.TotalGross = round2(schedule.TotalGross + invoice.Total)
 		schedule.TotalClientShare = round2(schedule.TotalClientShare + invoice.ClientShare)
 		schedule.TotalFirmShare = round2(schedule.TotalFirmShare + invoice.FirmShare)
 	}

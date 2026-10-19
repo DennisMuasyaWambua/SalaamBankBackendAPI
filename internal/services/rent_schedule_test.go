@@ -170,20 +170,78 @@ func TestRateChangeOverridesTheEscalatedRate(t *testing.T) {
 	}
 }
 
-// A rate quoted per quarter bills as stated rather than three times over.
+// A rate quoted per quarter is normalised to a monthly figure (divided by
+// three) before the schedule runs, so it bills the same money as the same
+// rate quoted monthly — the billing frequency, not the rate basis, decides
+// how many months land on one bill.
 func TestQuarterlyRateBillsAsStated(t *testing.T) {
 	terms := rentScheduleTermsFor(models.Lease{
 		AreaSqft: 10172, RentRatePerSqft: 3.30, ServiceRatePerSqft: 0.60,
 		RateBasis: models.RateBasisQuarterly, ClientSharePct: 30,
 	})
-	if terms.MonthsPerInvoice != 1 {
-		t.Fatalf("a quarterly rate bills %d months a quarter, want 1", terms.MonthsPerInvoice)
+	if got := round2(terms.MonthlyRentRate); got != 1.10 {
+		t.Fatalf("a quarterly rate of 3.30 normalises to %.2f a month, want 1.10", got)
 	}
 
 	invoices, _ := buildRentSchedule(month("2026-01"), 4, month("2026-01"), terms)
 	// The same money as the monthly fixture, quoted the other way.
 	if got := invoices[0].Rent; got != 33_567.60 {
 		t.Errorf("quarterly-quoted rent = %.2f, want 33567.60", got)
+	}
+}
+
+// A rate quoted per year is divided by 12 before the schedule runs.
+func TestAnnualRateDividesByTwelve(t *testing.T) {
+	terms := rentScheduleTermsFor(models.Lease{
+		AreaSqft: 10172, RentRatePerSqft: 13.20, ServiceRatePerSqft: 2.40,
+		RateBasis: models.RateBasisAnnual, ClientSharePct: 30,
+	})
+	if got := round2(terms.MonthlyRentRate); got != 1.10 {
+		t.Fatalf("13.20 a year normalises to %.2f a month, want 1.10", got)
+	}
+
+	invoices, _ := buildRentSchedule(month("2026-01"), 4, month("2026-01"), terms)
+	if got := invoices[0].Rent; got != 33_567.60 {
+		t.Errorf("annual-quoted rent = %.2f, want 33567.60", got)
+	}
+}
+
+// Billing frequency — not the rate basis — decides how many months land on
+// one bill, and where each lease anniversary falls.
+func TestBillingFrequencyDecidesTheBillSize(t *testing.T) {
+	terms := rentScheduleTermsFor(models.Lease{
+		AreaSqft: 10172, RentRatePerSqft: 1.10, ServiceRatePerSqft: 0.20,
+		RateBasis: models.RateBasisMonthly, ClientSharePct: 30, Frequency: models.RentMonthly,
+	})
+	if terms.MonthsPerInvoice != 1 || terms.InvoicesPerYear != 12 {
+		t.Fatalf("a monthly lease bills %d month(s) a bill, %d bills a year, want 1 and 12",
+			terms.MonthsPerInvoice, terms.InvoicesPerYear)
+	}
+
+	invoices, _ := buildRentSchedule(month("2026-01"), 12, month("2026-01"), terms)
+	if len(invoices) != 12 {
+		t.Fatalf("a year of monthly billing = %d invoices, want 12", len(invoices))
+	}
+	// 10,172 × 1.10 × 1 month = 11,189.20 a bill, held for the year.
+	if got := invoices[0].Rent; got != 11_189.20 {
+		t.Errorf("first monthly bill's rent = %.2f, want 11189.20", got)
+	}
+	// Escalation lands on the 13th bill (the first of lease year two), not
+	// the fourth.
+	if got := invoices[11].Rent; got != 11_189.20 {
+		t.Errorf("12th bill's rent = %.2f, want it unescalated at 11189.20", got)
+	}
+}
+
+// Sales tax is charged on the untaxed amount, matching the sample bill.
+func TestSalesTaxIsChargedOnTheUntaxedAmount(t *testing.T) {
+	invoices, _ := buildRentSchedule(month("2026-01"), 1, month("2026-01"), ulessonTerms())
+	first := invoices[0]
+	if first.SalesTax != 6_347.33 {
+		t.Errorf("sales tax = %.2f, want 6347.33", first.SalesTax)
+	}
+	if first.Total != 46_018.13 {
+		t.Errorf("total = %.2f, want 46018.13", first.Total)
 	}
 }
 

@@ -807,6 +807,19 @@ type Invoice struct {
 	Description   string    `gorm:"type:text" json:"description"`
 	CreatedBy     int64     `json:"created_by"`
 	CreatedAt     time.Time `json:"created_at"`
+
+	// Set on a rent invoice raised from the rent schedule: the untaxed lines
+	// it was built from, the sales tax on them, and how the rent and parking
+	// line (never the service charge) divided between the client and SIBK —
+	// the breakdown the bill itself shows, kept rather than re-derived so a
+	// posted bill's own figures never drift from what the tenant was shown.
+	// All zero on any invoice raised the plain way, where none of this
+	// applies.
+	RentAmount    float64 `gorm:"type:decimal(18,2);not null;default:0" json:"rent_amount,omitempty"`
+	ServiceAmount float64 `gorm:"type:decimal(18,2);not null;default:0" json:"service_amount,omitempty"`
+	TaxAmount     float64 `gorm:"type:decimal(18,2);not null;default:0" json:"tax_amount,omitempty"`
+	ClientShare   float64 `gorm:"type:decimal(18,2);not null;default:0" json:"client_share,omitempty"`
+	SIBKShare     float64 `gorm:"type:decimal(18,2);not null;default:0" json:"sibk_share,omitempty"`
 }
 
 // Bill is one accounts-payable item — a supplier or operating cost the firm
@@ -849,10 +862,16 @@ type Property struct {
 	// record of how it got here.
 	CurrentValue float64 `gorm:"type:decimal(18,2);not null;default:0" json:"current_value"`
 	// Nullable: a date column rejects "".
-	NextValuation *string   `gorm:"type:date" json:"next_valuation"`
-	CreatedBy     int64     `json:"created_by"`
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	NextValuation *string `gorm:"type:date" json:"next_valuation"`
+	// The lettable area a lease's leasable area is checked against, and
+	// occupancy % is derived from. Blank on a property captured before this
+	// existed, which leaves occupancy uncalculated rather than guessed at.
+	LettableAreaSqft float64 `gorm:"type:decimal(18,2);not null;default:0" json:"lettable_area_sqft"`
+	// Marked disposed rather than deleted once it has leases or bills on file.
+	Disposed  bool      `gorm:"not null;default:false" json:"disposed"`
+	CreatedBy int64     `json:"created_by"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 // Tenant is a party that leases property from the fund. It is kept apart
@@ -896,6 +915,11 @@ type Lease struct {
 	Frequency  string    `gorm:"size:20;not null" json:"frequency"`
 	CreatedBy  int64     `json:"created_by"`
 	CreatedAt  time.Time `json:"created_at"`
+	// The term in whole months. Kept in step with StartDate/EndDate: setting
+	// any one of the three on an update recomputes whichever of the other
+	// two was not itself just given. Blank (zero) on a lease captured before
+	// this existed, which is read off the dates instead.
+	TermMonths int `gorm:"not null;default:0" json:"term_months"`
 
 	// Lettable area the rent is struck on, and the two rates per square
 	// foot: what the tenant pays for rent and parking, and the service
@@ -925,10 +949,13 @@ type Lease struct {
 	RateChanges  string `gorm:"type:text" json:"rate_changes"`
 }
 
-// How a lease's rates are quoted.
+// How a lease's rates are quoted. Quarterly is kept alongside Annual for the
+// leases already captured against it; Annual is what the spec itself names —
+// a per-year rate billed by dividing it by 12.
 const (
 	RateBasisMonthly   = "MONTHLY"
 	RateBasisQuarterly = "QUARTERLY"
+	RateBasisAnnual    = "ANNUAL"
 )
 
 // PropertyValuation is one revaluation. Recording it moves the property's
