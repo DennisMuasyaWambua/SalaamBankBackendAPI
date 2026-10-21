@@ -242,3 +242,5 @@ request","method":"GET","path":"/api/notifications","remote_ip":"[::1]:58389","d
 request","method":"GET","path":"/api/notifications","remote_ip":"[::1]:58720","duration":0.0023377}
 {"level":"info","ts":1792574682.3420062,"caller":"cmd/main.go:29","msg":"HTTP 
 request","method":"GET","path":"/api/notifications","remote_ip":"[::1]:58936","duration":0.0021653}
+{"level":"info","ts":1792574743.321565,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/notifications","remote_ip":"[::1]:52194","duration":0.0029868}
