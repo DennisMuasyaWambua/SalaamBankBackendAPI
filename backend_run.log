@@ -138,3 +138,5 @@ request","method":"GET","path":"/api/custodians","remote_ip":"[::1]:54347","dura
 request","method":"GET","path":"/api/notifications","remote_ip":"[::1]:54711","duration":0.0021557}
 {"level":"info","ts":1792585545.33313,"caller":"cmd/main.go:29","msg":"HTTP 
 request","method":"GET","path":"/api/notifications","remote_ip":"[::1]:51897","duration":0.0022838}
+{"level":"info","ts":1792585605.33727,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/notifications","remote_ip":"[::1]:61906","duration":0.0021812}
