@@ -97,6 +97,17 @@ type RentRateChange struct {
 	RatePerSqft   float64 `json:"rate_per_sqft"`
 }
 
+// encodeRateChanges renders changes back into the one string the lease
+// stores them in — the mirror of parseRateChanges.
+func encodeRateChanges(changes []RentRateChange) string {
+	clauses := make([]string, 0, len(changes))
+	for _, change := range changes {
+		clauses = append(clauses, fmt.Sprintf("%s=%s",
+			change.EffectiveFrom, strconv.FormatFloat(change.RatePerSqft, 'f', -1, 64)))
+	}
+	return strings.Join(clauses, ";")
+}
+
 // parseRateChanges reads "2026-08=1.25;2027-01=1.40". A clause that does not
 // name a month and a positive rate is dropped rather than guessed at.
 func parseRateChanges(raw string) []RentRateChange {
@@ -417,11 +428,17 @@ func buildRentSchedule(startMonth int, periods int, asOfMonth int,
 
 // RentScheduleFor is one lease's rent schedule over its whole term.
 //
+// salesTax, given, overrides the default rate the schedule is taxed at —
+// the desk's own workbench figure, per section 11 of the spec ("sales tax
+// rate... to be confirmed"), checked against the lease's own total rather
+// than stored against it: changing it here previews the bills differently
+// without renegotiating anything.
+//
 // A lease that states no area or rate has no schedule to run: it is billed
 // on its flat annual rent instead, which is how leases were captured before
 // these terms existed, and the caller is told so rather than handed an
 // empty table.
-func RentScheduleFor(leaseID, asOf string) (*RentSchedule, error) {
+func RentScheduleFor(leaseID, asOf string, salesTax *float64) (*RentSchedule, error) {
 	var lease models.Lease
 	if err := DB.Where("id = ?", leaseID).First(&lease).Error; err != nil {
 		return nil, NotFound("Lease not found")
@@ -432,6 +449,12 @@ func RentScheduleFor(leaseID, asOf string) (*RentSchedule, error) {
 	}
 
 	terms := rentScheduleTermsFor(lease)
+	if salesTax != nil {
+		if *salesTax < 0 || *salesTax > 100 {
+			return nil, BadRequest("Sales tax must be between 0 and 100 per cent")
+		}
+		terms.SalesTaxPct = *salesTax
+	}
 	if terms.AreaSqft <= 0 || terms.RentRatePerSqft <= 0 {
 		return nil, BadRequest(
 			"This lease carries no lettable area and rate, so there is no rent schedule to run. Capture them against the lease first.")

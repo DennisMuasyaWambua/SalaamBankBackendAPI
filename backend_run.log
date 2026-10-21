@@ -1,0 +1,49 @@
+﻿go : 2026/10/21 11:38:48 INFO Successfully connected to the database
+At line:1 char:365
++ ... \FundManagementBackend"; go run ./cmd/main.go *> backend_run.log 2>&1
++                              ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026/10/21 11:3...to the database:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+2026/10/21 11:38:49 INFO Migrations applied successfully!
+2026/10/21 11:38:49 INFO Roles seeded successfully
+2026/10/21 11:38:49 INFO Permissions seeded successfully
+
+2026/10/21 11:38:49 [31;1mC:/Users/Dennis/Software/FundManagementBackend/internal/services/accounting.go:558 [35;1mrecord not found
+[0m[33m[0.000ms] [34;1m[rows:0][0m SELECT * FROM "ledger_accounts" WHERE code = '1150' ORDER BY "ledger_accounts"."code" LIMIT 1
+
+2026/10/21 11:38:49 [31;1mC:/Users/Dennis/Software/FundManagementBackend/internal/services/accounting.go:558 [35;1mrecord not found
+[0m[33m[0.000ms] [34;1m[rows:0][0m SELECT * FROM "ledger_accounts" WHERE code = '4400' ORDER BY "ledger_accounts"."code" LIMIT 1
+
+2026/10/21 11:38:49 [31;1mC:/Users/Dennis/Software/FundManagementBackend/internal/services/accounting.go:425 [35;1mrecord not found
+[0m[33m[0.000ms] [34;1m[rows:0][0m SELECT * FROM "ledger_accounts" WHERE code = '1210' ORDER BY "ledger_accounts"."code" LIMIT 1
+
+2026/10/21 11:38:49 [31;1mC:/Users/Dennis/Software/FundManagementBackend/internal/services/accounting.go:425 [35;1mrecord not found
+[0m[33m[0.000ms] [34;1m[rows:0][0m SELECT * FROM "ledger_accounts" WHERE code = '1220' ORDER BY "ledger_accounts"."code" LIMIT 1
+
+2026/10/21 11:38:49 [31;1mC:/Users/Dennis/Software/FundManagementBackend/internal/services/accounting.go:425 [35;1mrecord not found
+[0m[33m[0.000ms] [34;1m[rows:0][0m SELECT * FROM "ledger_accounts" WHERE code = '1230' ORDER BY "ledger_accounts"."code" LIMIT 1
+
+2026/10/21 11:38:49 [31;1mC:/Users/Dennis/Software/FundManagementBackend/internal/services/accounting.go:425 [35;1mrecord not found
+[0m[33m[0.511ms] [34;1m[rows:0][0m SELECT * FROM "ledger_accounts" WHERE code = '1240' ORDER BY "ledger_accounts"."code" LIMIT 1
+
+2026/10/21 11:38:49 [31;1mC:/Users/Dennis/Software/FundManagementBackend/internal/services/accounting.go:425 [35;1mrecord not found
+[0m[33m[0.000ms] [34;1m[rows:0][0m SELECT * FROM "ledger_accounts" WHERE code = '1250' ORDER BY "ledger_accounts"."code" LIMIT 1
+2026/10/21 11:38:49 INFO Document store ready directory=C:\Users\Dennis\Software\FundManagementBackend\data\documents
+2026/10/21 11:38:49 INFO KYC monitor scheduled interval=24h0m0s
+2026/10/21 11:38:49 INFO Starting server on :8080
+2026/10/21 11:38:49 INFO KYC sweep complete clients=1 raised=0 resolved=0 emails=0
+{"level":"info","ts":1792571979.9357972,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/auth/me","remote_ip":"[::1]:63347","duration":0.0029248}
+{"level":"info","ts":1792571979.985895,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/dashboard/summary","remote_ip":"[::1]:63348","duration":0.052518}
+{"level":"info","ts":1792571980.0823686,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/fx/rates","remote_ip":"[::1]:63349","duration":0.1489917}
+{"level":"info","ts":1792571980.2315977,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/asset-classes","remote_ip":"[::1]:63347","duration":0.0070076}
+{"level":"info","ts":1792571981.3648267,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/notifications","remote_ip":"[::1]:63347","duration":0.0038655}
+{"level":"info","ts":1792571981.420937,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/notifications","remote_ip":"[::1]:63347","duration":0.0073087}
+{"level":"info","ts":1792572041.3400402,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/notifications","remote_ip":"[::1]:49915","duration":0.0028585}

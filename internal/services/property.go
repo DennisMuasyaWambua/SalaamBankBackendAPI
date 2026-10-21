@@ -3,6 +3,7 @@ package services
 import (
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -948,6 +949,180 @@ func getLease(leaseID string) (*models.Lease, error) {
 	lease.StartDate = normaliseDate(lease.StartDate)
 	lease.EndDate = normaliseDate(lease.EndDate)
 	return &lease, nil
+}
+
+// loadLeaseRow re-reads one lease with its property and tenant names, for
+// the handlers below that return the row after changing it.
+func loadLeaseRow(leaseID string) (*LeaseRow, error) {
+	lease, err := getLease(leaseID)
+	if err != nil {
+		return nil, err
+	}
+	property, err := getProperty(lease.PropertyID)
+	if err != nil {
+		return nil, err
+	}
+	tenant, err := getTenant(lease.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	row := decorateLease(*lease, property.Name, tenant.Name, time.Now())
+	return &row, nil
+}
+
+/* ---- Lease renegotiation — dated share and price changes ----
+   The same pattern a facility's split uses (see UpdatePrivateFinancingSplit):
+   a change names the month it takes effect from, is merged into whatever the
+   lease already holds rather than replacing the whole list, and a second
+   change naming a month already changed corrects it rather than layering
+   over it. Earlier months are never restated — see shareAtMonth. */
+
+type LeaseShareChangeInput struct {
+	EffectiveFrom  string  `json:"effective_from"`
+	ClientSharePct float64 `json:"client_share_pct"`
+}
+
+// AddLeaseShareChange renegotiates the client's share of rent & parking
+// from the named month on.
+func AddLeaseShareChange(actor *models.User, leaseID string, input LeaseShareChangeInput) (*LeaseRow, error) {
+	lease, err := getLease(leaseID)
+	if err != nil {
+		return nil, err
+	}
+	if input.ClientSharePct < 0 || input.ClientSharePct > 100 {
+		return nil, BadRequest("The client's share must be between 0 and 100 per cent")
+	}
+	month, err := resolveShareChangeMonth(input.EffectiveFrom)
+	if err != nil {
+		return nil, err
+	}
+
+	existing := parseShareChanges(lease.ShareChanges)
+	changes := make([]PrivateFinancingShareChange, 0, len(existing)+1)
+	for _, change := range existing {
+		if change.EffectiveFrom != month {
+			changes = append(changes, change)
+		}
+	}
+	changes = append(changes, PrivateFinancingShareChange{
+		EffectiveFrom:  month,
+		ClientSharePct: input.ClientSharePct,
+		FirmSharePct:   round2(100 - input.ClientSharePct),
+	})
+	sort.SliceStable(changes, func(i, j int) bool { return changes[i].EffectiveFrom < changes[j].EffectiveFrom })
+
+	if err := DB.Model(&models.Lease{}).Where("id = ?", lease.ID).
+		Update("share_changes", encodeShareChanges(changes)).Error; err != nil {
+		return nil, err
+	}
+	RecordAudit(actor, AuditModuleProperty, "Renegotiated lease rent share", lease.ID,
+		fmt.Sprintf("client %.0f%% from %s", input.ClientSharePct, month))
+	return loadLeaseRow(leaseID)
+}
+
+// RemoveLeaseShareChange drops one dated change, leaving the base share (or
+// whatever change precedes it) to stand in its place.
+func RemoveLeaseShareChange(actor *models.User, leaseID, month string) (*LeaseRow, error) {
+	lease, err := getLease(leaseID)
+	if err != nil {
+		return nil, err
+	}
+	month = strings.TrimSpace(month)
+	changes := make([]PrivateFinancingShareChange, 0)
+	for _, change := range parseShareChanges(lease.ShareChanges) {
+		if change.EffectiveFrom != month {
+			changes = append(changes, change)
+		}
+	}
+	if err := DB.Model(&models.Lease{}).Where("id = ?", lease.ID).
+		Update("share_changes", encodeShareChanges(changes)).Error; err != nil {
+		return nil, err
+	}
+	RecordAudit(actor, AuditModuleProperty, "Removed lease rent-share change", lease.ID, month)
+	return loadLeaseRow(leaseID)
+}
+
+// UpdateLeaseBaseShareInput sets the share in force before any dated change
+// — the figure a lease captured with none at all bills its whole term on.
+type UpdateLeaseBaseShareInput struct {
+	ClientSharePct float64 `json:"client_share_pct"`
+}
+
+func UpdateLeaseBaseShare(actor *models.User, leaseID string, input UpdateLeaseBaseShareInput) (*LeaseRow, error) {
+	if input.ClientSharePct < 0 || input.ClientSharePct > 100 {
+		return nil, BadRequest("The client's share must be between 0 and 100 per cent")
+	}
+	lease, err := getLease(leaseID)
+	if err != nil {
+		return nil, err
+	}
+	if err := DB.Model(&models.Lease{}).Where("id = ?", lease.ID).
+		Update("client_share_pct", input.ClientSharePct).Error; err != nil {
+		return nil, err
+	}
+	RecordAudit(actor, AuditModuleProperty, "Set base lease rent share", lease.ID,
+		fmt.Sprintf("client %.0f%%", input.ClientSharePct))
+	return loadLeaseRow(leaseID)
+}
+
+type LeaseRateChangeInput struct {
+	EffectiveFrom string  `json:"effective_from"`
+	RatePerSqft   float64 `json:"rate_per_sqft"`
+}
+
+// AddLeaseRateChange renegotiates the rent & parking rate per square foot
+// from the named month on — escalation then continues from this rate at
+// the next anniversary, per the spec.
+func AddLeaseRateChange(actor *models.User, leaseID string, input LeaseRateChangeInput) (*LeaseRow, error) {
+	lease, err := getLease(leaseID)
+	if err != nil {
+		return nil, err
+	}
+	if input.RatePerSqft < 0 {
+		return nil, BadRequest("The rate cannot be negative")
+	}
+	month, err := resolveShareChangeMonth(input.EffectiveFrom)
+	if err != nil {
+		return nil, err
+	}
+
+	existing := parseRateChanges(lease.RateChanges)
+	changes := make([]RentRateChange, 0, len(existing)+1)
+	for _, change := range existing {
+		if change.EffectiveFrom != month {
+			changes = append(changes, change)
+		}
+	}
+	changes = append(changes, RentRateChange{EffectiveFrom: month, RatePerSqft: input.RatePerSqft})
+	sortByEffectiveFrom(changes)
+
+	if err := DB.Model(&models.Lease{}).Where("id = ?", lease.ID).
+		Update("rate_changes", encodeRateChanges(changes)).Error; err != nil {
+		return nil, err
+	}
+	RecordAudit(actor, AuditModuleProperty, "Changed lease rent rate", lease.ID,
+		fmt.Sprintf("%s/sqft from %s", money(input.RatePerSqft), month))
+	return loadLeaseRow(leaseID)
+}
+
+func RemoveLeaseRateChange(actor *models.User, leaseID, month string) (*LeaseRow, error) {
+	lease, err := getLease(leaseID)
+	if err != nil {
+		return nil, err
+	}
+	month = strings.TrimSpace(month)
+	changes := make([]RentRateChange, 0)
+	for _, change := range parseRateChanges(lease.RateChanges) {
+		if change.EffectiveFrom != month {
+			changes = append(changes, change)
+		}
+	}
+	if err := DB.Model(&models.Lease{}).Where("id = ?", lease.ID).
+		Update("rate_changes", encodeRateChanges(changes)).Error; err != nil {
+		return nil, err
+	}
+	RecordAudit(actor, AuditModuleProperty, "Removed lease rent-rate change", lease.ID, month)
+	return loadLeaseRow(leaseID)
 }
 
 /* ---- Rent collection ---- */

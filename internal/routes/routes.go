@@ -732,6 +732,14 @@ func registerPropertyRoutes(r chi.Router) {
 		// it escalates through, and how the rent in each divides. Reading
 		// the register, so the same permission as the rest of it.
 		r.With(read).Get("/leases/{leaseID}/rent-schedule", handlers.RentScheduleHandler)
+		// Dated renegotiations of a lease's rent share and rent rate — the
+		// same pattern a facility's split uses — plus the base share in
+		// force before any of them.
+		r.With(write).Post("/leases/{leaseID}/share-changes", handlers.AddLeaseShareChangeHandler)
+		r.With(write).Delete("/leases/{leaseID}/share-changes/{month}", handlers.RemoveLeaseShareChangeHandler)
+		r.With(write).Patch("/leases/{leaseID}/share", handlers.UpdateLeaseBaseShareHandler)
+		r.With(write).Post("/leases/{leaseID}/rate-changes", handlers.AddLeaseRateChangeHandler)
+		r.With(write).Delete("/leases/{leaseID}/rate-changes/{month}", handlers.RemoveLeaseRateChangeHandler)
 
 		r.With(read).Get("/rent-invoices", handlers.ListRentInvoicesHandler)
 		r.With(post).Post("/rent-invoices", handlers.CreateRentInvoiceHandler)

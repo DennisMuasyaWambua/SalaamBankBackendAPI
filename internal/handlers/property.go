@@ -2,6 +2,8 @@ package handlers
 
 import (
 	"net/http"
+	"strconv"
+	"strings"
 
 	"fundmanagementbackend/internal/services"
 
@@ -93,8 +95,17 @@ func ListLeasesHandler(w http.ResponseWriter, r *http.Request) {
 // tenant is invoiced each quarter, and how the rent inside it divides.
 // GET /api/property/leases/{leaseID}/rent-schedule?as_of=YYYY-MM-DD
 func RentScheduleHandler(w http.ResponseWriter, r *http.Request) {
+	var salesTax *float64
+	if raw := strings.TrimSpace(r.URL.Query().Get("sales_tax_pct")); raw != "" {
+		value, err := strconv.ParseFloat(raw, 64)
+		if err != nil {
+			writeError(w, services.BadRequest("sales_tax_pct must be a number"))
+			return
+		}
+		salesTax = &value
+	}
 	schedule, err := services.RentScheduleFor(
-		chi.URLParam(r, "leaseID"), r.URL.Query().Get("as_of"))
+		chi.URLParam(r, "leaseID"), r.URL.Query().Get("as_of"), salesTax)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -119,6 +130,96 @@ func CreateLeaseHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, lease)
+}
+
+// AddLeaseShareChangeHandler POST /api/property/leases/{leaseID}/share-changes
+func AddLeaseShareChangeHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	var input services.LeaseShareChangeInput
+	if err := decode(r, &input); err != nil {
+		writeError(w, err)
+		return
+	}
+	lease, err := services.AddLeaseShareChange(actor, chi.URLParam(r, "leaseID"), input)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, lease)
+}
+
+// RemoveLeaseShareChangeHandler DELETE /api/property/leases/{leaseID}/share-changes/{month}
+func RemoveLeaseShareChangeHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	lease, err := services.RemoveLeaseShareChange(actor, chi.URLParam(r, "leaseID"), chi.URLParam(r, "month"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, lease)
+}
+
+// UpdateLeaseBaseShareHandler PATCH /api/property/leases/{leaseID}/share
+func UpdateLeaseBaseShareHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	var input services.UpdateLeaseBaseShareInput
+	if err := decode(r, &input); err != nil {
+		writeError(w, err)
+		return
+	}
+	lease, err := services.UpdateLeaseBaseShare(actor, chi.URLParam(r, "leaseID"), input)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, lease)
+}
+
+// AddLeaseRateChangeHandler POST /api/property/leases/{leaseID}/rate-changes
+func AddLeaseRateChangeHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	var input services.LeaseRateChangeInput
+	if err := decode(r, &input); err != nil {
+		writeError(w, err)
+		return
+	}
+	lease, err := services.AddLeaseRateChange(actor, chi.URLParam(r, "leaseID"), input)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, lease)
+}
+
+// RemoveLeaseRateChangeHandler DELETE /api/property/leases/{leaseID}/rate-changes/{month}
+func RemoveLeaseRateChangeHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	lease, err := services.RemoveLeaseRateChange(actor, chi.URLParam(r, "leaseID"), chi.URLParam(r, "month"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, lease)
 }
 
 // ListRentInvoicesHandler GET /api/property/rent-invoices
