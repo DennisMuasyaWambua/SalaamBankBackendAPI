@@ -33,3 +33,19 @@ At line:1 char:365
 2026/10/21 14:32:24 INFO KYC monitor scheduled interval=24h0m0s
 2026/10/21 14:32:24 INFO Starting server on :8080
 2026/10/21 14:32:24 INFO KYC sweep complete clients=1 raised=0 resolved=0 emails=0
+{"level":"info","ts":1792582383.4374332,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/auth/me","remote_ip":"[::1]:52321","duration":0.0033611}
+{"level":"info","ts":1792582383.4775856,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/fx/rates","remote_ip":"[::1]:52323","duration":0.0423444}
+{"level":"info","ts":1792582383.5061355,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/asset-classes","remote_ip":"[::1]:52321","duration":0.0096258}
+{"level":"info","ts":1792582383.5101523,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/dashboard/summary","remote_ip":"[::1]:52322","duration":0.0749111}
+{"level":"info","ts":1792582384.630699,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/notifications","remote_ip":"[::1]:52321","duration":0.002256}
+{"level":"info","ts":1792582384.6762676,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/notifications","remote_ip":"[::1]:52321","duration":0.0024005}
+{"level":"info","ts":1792582444.3399048,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/notifications","remote_ip":"[::1]:57120","duration":0.0027209}
+{"level":"info","ts":1792582504.3348498,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/notifications","remote_ip":"[::1]:61786","duration":0.0025549}
