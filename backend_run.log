@@ -1,51 +1,140 @@
-﻿go : 2026/10/21 14:32:23 INFO Successfully connected to the database
+﻿go : 2026/10/21 15:21:55 INFO Successfully connected to the database
 At line:1 char:365
 + ... \FundManagementBackend"; go run ./cmd/main.go *> backend_run.log 2>&1
 +                              ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-    + CategoryInfo          : NotSpecified: (2026/10/21 14:3...to the database:String) [], RemoteException
+    + CategoryInfo          : NotSpecified: (2026/10/21 15:2...to the database:String) [], RemoteException
     + FullyQualifiedErrorId : NativeCommandError
  
-2026/10/21 14:32:24 INFO Migrations applied successfully!
-2026/10/21 14:32:24 INFO Roles seeded successfully
-2026/10/21 14:32:24 INFO Permissions seeded successfully
+2026/10/21 15:21:56 INFO Migrations applied successfully!
+2026/10/21 15:21:56 INFO Roles seeded successfully
+2026/10/21 15:21:56 INFO Permissions seeded successfully
 
-2026/10/21 14:32:24 [31;1mC:/Users/Dennis/Software/FundManagementBackend/internal/services/accounting.go:558 [35;1mrecord not found
+2026/10/21 15:21:56 [31;1mC:/Users/Dennis/Software/FundManagementBackend/internal/services/accounting.go:558 [35;1mrecord not found
 [0m[33m[0.000ms] [34;1m[rows:0][0m SELECT * FROM "ledger_accounts" WHERE code = '1150' ORDER BY "ledger_accounts"."code" LIMIT 1
 
-2026/10/21 14:32:24 [31;1mC:/Users/Dennis/Software/FundManagementBackend/internal/services/accounting.go:558 [35;1mrecord not found
+2026/10/21 15:21:56 [31;1mC:/Users/Dennis/Software/FundManagementBackend/internal/services/accounting.go:558 [35;1mrecord not found
 [0m[33m[0.000ms] [34;1m[rows:0][0m SELECT * FROM "ledger_accounts" WHERE code = '4400' ORDER BY "ledger_accounts"."code" LIMIT 1
 
-2026/10/21 14:32:24 [31;1mC:/Users/Dennis/Software/FundManagementBackend/internal/services/accounting.go:425 [35;1mrecord not found
+2026/10/21 15:21:56 [31;1mC:/Users/Dennis/Software/FundManagementBackend/internal/services/accounting.go:425 [35;1mrecord not found
 [0m[33m[0.000ms] [34;1m[rows:0][0m SELECT * FROM "ledger_accounts" WHERE code = '1210' ORDER BY "ledger_accounts"."code" LIMIT 1
 
-2026/10/21 14:32:24 [31;1mC:/Users/Dennis/Software/FundManagementBackend/internal/services/accounting.go:425 [35;1mrecord not found
-[0m[33m[0.000ms] [34;1m[rows:0][0m SELECT * FROM "ledger_accounts" WHERE code = '1220' ORDER BY "ledger_accounts"."code" LIMIT 1
+2026/10/21 15:21:56 [31;1mC:/Users/Dennis/Software/FundManagementBackend/internal/services/accounting.go:425 [35;1mrecord not found
+[0m[33m[0.527ms] [34;1m[rows:0][0m SELECT * FROM "ledger_accounts" WHERE code = '1220' ORDER BY "ledger_accounts"."code" LIMIT 1
 
-2026/10/21 14:32:24 [31;1mC:/Users/Dennis/Software/FundManagementBackend/internal/services/accounting.go:425 [35;1mrecord not found
+2026/10/21 15:21:56 [31;1mC:/Users/Dennis/Software/FundManagementBackend/internal/services/accounting.go:425 [35;1mrecord not found
 [0m[33m[0.000ms] [34;1m[rows:0][0m SELECT * FROM "ledger_accounts" WHERE code = '1230' ORDER BY "ledger_accounts"."code" LIMIT 1
 
-2026/10/21 14:32:24 [31;1mC:/Users/Dennis/Software/FundManagementBackend/internal/services/accounting.go:425 [35;1mrecord not found
+2026/10/21 15:21:56 [31;1mC:/Users/Dennis/Software/FundManagementBackend/internal/services/accounting.go:425 [35;1mrecord not found
 [0m[33m[0.000ms] [34;1m[rows:0][0m SELECT * FROM "ledger_accounts" WHERE code = '1240' ORDER BY "ledger_accounts"."code" LIMIT 1
 
-2026/10/21 14:32:24 [31;1mC:/Users/Dennis/Software/FundManagementBackend/internal/services/accounting.go:425 [35;1mrecord not found
+2026/10/21 15:21:56 [31;1mC:/Users/Dennis/Software/FundManagementBackend/internal/services/accounting.go:425 [35;1mrecord not found
 [0m[33m[0.000ms] [34;1m[rows:0][0m SELECT * FROM "ledger_accounts" WHERE code = '1250' ORDER BY "ledger_accounts"."code" LIMIT 1
-2026/10/21 14:32:24 INFO Document store ready directory=C:\Users\Dennis\Software\FundManagementBackend\data\documents
-2026/10/21 14:32:24 INFO KYC monitor scheduled interval=24h0m0s
-2026/10/21 14:32:24 INFO Starting server on :8080
-2026/10/21 14:32:24 INFO KYC sweep complete clients=1 raised=0 resolved=0 emails=0
-{"level":"info","ts":1792582383.4374332,"caller":"cmd/main.go:29","msg":"HTTP 
-request","method":"GET","path":"/api/auth/me","remote_ip":"[::1]:52321","duration":0.0033611}
-{"level":"info","ts":1792582383.4775856,"caller":"cmd/main.go:29","msg":"HTTP 
-request","method":"GET","path":"/api/fx/rates","remote_ip":"[::1]:52323","duration":0.0423444}
-{"level":"info","ts":1792582383.5061355,"caller":"cmd/main.go:29","msg":"HTTP 
-request","method":"GET","path":"/api/asset-classes","remote_ip":"[::1]:52321","duration":0.0096258}
-{"level":"info","ts":1792582383.5101523,"caller":"cmd/main.go:29","msg":"HTTP 
-request","method":"GET","path":"/api/dashboard/summary","remote_ip":"[::1]:52322","duration":0.0749111}
-{"level":"info","ts":1792582384.630699,"caller":"cmd/main.go:29","msg":"HTTP 
-request","method":"GET","path":"/api/notifications","remote_ip":"[::1]:52321","duration":0.002256}
-{"level":"info","ts":1792582384.6762676,"caller":"cmd/main.go:29","msg":"HTTP 
-request","method":"GET","path":"/api/notifications","remote_ip":"[::1]:52321","duration":0.0024005}
-{"level":"info","ts":1792582444.3399048,"caller":"cmd/main.go:29","msg":"HTTP 
-request","method":"GET","path":"/api/notifications","remote_ip":"[::1]:57120","duration":0.0027209}
-{"level":"info","ts":1792582504.3348498,"caller":"cmd/main.go:29","msg":"HTTP 
-request","method":"GET","path":"/api/notifications","remote_ip":"[::1]:61786","duration":0.0025549}
+2026/10/21 15:21:56 INFO Document store ready directory=C:\Users\Dennis\Software\FundManagementBackend\data\documents
+2026/10/21 15:21:56 INFO KYC monitor scheduled interval=24h0m0s
+2026/10/21 15:21:56 INFO Starting server on :8080
+2026/10/21 15:21:56 INFO KYC sweep complete clients=1 raised=0 resolved=0 emails=0
+{"level":"info","ts":1792585326.836208,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/auth/me","remote_ip":"[::1]:52283","duration":0.0039178}
+{"level":"info","ts":1792585326.8827066,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/dashboard/summary","remote_ip":"[::1]:52284","duration":0.0498726}
+{"level":"info","ts":1792585326.8885093,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/fx/rates","remote_ip":"[::1]:52285","duration":0.055675}
+{"level":"info","ts":1792585326.9445014,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/asset-classes","remote_ip":"[::1]:52283","duration":0.0037703}
+{"level":"info","ts":1792585327.181362,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/notifications","remote_ip":"[::1]:52283","duration":0.0016823}
+{"level":"info","ts":1792585327.196388,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/notifications","remote_ip":"[::1]:52283","duration":0.0016677}
+{"level":"info","ts":1792585340.1201878,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/auth/me","remote_ip":"[::1]:64386","duration":0.0033967}
+{"level":"info","ts":1792585340.1231914,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/property/summary","remote_ip":"[::1]:64387","duration":0.0064003}
+{"level":"info","ts":1792585340.1303737,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/fx/rates","remote_ip":"[::1]:64406","duration":0.0021638}
+{"level":"info","ts":1792585340.147911,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/asset-classes","remote_ip":"[::1]:64386","duration":0.0076929}
+{"level":"info","ts":1792585340.1586888,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/property/leases","remote_ip":"[::1]:64390","duration":0.0418979}
+{"level":"info","ts":1792585340.1766472,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/property/documents","remote_ip":"[::1]:64391","duration":0.0591032}
+{"level":"info","ts":1792585340.198332,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/property/rent-invoices","remote_ip":"[::1]:64392","duration":0.0807881}
+{"level":"info","ts":1792585340.2732425,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/custodians","remote_ip":"[::1]:64396","duration":0.1541303}
+{"level":"info","ts":1792585340.2839422,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/property/properties","remote_ip":"[::1]:64388","duration":0.1671512}
+{"level":"info","ts":1792585340.31318,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/property/tenants","remote_ip":"[::1]:64389","duration":0.1963889}
+
+2026/10/21 15:22:20 [32mC:/Users/Dennis/Software/FundManagementBackend/internal/services/auth.go:168 [33mSLOW SQL >= 200ms
+[0m[31;1m[211.229ms] [33m[rows:1][35m SELECT * FROM "users" WHERE "users"."id" = 6 ORDER BY "users"."id" LIMIT 1[0m
+{"level":"info","ts":1792585340.3299026,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/property/expenses","remote_ip":"[::1]:64393","duration":0.2123586}
+
+2026/10/21 15:22:20 [32mC:/Users/Dennis/Software/FundManagementBackend/internal/services/auth.go:168 [33mSLOW SQL >= 200ms
+[0m[31;1m[226.294ms] [33m[rows:1][35m SELECT * FROM "users" WHERE "users"."id" = 6 ORDER BY "users"."id" LIMIT 1[0m
+{"level":"info","ts":1792585340.348188,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/portfolios","remote_ip":"[::1]:64395","duration":0.2301132}
+
+2026/10/21 15:22:20 [32mC:/Users/Dennis/Software/FundManagementBackend/internal/services/auth.go:168 [33mSLOW SQL >= 200ms
+[0m[31;1m[243.915ms] [33m[rows:1][35m SELECT * FROM "users" WHERE "users"."id" = 6 ORDER BY "users"."id" LIMIT 1[0m
+{"level":"info","ts":1792585340.3625565,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/property/valuations","remote_ip":"[::1]:64394","duration":0.2444818}
+{"level":"info","ts":1792585340.6135306,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/notifications","remote_ip":"[::1]:64386","duration":0.0035295}
+{"level":"info","ts":1792585340.6340756,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/notifications","remote_ip":"[::1]:64386","duration":0.0029685}
+{"level":"info","ts":1792585378.8891017,"caller":"cmd/main.go:29","msg":"HTTP request","method":"GET","path":"/api/propert
+y/leases/3900d4ac-25d6-4af8-8d18-16a904c1b44f/rent-schedule","remote_ip":"[::1]:55228","duration":0.0042959}
+{"level":"info","ts":1792585378.922015,"caller":"cmd/main.go:29","msg":"HTTP request","method":"GET","path":"/api/property
+/leases/3900d4ac-25d6-4af8-8d18-16a904c1b44f/rent-schedule","remote_ip":"[::1]:55228","duration":0.0024352}
+{"level":"info","ts":1792585400.616711,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/notifications","remote_ip":"[::1]:50321","duration":0.002739}
+{"level":"info","ts":1792585406.7043042,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/auth/me","remote_ip":"[::1]:65405","duration":0.003338}
+{"level":"info","ts":1792585406.7124991,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/fx/rates","remote_ip":"[::1]:65406","duration":0.0021103}
+{"level":"info","ts":1792585406.7219377,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/asset-classes","remote_ip":"[::1]:65405","duration":0.0063184}
+{"level":"info","ts":1792585406.9405427,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/notifications","remote_ip":"[::1]:65405","duration":0.0042899}
+{"level":"info","ts":1792585406.9560497,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/notifications","remote_ip":"[::1]:65405","duration":0.0019466}
+{"level":"info","ts":1792585414.9213662,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/auth/me","remote_ip":"[::1]:61989","duration":0.0042869}
+{"level":"info","ts":1792585414.9230373,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/admin/permissions","remote_ip":"[::1]:61992","duration":0.0043434}
+{"level":"info","ts":1792585414.948501,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/fx/rates","remote_ip":"[::1]:61995","duration":0.0024232}
+{"level":"info","ts":1792585414.9593089,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/asset-classes","remote_ip":"[::1]:61989","duration":0.0049973}
+{"level":"info","ts":1792585414.9655757,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/admin/users","remote_ip":"[::1]:61990","duration":0.0478008}
+{"level":"info","ts":1792585414.9794483,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/admin/roles","remote_ip":"[::1]:61991","duration":0.0616733}
+{"level":"info","ts":1792585415.4537141,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/notifications","remote_ip":"[::1]:61989","duration":0.0021952}
+{"level":"info","ts":1792585415.4696772,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/notifications","remote_ip":"[::1]:61989","duration":0.0035664}
+{"level":"info","ts":1792585424.0835824,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/auth/me","remote_ip":"[::1]:63310","duration":0.0021397}
+{"level":"info","ts":1792585424.0874429,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/orders","remote_ip":"[::1]:63311","duration":0.0054198}
+{"level":"info","ts":1792585424.1050677,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/fx/rates","remote_ip":"[::1]:63312","duration":0.0018362}
+{"level":"info","ts":1792585424.1151938,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/asset-classes","remote_ip":"[::1]:63310","duration":0.0058564}
+{"level":"info","ts":1792585424.355493,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/notifications","remote_ip":"[::1]:63310","duration":0.0024575}
+{"level":"info","ts":1792585424.385351,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/notifications","remote_ip":"[::1]:63310","duration":0.0028499}
+{"level":"info","ts":1792585432.871428,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/orders/capture-spec","remote_ip":"[::1]:54346","duration":0.0031488}
+{"level":"info","ts":1792585432.8748584,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/portfolios","remote_ip":"[::1]:54345","duration":0.007725}
+{"level":"info","ts":1792585432.913503,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/custodians","remote_ip":"[::1]:54347","duration":0.0441919}
+{"level":"info","ts":1792585484.3547158,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/notifications","remote_ip":"[::1]:54711","duration":0.0021557}
+{"level":"info","ts":1792585545.33313,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/notifications","remote_ip":"[::1]:51897","duration":0.0022838}

@@ -123,10 +123,15 @@ func BuildDashboardSummary() (*DashboardSummary, error) {
 	// assetClassTotals, which only ever finds money by matching an order's
 	// own asset_class, can never surface it. Folded in here the same way
 	// ListAssetClassesWithAmounts folds it into the Investment Universe
-	// page: the register's current value stands in for an order total,
-	// under whichever name the class is actually registered as, and it
-	// joins TotalAUM too so the allocation shares — and the "Unallocated"
-	// residual below them — still add up to the whole book.
+	// page, under whichever name the class is actually registered as, and
+	// it joins TotalAUM too so the allocation shares — and the
+	// "Unallocated" residual below them — still add up to the whole book.
+	//
+	// Carried at what was paid for it, not today's valuation: every other
+	// slice here is approved orders at their placed amount, so property's
+	// slice is its own placed amount — the sum of each property's own
+	// acquisition_value — for the same reason a bond's slice is its face
+	// value and not a mark-to-market price.
 	classes, err := ListAssetClasses(false)
 	if err != nil {
 		return nil, err
@@ -139,11 +144,11 @@ func BuildDashboardSummary() (*DashboardSummary, error) {
 		if err != nil {
 			return nil, err
 		}
-		if propertySummary.InvestmentBalance > 0 {
-			summary.TotalAUM += propertySummary.InvestmentBalance
+		if propertySummary.AcquisitionValue > 0 {
+			summary.TotalAUM += propertySummary.AcquisitionValue
 			summary.Allocation = append(summary.Allocation, AllocationSlice{
 				AssetClass: class.Name,
-				Amount:     propertySummary.InvestmentBalance,
+				Amount:     propertySummary.AcquisitionValue,
 			})
 		}
 		break
