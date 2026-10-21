@@ -109,3 +109,7 @@ request","method":"POST","path":"/api/property/rent-invoices","remote_ip":"[::1]
 y/leases/3900d4ac-25d6-4af8-8d18-16a904c1b44f/rent-schedule","remote_ip":"[::1]:50742","duration":0.0023873}
 {"level":"info","ts":1792572532.3246584,"caller":"cmd/main.go:29","msg":"HTTP 
 request","method":"GET","path":"/api/notifications","remote_ip":"[::1]:51695","duration":0.0022264}
+{"level":"info","ts":1792572593.3354604,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/notifications","remote_ip":"[::1]:49891","duration":0.0053542}
+{"level":"info","ts":1792572694.366786,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/notifications","remote_ip":"[::1]:59422","duration":0.0055055}
