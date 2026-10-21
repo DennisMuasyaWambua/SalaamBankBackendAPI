@@ -117,6 +117,40 @@ func BuildDashboardSummary() (*DashboardSummary, error) {
 	}
 
 	summary.Allocation = assetClassTotals(book.OrderAmounts, book.Rates)
+
+	// Property is never placed through an order — it is acquired into its
+	// own register and revalued there (see services/property.go) — so
+	// assetClassTotals, which only ever finds money by matching an order's
+	// own asset_class, can never surface it. Folded in here the same way
+	// ListAssetClassesWithAmounts folds it into the Investment Universe
+	// page: the register's current value stands in for an order total,
+	// under whichever name the class is actually registered as, and it
+	// joins TotalAUM too so the allocation shares — and the "Unallocated"
+	// residual below them — still add up to the whole book.
+	classes, err := ListAssetClasses(false)
+	if err != nil {
+		return nil, err
+	}
+	for _, class := range classes {
+		if !isPropertyAssetClass(class.Name) {
+			continue
+		}
+		propertySummary, err := BuildPropertySummary()
+		if err != nil {
+			return nil, err
+		}
+		if propertySummary.InvestmentBalance > 0 {
+			summary.TotalAUM += propertySummary.InvestmentBalance
+			summary.Allocation = append(summary.Allocation, AllocationSlice{
+				AssetClass: class.Name,
+				Amount:     propertySummary.InvestmentBalance,
+			})
+		}
+		break
+	}
+	sort.Slice(summary.Allocation, func(i, j int) bool {
+		return summary.Allocation[i].Amount > summary.Allocation[j].Amount
+	})
 	for i := range summary.Allocation {
 		summary.Allocation[i].Percent = shareOf(summary.Allocation[i].Amount, summary.TotalAUM)
 	}
