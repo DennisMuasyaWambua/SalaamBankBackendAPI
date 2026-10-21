@@ -236,3 +236,9 @@ request","method":"GET","path":"/api/notifications","remote_ip":"[::1]:54049","d
 request","method":"GET","path":"/api/notifications","remote_ip":"[::1]:56448","duration":0.0028334}
 {"level":"info","ts":1792574502.3295326,"caller":"cmd/main.go:29","msg":"HTTP 
 request","method":"GET","path":"/api/notifications","remote_ip":"[::1]:64672","duration":0.0027318}
+{"level":"info","ts":1792574562.345597,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/notifications","remote_ip":"[::1]:58389","duration":0.0021265}
+{"level":"info","ts":1792574622.3331676,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/notifications","remote_ip":"[::1]:58720","duration":0.0023377}
+{"level":"info","ts":1792574682.3420062,"caller":"cmd/main.go:29","msg":"HTTP 
+request","method":"GET","path":"/api/notifications","remote_ip":"[::1]:58936","duration":0.0021653}
