@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"sort"
 	"strconv"
 	"strings"
@@ -1038,6 +1039,17 @@ func holdingExchangeRate(currency, date string) (float64, error) {
 // kesPerUnitOn reads one currency's published rate on or before a date. The
 // shilling needs no lookup: CBK never publishes a rate for itself, and one
 // unit of it is always worth exactly one shilling.
+//
+// A date with nothing published on or before it — a placement rolled over
+// or liquidated well after it actually matured, say, landing before the
+// rate table's own history begins — falls back to the earliest rate on
+// file for the currency rather than refusing the posting outright. That is
+// an approximation, not the rate actually in force that day, so it is
+// logged; but it is a far closer one than either failing a transaction the
+// desk has every right to process, or (worse) treating the currency as
+// though it were shillings one-for-one. See convertCurrency's own
+// carry-through for the same reasoning applied to a currency with no rate
+// at all.
 func kesPerUnitOn(currency, date string) (float64, error) {
 	currency = strings.ToUpper(strings.TrimSpace(currency))
 	if currency == "KES" {
@@ -1046,13 +1058,25 @@ func kesPerUnitOn(currency, date string) (float64, error) {
 	var rate models.ExchangeRate
 	err := DB.Where("currency = ? AND rate_date <= ?", currency, date).
 		Order("rate_date DESC").First(&rate).Error
-	if err != nil {
+	if err == nil {
+		if rate.KESPerUnit <= 0 {
+			return 0, BadRequest("The recorded rate for " + currency + " is not usable")
+		}
+		return rate.KESPerUnit, nil
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return 0, err
+	}
+
+	var earliest models.ExchangeRate
+	fallbackErr := DB.Where("currency = ?", currency).
+		Order("rate_date ASC").First(&earliest).Error
+	if fallbackErr != nil || earliest.KESPerUnit <= 0 {
 		return 0, BadRequest("No exchange rate for " + currency + " on or before " + date)
 	}
-	if rate.KESPerUnit <= 0 {
-		return 0, BadRequest("The recorded rate for " + currency + " is not usable")
-	}
-	return rate.KESPerUnit, nil
+	slog.Warn("No exchange rate on or before this date; using the earliest one on file instead",
+		"currency", currency, "date", date, "used_date", earliest.RateDate)
+	return earliest.KESPerUnit, nil
 }
 
 func draftValuation(fundID, valuationID string) (*models.FundValuation, error) {
