@@ -166,7 +166,7 @@ func TestAggregateProfitPeriodsPreservesTheTermWhateverThePeriod(t *testing.T) {
 // A term spanning a year boundary buckets by calendar year and quarter, and
 // the rows come back oldest first.
 func TestAggregateProfitPeriodsBucketsByCalendarAcrossAYearEnd(t *testing.T) {
-	terms := defaultProfitScheduleTerms("KES")
+	terms := defaultProfitScheduleTerms("KES", "")
 	months := buildProfitMonths(1_000_000, 10, day("2025-11-01"), day("2026-02-20"), day("2026-02-28"), terms)
 
 	quarters := aggregateProfitPeriods(months, ProfitPeriodQuarterly)
@@ -211,7 +211,7 @@ func exampleSchedule(orderID, currency string, kesRate float64, months []ProfitS
 func shillingSchedule(t *testing.T, orderID string, principal, rate float64, start, maturity string) FixedDepositProfitSchedule {
 	t.Helper()
 	months := buildProfitMonths(principal, rate, day(start), day(maturity), day("2026-12-31"),
-		defaultProfitScheduleTerms("KES"))
+		defaultProfitScheduleTerms("KES", ""))
 	return exampleSchedule(orderID, "KES", 1, months)
 }
 

@@ -54,7 +54,29 @@ const (
 	DefaultVATPct                 = 16.0
 	DefaultExciseDutyPct          = 20.0
 	DefaultClientSharePct         = 80.0
+	// BOA quotes its own custody fee — on the profit a month earns, not a
+	// twelfth of an annual rate on the principal, the way every other
+	// custodian's is — and carries no withholding of either kind on its own
+	// Wakala placements: what it pays over is already final. See
+	// defaultProfitScheduleTerms.
+	DefaultBOACustodyFeePct = 1.0
 )
+
+// The two ways a custody fee is struck: a twelfth of an annual rate on the
+// principal every month the deposit is held (every custodian but BOA), or a
+// share of the profit that month itself actually earned (BOA).
+const (
+	CustodyFeeBasisPrincipal = "principal"
+	CustodyFeeBasisProfit    = "profit"
+)
+
+// isBOACustodian matches the same way the ledger itself resolves a custody
+// cash account — see cashAccountFor in accounting.go — so a placement that
+// posts to BOA's account is also priced on BOA's own terms.
+func isBOACustodian(name string) bool {
+	custodian := strings.ToLower(strings.TrimSpace(name))
+	return strings.Contains(custodian, "boa") || strings.Contains(custodian, "bank of africa")
+}
 
 // Day-count conventions. Exclusive is End − Start, the desk's stated rule;
 // inclusive counts the first day too.
@@ -75,10 +97,14 @@ const (
 	detailWithholdingTaxPct      = "withholding_tax_pct"
 	detailFinalWithholdingTaxPct = "final_withholding_tax_pct"
 	detailCustodyFeePct          = "custody_fee_pct"
+	detailCustodyFeeBasis        = "custody_fee_basis"
 	detailVATPct                 = "vat_pct"
 	detailExciseDutyPct          = "excise_duty_pct"
 	detailClientSharePct         = "client_share_pct"
 	detailDayCount               = "day_count"
+	// "2026-02=12.5;2026-06=13" — a renegotiated profit rate, effective from
+	// the first day of the month it names. See rateChangesFor.
+	detailRateChanges = "rate_changes"
 )
 
 // ProfitScheduleTerms are the rates one schedule was worked out under, and
@@ -86,17 +112,35 @@ const (
 type ProfitScheduleTerms struct {
 	WithholdingTaxPct      float64 `json:"withholding_tax_pct"`
 	FinalWithholdingTaxPct float64 `json:"final_withholding_tax_pct"`
-	// Per annum on the principal, charged a twelfth at a time.
-	CustodyFeePct  float64 `json:"custody_fee_pct"`
-	ExciseDutyPct  float64 `json:"excise_duty_pct"`
-	VATPct         float64 `json:"vat_pct"`
-	ClientSharePct float64 `json:"client_share_pct"`
+	// Per annum on the principal, charged a twelfth at a time — or, on the
+	// profit basis, a share of the month's own gross profit. Which one
+	// CustodyFeePct means is named by CustodyFeeBasis.
+	CustodyFeePct   float64 `json:"custody_fee_pct"`
+	CustodyFeeBasis string  `json:"custody_fee_basis"`
+	ExciseDutyPct   float64 `json:"excise_duty_pct"`
+	VATPct          float64 `json:"vat_pct"`
+	ClientSharePct  float64 `json:"client_share_pct"`
 	// 360 for a USD placement, 365 for everything else.
 	DayCountBasis int    `json:"day_count_basis"`
 	DayCount      string `json:"day_count"`
+	// A renegotiated profit rate, dated from the month it takes effect —
+	// the same dated-change pattern a lease's rent rate uses. Earlier months
+	// keep the rate they were struck at.
+	RateChanges []FixedDepositRateChange `json:"rate_changes,omitempty"`
 	// True where the placement carries terms of its own rather than the
 	// firm defaults, so the screen can say so.
 	Overridden bool `json:"overridden"`
+}
+
+// FixedDepositRateChange is one renegotiation of a placement's own profit
+// rate, effective from the first month-window on or after the month it
+// names. A Wakala deposit often runs annual to maturity on a sequence of
+// monthly rollovers, and the bank's quoted rate can move between them
+// without the desk wanting to close the placement out and raise a fresh
+// one each time — this is how that is captured instead.
+type FixedDepositRateChange struct {
+	EffectiveFrom string  `json:"effective_from"`
+	RatePct       float64 `json:"rate_pct"`
 }
 
 // ProfitScheduleFigures is what one month, or a run of them, comes to. The
@@ -209,30 +253,45 @@ type ClientFixedDepositSchedule struct {
 /* ---- Terms ---- */
 
 // defaultProfitScheduleTerms are the firm's, for a placement in the given
-// currency.
-func defaultProfitScheduleTerms(currency string) ProfitScheduleTerms {
+// currency and custodian. The day-count basis follows the currency alone —
+// 360 for USD, 365 for everything else, whoever holds it — but the custody
+// fee and the withholding follow the custodian: BOA quotes its own custody
+// fee on the profit a month actually earns rather than a twelfth of an
+// annual rate on the principal, and carries no withholding of either kind
+// on its own Wakala placements, since what it pays over is already final.
+// Every other custodian — Absa included — stays on the firm's standard
+// principal-based fee and the statutory withholding.
+func defaultProfitScheduleTerms(currency, custodian string) ProfitScheduleTerms {
 	basis := 365
 	if strings.EqualFold(strings.TrimSpace(currency), "USD") {
 		basis = 360
 	}
-	return ProfitScheduleTerms{
+	terms := ProfitScheduleTerms{
 		WithholdingTaxPct:      DefaultWithholdingTaxPct,
 		FinalWithholdingTaxPct: DefaultFinalWithholdingTaxPct,
 		CustodyFeePct:          DefaultCustodyFeePct,
+		CustodyFeeBasis:        CustodyFeeBasisPrincipal,
 		ExciseDutyPct:          DefaultExciseDutyPct,
 		VATPct:                 DefaultVATPct,
 		ClientSharePct:         DefaultClientSharePct,
 		DayCountBasis:          basis,
 		DayCount:               DayCountExclusive,
 	}
+	if isBOACustodian(custodian) {
+		terms.CustodyFeePct = DefaultBOACustodyFeePct
+		terms.CustodyFeeBasis = CustodyFeeBasisProfit
+		terms.WithholdingTaxPct = 0
+		terms.FinalWithholdingTaxPct = 0
+	}
+	return terms
 }
 
 // termsFor reads whatever the placement states for itself over the firm
 // defaults. A percentage outside 0–100 is refused rather than applied: it
 // would otherwise pay a client more than the deposit earned, or less than
 // nothing.
-func termsFor(currency string, details models.OrderDetails) ProfitScheduleTerms {
-	terms := defaultProfitScheduleTerms(currency)
+func termsFor(currency, custodian string, details models.OrderDetails) ProfitScheduleTerms {
+	terms := defaultProfitScheduleTerms(currency, custodian)
 	if len(details) == 0 {
 		return terms
 	}
@@ -254,11 +313,87 @@ func termsFor(currency string, details models.OrderDetails) ProfitScheduleTerms 
 	override(detailExciseDutyPct, &terms.ExciseDutyPct)
 	override(detailVATPct, &terms.VATPct)
 	override(detailClientSharePct, &terms.ClientSharePct)
+	// Matched by substring rather than an exact value: the capture form
+	// offers a reader-friendly label ("Profit (% of profit earned)"), not
+	// the bare basis name, and this reads whichever basis word it contains.
+	if basis := strings.ToLower(strings.TrimSpace(details[detailCustodyFeeBasis])); basis != "" {
+		switch {
+		case strings.Contains(basis, CustodyFeeBasisProfit):
+			terms.CustodyFeeBasis = CustodyFeeBasisProfit
+			terms.Overridden = true
+		case strings.Contains(basis, CustodyFeeBasisPrincipal):
+			terms.CustodyFeeBasis = CustodyFeeBasisPrincipal
+			terms.Overridden = true
+		}
+	}
 	if strings.EqualFold(strings.TrimSpace(details[detailDayCount]), DayCountInclusive) {
 		terms.DayCount = DayCountInclusive
 		terms.Overridden = true
 	}
+	terms.RateChanges = parseFixedDepositRateChanges(details[detailRateChanges])
+	if len(terms.RateChanges) > 0 {
+		terms.Overridden = true
+	}
 	return terms
+}
+
+// parseFixedDepositRateChanges reads the renegotiations captured against a
+// placement — "2026-02=12.5;2026-06=13", oldest first once sorted — the
+// same shape and the same drop-rather-than-guess rule a facility's own
+// profit-split changes use; see parseShareChanges.
+func parseFixedDepositRateChanges(raw string) []FixedDepositRateChange {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	changes := make([]FixedDepositRateChange, 0, 4)
+	for _, clause := range strings.FieldsFunc(raw, func(r rune) bool { return r == ';' || r == ',' }) {
+		month, rate, ok := strings.Cut(clause, "=")
+		if !ok {
+			continue
+		}
+		month = strings.TrimSpace(month)
+		if _, err := time.Parse("2006-01", month); err != nil {
+			continue
+		}
+		value, err := strconv.ParseFloat(strings.TrimSpace(rate), 64)
+		if err != nil || value < 0 {
+			continue
+		}
+		changes = append(changes, FixedDepositRateChange{EffectiveFrom: month, RatePct: value})
+	}
+	sort.SliceStable(changes, func(i, j int) bool {
+		return changes[i].EffectiveFrom < changes[j].EffectiveFrom
+	})
+	return changes
+}
+
+// encodeFixedDepositRateChanges renders changes back into the one string the
+// placement stores them in.
+func encodeFixedDepositRateChanges(changes []FixedDepositRateChange) string {
+	clauses := make([]string, 0, len(changes))
+	for _, change := range changes {
+		clauses = append(clauses, fmt.Sprintf("%s=%s",
+			change.EffectiveFrom, strconv.FormatFloat(change.RatePct, 'f', -1, 64)))
+	}
+	return strings.Join(clauses, ";")
+}
+
+// rateAt is the rate in force for a month window starting on `period`
+// ("2006-01"): the base rate the placement was struck at, unless a dated
+// change on or before that month has since overtaken it — the latest one
+// standing, the same "walk forward, latest applicable wins" rule a
+// facility's profit split is read by.
+func rateAt(base float64, changes []FixedDepositRateChange, period string) float64 {
+	rate := base
+	for _, change := range changes {
+		if change.EffectiveFrom <= period {
+			rate = change.RatePct
+		} else {
+			break
+		}
+	}
+	return rate
 }
 
 /* ---- The schedule itself ---- */
@@ -285,9 +420,13 @@ func buildProfitMonths(principal, ratePct float64, start, maturity, asOf time.Ti
 	type window struct {
 		start, end time.Time
 		days       int
+		// The rate in force for this window — the placement's own rate,
+		// unless a dated change had already taken effect by its start. See
+		// rateAt: a deposit rolling over monthly can be repriced between
+		// legs without being closed out and reraised each time.
+		rate float64
 	}
 	windows := make([]window, 0, 12)
-	totalDays := 0
 	cursor := time.Date(start.Year(), start.Month(), 1, 0, 0, 0, 0, time.UTC)
 	for len(windows) < maxScheduleMonths && !cursor.After(maturity) {
 		monthEnd := cursor.AddDate(0, 1, -1)
@@ -305,19 +444,29 @@ func buildProfitMonths(principal, ratePct float64, start, maturity, asOf time.Ti
 		if days < 0 {
 			days = 0
 		}
-		windows = append(windows, window{start: from, end: to, days: days})
-		totalDays += days
+		rate := rateAt(ratePct, terms.RateChanges, from.Format("2006-01"))
+		windows = append(windows, window{start: from, end: to, days: days, rate: rate})
 		cursor = cursor.AddDate(0, 1, 0)
 	}
 
-	termGross := round2(principal * (ratePct / 100) * float64(totalDays) / basis)
-	monthlyFee := round2(principal * (terms.CustodyFeePct / 100) / 12)
+	// The term's own total is the sum of what each window earns at its own
+	// rate: a single multiplication only works when the rate never moves
+	// across the term, and once a rollover can reprice it, there is no one
+	// rate left to multiply the whole span by. Summed unrounded and rounded
+	// once at the end, the same as the single multiplication it replaces —
+	// rounding each window's own contribution first would drift the total a
+	// cent or two from what the months below actually add up to.
+	termGrossExact := 0.0
+	for _, w := range windows {
+		termGrossExact += principal * (w.rate / 100) * float64(w.days) / basis
+	}
+	termGross := round2(termGrossExact)
 
 	months := make([]ProfitScheduleMonth, 0, len(windows))
 	runningGross, cumulative := 0.0, 0.0
 	runningDays := 0
 	for i, w := range windows {
-		gross := round2(principal * (ratePct / 100) * float64(w.days) / basis)
+		gross := round2(principal * (w.rate / 100) * float64(w.days) / basis)
 		if i == len(windows)-1 {
 			gross = round2(termGross - runningGross)
 		}
@@ -329,10 +478,16 @@ func buildProfitMonths(principal, ratePct float64, start, maturity, asOf time.Ti
 		finalWHT := round2(gross * terms.FinalWithholdingTaxPct / 100)
 		// The final month — the one running to maturity — carries no custody
 		// fee, whatever its length; a month with nothing held in it earns no
-		// fee either way.
-		fee := monthlyFee
-		if w.days == 0 || i == len(windows)-1 {
-			fee = 0
+		// fee either way. Struck on the principal, a twelfth of the annual
+		// rate, for every custodian but one that instead takes a share of
+		// what the month itself actually earned — see CustodyFeeBasis.
+		var fee float64
+		if w.days > 0 && i != len(windows)-1 {
+			if terms.CustodyFeeBasis == CustodyFeeBasisProfit {
+				fee = round2(gross * terms.CustodyFeePct / 100)
+			} else {
+				fee = round2(principal * (terms.CustodyFeePct / 100) / 12)
+			}
 		}
 		// Excise is charged on the custody fee; VAT is then charged on the
 		// fee and that excise together, so the order here is not arbitrary.
@@ -636,7 +791,7 @@ func scheduleFor(row scheduleOrderRow, names map[string]string, rates map[string
 	}
 
 	details := row.orderDetails()
-	terms := termsFor(row.Currency, details)
+	terms := termsFor(row.Currency, row.Custodian, details)
 	rate := round2(row.PriceRate)
 	months := buildProfitMonths(row.Amount, rate, start, maturity, asOf, terms)
 	months = markPushedMonths(months, row.ProfitReceivedToDate)
@@ -879,4 +1034,111 @@ func fixedDepositProfitSchedule(scope scheduleScope, asOf string) (*ClientFixedD
 	result.MixedCurrency = len(result.Currencies) > 1
 
 	return result, nil
+}
+
+/* ---- Renegotiating a placement's own profit rate ---- */
+
+// requireFixedDeposit loads an order and checks it is a fixed deposit — the
+// one class whose profit rate a rollover-free rate change applies to.
+func requireFixedDeposit(orderID string) (*models.Order, error) {
+	order, err := getOrder(orderID)
+	if err != nil {
+		return nil, err
+	}
+	if !strings.EqualFold(order.AssetClass, fixedDepositAssetClass) {
+		return nil, BadRequest("Only a fixed deposit placement carries a profit rate to renegotiate this way")
+	}
+	return order, nil
+}
+
+// AddFixedDepositRateChange renegotiates a placement's own profit rate from
+// the month named onward — a monthly-rollover Wakala deposit can be
+// repriced between legs without closing the placement out and raising a
+// fresh one each time. Months before the change keep the rate they were
+// struck at; see rateAt.
+func AddFixedDepositRateChange(actor *models.User, orderID, effectiveFrom string, ratePct float64) (*models.Order, error) {
+	order, err := requireFixedDeposit(orderID)
+	if err != nil {
+		return nil, err
+	}
+	if ratePct < 0 {
+		return nil, BadRequest("The rate cannot be negative")
+	}
+	if order.Status != OrderApproved {
+		return nil, Conflict("This placement is not open, so its rate no longer decides anything")
+	}
+
+	month, err := resolveShareChangeMonth(effectiveFrom)
+	if err != nil {
+		return nil, err
+	}
+
+	existing := parseFixedDepositRateChanges(order.Details[detailRateChanges])
+	changes := make([]FixedDepositRateChange, 0, len(existing)+1)
+	for _, change := range existing {
+		if change.EffectiveFrom != month {
+			changes = append(changes, change)
+		}
+	}
+	changes = append(changes, FixedDepositRateChange{EffectiveFrom: month, RatePct: round2(ratePct)})
+	sort.SliceStable(changes, func(i, j int) bool {
+		return changes[i].EffectiveFrom < changes[j].EffectiveFrom
+	})
+
+	details := order.Details
+	if details == nil {
+		details = models.OrderDetails{}
+	}
+	details[detailRateChanges] = encodeFixedDepositRateChanges(changes)
+
+	if err := DB.Model(&models.Order{}).Where("id = ?", order.ID).
+		Update("details", details).Error; err != nil {
+		return nil, err
+	}
+	order.Details = details
+
+	previous := rateAt(round2(order.PriceRate), existing, month)
+	RecordAudit(actor, AuditModuleOrders, "Renegotiated deposit profit rate", placementLabel(*order),
+		fmt.Sprintf("%.2f%% → %.2f%%, effective %s; months before then keep the rate they were struck at",
+			previous, round2(ratePct), month))
+	return order, nil
+}
+
+// RemoveFixedDepositRateChange drops one dated rate change, reverting that
+// month onward to whatever rate was in force immediately before it.
+func RemoveFixedDepositRateChange(actor *models.User, orderID, month string) (*models.Order, error) {
+	order, err := requireFixedDeposit(orderID)
+	if err != nil {
+		return nil, err
+	}
+
+	existing := parseFixedDepositRateChanges(order.Details[detailRateChanges])
+	changes := make([]FixedDepositRateChange, 0, len(existing))
+	removed := false
+	for _, change := range existing {
+		if change.EffectiveFrom == month {
+			removed = true
+			continue
+		}
+		changes = append(changes, change)
+	}
+	if !removed {
+		return nil, NotFound("No rate change is on file for that month")
+	}
+
+	details := order.Details
+	if details == nil {
+		details = models.OrderDetails{}
+	}
+	details[detailRateChanges] = encodeFixedDepositRateChanges(changes)
+
+	if err := DB.Model(&models.Order{}).Where("id = ?", order.ID).
+		Update("details", details).Error; err != nil {
+		return nil, err
+	}
+	order.Details = details
+
+	RecordAudit(actor, AuditModuleOrders, "Removed a deposit rate change", placementLabel(*order),
+		fmt.Sprintf("the %s change; that month onward now reverts to the rate in force before it", month))
+	return order, nil
 }

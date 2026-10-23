@@ -135,10 +135,16 @@ var orderCaptureSpecs = map[string]OrderCaptureSpec{
 			// different custody fee, or shared with the client on different
 			// terms, must be worked out on its own — see
 			// services/fixed_deposit_profit.go.
-			{Key: "custody_fee_pct", Label: "Custody fee % p.a.", Type: "number",
-				Hint: "Charged on the principal, a twelfth each month. Blank uses the firm's 0.1%."},
-			{Key: "withholding_tax_pct", Label: "Withholding tax %", Type: "number",
-				Hint: "Deducted from gross profit. Blank uses the statutory 15%."},
+			{Key: "custody_fee_basis", Label: "Custody fee basis", Type: "select",
+				Options: []string{"Principal (% p.a.)", "Profit (% of profit earned)"},
+				Hint: "How the fee below is struck. Blank follows the custodian: BOA prices on the " +
+					"profit each month earns, every other custodian on the principal."},
+			{Key: "custody_fee_pct", Label: "Custody fee %", Type: "number",
+				Hint: "Blank uses the custodian's own rate — BOA 1% of profit, every other custodian the firm's 0.1% p.a. on the principal."},
+			{Key: "withholding_tax_pct", Label: "Withholding tax % at source", Type: "number",
+				Hint: "Deducted from gross profit by the bank. Blank uses the statutory 15% — BOA placements default to none, since what BOA pays over is already final."},
+			{Key: "final_withholding_tax_pct", Label: "Withholding tax % final", Type: "number",
+				Hint: "The final tax due to KRA on the same gross profit. Blank uses the statutory 15% — BOA placements default to none."},
 			{Key: "client_share_pct", Label: "Client share % of net profit", Type: "number",
 				Hint: "The firm takes the remainder. Blank uses the standard 80%."},
 		},

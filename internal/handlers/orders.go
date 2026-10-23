@@ -281,6 +281,51 @@ func UpdatePrivateFinancingSplitHandler(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, order)
 }
 
+// AddFixedDepositRateChangeHandler POST /api/orders/{orderID}/rate-changes
+func AddFixedDepositRateChangeHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	var input struct {
+		RatePct       *float64 `json:"rate_pct"`
+		EffectiveFrom string   `json:"effective_from"`
+	}
+	if err := decode(r, &input); err != nil {
+		writeError(w, err)
+		return
+	}
+	if input.RatePct == nil {
+		writeError(w, services.BadRequest("rate_pct is required"))
+		return
+	}
+
+	order, err := services.AddFixedDepositRateChange(actor, chi.URLParam(r, "orderID"),
+		input.EffectiveFrom, *input.RatePct)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, order)
+}
+
+// RemoveFixedDepositRateChangeHandler DELETE /api/orders/{orderID}/rate-changes/{month}
+func RemoveFixedDepositRateChangeHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	order, err := services.RemoveFixedDepositRateChange(actor, chi.URLParam(r, "orderID"), chi.URLParam(r, "month"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, order)
+}
+
 // DeleteOrderHandler DELETE /api/orders/{orderID}
 func DeleteOrderHandler(w http.ResponseWriter, r *http.Request) {
 	actor, err := currentUser(r)

@@ -23,7 +23,7 @@ func day(value string) time.Time {
 
 func exampleMonths(t *testing.T) []ProfitScheduleMonth {
 	t.Helper()
-	terms := defaultProfitScheduleTerms("USD")
+	terms := defaultProfitScheduleTerms("USD", "")
 	return buildProfitMonths(1_000_000, 4.25, day("2026-01-01"), day("2026-08-12"), day("2026-07-31"), terms)
 }
 
@@ -54,7 +54,7 @@ func TestBuildProfitMonthsCountsDaysEndMinusStart(t *testing.T) {
 }
 
 func TestBuildProfitMonthsInclusiveDayCountAddsTheFirstDay(t *testing.T) {
-	terms := defaultProfitScheduleTerms("USD")
+	terms := defaultProfitScheduleTerms("USD", "")
 	terms.DayCount = DayCountInclusive
 	months := buildProfitMonths(1_000_000, 4.25, day("2026-01-01"), day("2026-08-12"), day("2026-07-31"), terms)
 	if months[0].Days != 31 {
@@ -75,7 +75,7 @@ func TestBuildProfitMonthsGrossProfit(t *testing.T) {
 
 // KES places at Act/365, so the same principal and rate earn less per day.
 func TestBuildProfitMonthsUsesActThreeSixtyFiveOutsideUSD(t *testing.T) {
-	terms := defaultProfitScheduleTerms("KES")
+	terms := defaultProfitScheduleTerms("KES", "")
 	if terms.DayCountBasis != 365 {
 		t.Fatalf("KES basis = %d, want 365", terms.DayCountBasis)
 	}
@@ -176,7 +176,7 @@ func TestAmountReceivableIsGrossLessOnlyTheWithholdingAtSource(t *testing.T) {
 // Raising the custody fee changes what is distributable, but must never
 // change what the bank actually paid into custody in the first place.
 func TestAmountReceivableIsUnaffectedByTheFirmsOwnExpenses(t *testing.T) {
-	terms := defaultProfitScheduleTerms("USD")
+	terms := defaultProfitScheduleTerms("USD", "")
 	before := buildProfitMonths(1_000_000, 4.25, day("2026-01-01"), day("2026-08-12"), day("2026-07-31"), terms)[0]
 
 	terms.CustodyFeePct = 5 // sharply higher than the firm default
@@ -194,7 +194,7 @@ func TestAmountReceivableIsUnaffectedByTheFirmsOwnExpenses(t *testing.T) {
 // on the fee alone — so it is more than the fee times the VAT rate.
 func TestBuildProfitMonthsChargesVATOnTheFeePlusItsExcise(t *testing.T) {
 	january := exampleMonths(t)[0]
-	terms := defaultProfitScheduleTerms("USD")
+	terms := defaultProfitScheduleTerms("USD", "")
 	want := round2((january.CustodyFee + january.ExciseDuty) * terms.VATPct / 100)
 	if january.VAT != want {
 		t.Errorf("VAT = %.2f, want %.2f — (fee %.2f + excise %.2f) at %g%%",
@@ -249,7 +249,7 @@ func TestBuildProfitMonthsFinalMonthCarriesNoFeeExciseOrVAT(t *testing.T) {
 // A term of a single month is entirely its own final month, so it too is
 // fee-exempt rather than charged a fee it would otherwise never repeat.
 func TestBuildProfitMonthsSingleMonthTermIsFeeExempt(t *testing.T) {
-	terms := defaultProfitScheduleTerms("KES")
+	terms := defaultProfitScheduleTerms("KES", "")
 	months := buildProfitMonths(1_000_000, 10, day("2026-03-01"), day("2026-03-20"), day("2026-03-31"), terms)
 	if len(months) != 1 {
 		t.Fatalf("want a single month, got %d", len(months))
@@ -293,7 +293,7 @@ func TestSummariseMonthsConvertsAtTheGivenRate(t *testing.T) {
 // A placement with nothing to compute from yields no schedule rather than a
 // misleading one.
 func TestBuildProfitMonthsRefusesATermThatNeverRuns(t *testing.T) {
-	terms := defaultProfitScheduleTerms("KES")
+	terms := defaultProfitScheduleTerms("KES", "")
 	if got := buildProfitMonths(1_000_000, 4.25, day("2026-08-12"), day("2026-01-01"), day("2026-07-31"), terms); len(got) != 0 {
 		t.Errorf("maturity before start: want no months, got %d", len(got))
 	}
@@ -303,7 +303,7 @@ func TestBuildProfitMonthsRefusesATermThatNeverRuns(t *testing.T) {
 }
 
 func TestTermsForTakesThePlacementsOwnRatesOverTheFirmDefaults(t *testing.T) {
-	terms := termsFor("KES", models.OrderDetails{
+	terms := termsFor("KES", "", models.OrderDetails{
 		detailCustodyFeePct:  "0.25",
 		detailClientSharePct: "70",
 		detailDayCount:       "inclusive",
@@ -327,7 +327,7 @@ func TestTermsForTakesThePlacementsOwnRatesOverTheFirmDefaults(t *testing.T) {
 }
 
 func TestTermsForIgnoresAFigureItCannotUse(t *testing.T) {
-	terms := termsFor("KES", models.OrderDetails{
+	terms := termsFor("KES", "", models.OrderDetails{
 		detailClientSharePct: "one hundred and ten",
 		detailVATPct:         "160",
 		detailCustodyFeePct:  "",
@@ -594,6 +594,121 @@ func TestMarkPushedMonthsWithNothingPushedYet(t *testing.T) {
 	for _, month := range markPushedMonths(months, 0) {
 		if month.Pushed {
 			t.Errorf("%s reads pushed with pushedToDate at zero", month.Period)
+		}
+	}
+}
+
+// BOA quotes its own custody fee — on the profit a month actually earns, not
+// a twelfth of an annual rate on the principal — and carries no withholding
+// of either kind: what it pays over is already final. Every other
+// custodian, Absa included, stays on the firm's standard terms.
+func TestDefaultProfitScheduleTermsBOAIsPricedOnItsOwnTerms(t *testing.T) {
+	boa := defaultProfitScheduleTerms("USD", "BOA Custody Account")
+	if boa.CustodyFeeBasis != CustodyFeeBasisProfit {
+		t.Errorf("BOA custody fee basis = %s, want %s", boa.CustodyFeeBasis, CustodyFeeBasisProfit)
+	}
+	if boa.CustodyFeePct != DefaultBOACustodyFeePct {
+		t.Errorf("BOA custody fee = %.2f%%, want %.2f%%", boa.CustodyFeePct, DefaultBOACustodyFeePct)
+	}
+	if boa.WithholdingTaxPct != 0 || boa.FinalWithholdingTaxPct != 0 {
+		t.Errorf("BOA withholding = %.2f%% at source / %.2f%% final, want 0/0",
+			boa.WithholdingTaxPct, boa.FinalWithholdingTaxPct)
+	}
+
+	absa := defaultProfitScheduleTerms("USD", "Absa Custody Account")
+	if absa.CustodyFeeBasis != CustodyFeeBasisPrincipal {
+		t.Errorf("Absa custody fee basis = %s, want %s", absa.CustodyFeeBasis, CustodyFeeBasisPrincipal)
+	}
+	if absa.CustodyFeePct != DefaultCustodyFeePct {
+		t.Errorf("Absa custody fee = %.2f%%, want the firm's standard %.2f%%", absa.CustodyFeePct, DefaultCustodyFeePct)
+	}
+	if absa.WithholdingTaxPct != DefaultWithholdingTaxPct || absa.FinalWithholdingTaxPct != DefaultFinalWithholdingTaxPct {
+		t.Errorf("Absa withholding changed from the firm's standard terms")
+	}
+}
+
+// A BOA placement's custody fee tracks the profit each month actually
+// earns, not the principal — worked against the same USD 1,000,000 at
+// 4.25% example every other test in this file uses.
+func TestBuildProfitMonthsBOACustodyFeeFollowsProfitNotPrincipal(t *testing.T) {
+	terms := defaultProfitScheduleTerms("USD", "BOA Custody Account")
+	months := buildProfitMonths(1_000_000, 4.25, day("2026-01-01"), day("2026-08-12"), day("2026-07-31"), terms)
+
+	for i, month := range months {
+		if i == len(months)-1 {
+			if month.CustodyFee != 0 {
+				t.Errorf("final month carries a custody fee of %.2f, want 0 (fee-exempt)", month.CustodyFee)
+			}
+			continue
+		}
+		want := round2(month.GrossProfit * terms.CustodyFeePct / 100)
+		if month.CustodyFee != want {
+			t.Errorf("%s custody fee = %.2f, want %.2f%% of gross profit %.2f = %.2f",
+				month.Label, month.CustodyFee, terms.CustodyFeePct, month.GrossProfit, want)
+		}
+		if month.WithholdingTax != 0 || month.FinalWithholdingTax != 0 {
+			t.Errorf("%s carries withholding on a BOA placement, want none", month.Label)
+		}
+	}
+}
+
+// parseFixedDepositRateChanges and encodeFixedDepositRateChanges round-trip,
+// oldest first, the same contract a lease's or a facility's own dated
+// changes carry.
+func TestFixedDepositRateChangesRoundTrip(t *testing.T) {
+	changes := parseFixedDepositRateChanges("2026-06=5;2026-02=4.75")
+	if len(changes) != 2 {
+		t.Fatalf("got %d changes, want 2", len(changes))
+	}
+	if changes[0].EffectiveFrom != "2026-02" || changes[1].EffectiveFrom != "2026-06" {
+		t.Errorf("changes are not sorted oldest first: %+v", changes)
+	}
+	encoded := encodeFixedDepositRateChanges(changes)
+	again := parseFixedDepositRateChanges(encoded)
+	if len(again) != 2 || again[0].RatePct != 4.75 || again[1].RatePct != 5 {
+		t.Errorf("round-trip through %q produced %+v", encoded, again)
+	}
+}
+
+// rateAt walks the dated changes forward and lets the latest one on or
+// before the month in question stand — the base rate applies to anything
+// before the first change.
+func TestRateAtWalksForwardLatestApplicableWins(t *testing.T) {
+	changes := []FixedDepositRateChange{
+		{EffectiveFrom: "2026-03", RatePct: 5},
+		{EffectiveFrom: "2026-06", RatePct: 5.5},
+	}
+	cases := map[string]float64{
+		"2026-01": 4.25, // before the first change: the base rate
+		"2026-03": 5,
+		"2026-04": 5,
+		"2026-06": 5.5,
+		"2026-12": 5.5,
+	}
+	for period, want := range cases {
+		if got := rateAt(4.25, changes, period); got != want {
+			t.Errorf("rateAt(%s) = %.2f, want %.2f", period, got, want)
+		}
+	}
+}
+
+// A placement rolled over monthly at a changing rate earns each window at
+// whatever rate was in force when it started — the term total is the sum
+// of those windows, not one flat multiplication.
+func TestBuildProfitMonthsAppliesRateChangesPerWindow(t *testing.T) {
+	terms := defaultProfitScheduleTerms("USD", "")
+	terms.RateChanges = []FixedDepositRateChange{{EffectiveFrom: "2026-03", RatePct: 5}}
+	months := buildProfitMonths(1_000_000, 4.25, day("2026-01-01"), day("2026-05-01"), day("2026-07-31"), terms)
+
+	basis := float64(terms.DayCountBasis)
+	for _, month := range months {
+		rate := 4.25
+		if month.Period >= "2026-03" {
+			rate = 5
+		}
+		want := round2(1_000_000 * (rate / 100) * float64(month.Days) / basis)
+		if month.Period != months[len(months)-1].Period && month.GrossProfit != want {
+			t.Errorf("%s gross profit = %.2f, want %.2f at %.2f%%", month.Label, month.GrossProfit, rate, want)
 		}
 	}
 }

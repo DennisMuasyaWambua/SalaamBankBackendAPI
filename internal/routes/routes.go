@@ -667,6 +667,14 @@ func registerOrderRoutes(r chi.Router) {
 			Post("/{orderID}/close-facility", handlers.LiquidatePrivateFinancingHandler)
 		r.With(auth.RequirePermission(services.PermOrdersCreate)).
 			Patch("/{orderID}/profit-split", handlers.UpdatePrivateFinancingSplitHandler)
+		// A Wakala deposit rolling over monthly to an annual maturity can be
+		// repriced between legs without being closed out and raised afresh
+		// each time — the same dated-change pattern a facility's own split
+		// and a lease's own rent rate use.
+		r.With(auth.RequirePermission(services.PermOrdersCreate)).
+			Post("/{orderID}/rate-changes", handlers.AddFixedDepositRateChangeHandler)
+		r.With(auth.RequirePermission(services.PermOrdersCreate)).
+			Delete("/{orderID}/rate-changes/{month}", handlers.RemoveFixedDepositRateChangeHandler)
 		// Stricter than reject: removes the record entirely rather than
 		// leaving it on file with a decision against it.
 		r.With(auth.RequirePermission(services.PermOrdersApprove)).
