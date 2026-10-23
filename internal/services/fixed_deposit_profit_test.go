@@ -712,3 +712,58 @@ func TestBuildProfitMonthsAppliesRateChangesPerWindow(t *testing.T) {
 		}
 	}
 }
+
+// A monthly-rollover deposit windows from its own start date, not the first
+// of the calendar month it falls in — placed 13 December and maturing one
+// month later on 13 January, the whole of that one period's profit is one
+// row, received in January, not split into a December sliver and a January
+// sliver.
+func TestBuildProfitMonthsRollsOverFromItsOwnStartDateNotTheCalendarMonth(t *testing.T) {
+	terms := defaultProfitScheduleTerms("USD", "")
+	months := buildProfitMonths(1_000_000, 4.25, day("2025-12-13"), day("2026-01-13"), day("2026-01-13"), terms)
+
+	if len(months) != 1 {
+		t.Fatalf("one rollover period start to maturity: want 1 month, got %d (%+v)", len(months), months)
+	}
+	month := months[0]
+	if month.Period != "2026-01" || month.Label != "Jan 2026" {
+		t.Errorf("period/label = %s/%s, want 2026-01/Jan 2026 — credited to the month it ends in", month.Period, month.Label)
+	}
+	if month.Start != "2025-12-13" || month.End != "2026-01-12" {
+		t.Errorf("window runs %s to %s, want 2025-12-13 to 2026-01-12", month.Start, month.End)
+	}
+	want := round2(1_000_000 * (4.25 / 100) * float64(month.Days) / 360)
+	if month.GrossProfit != want {
+		t.Errorf("gross profit = %.2f, want %.2f — the whole period's profit in the one row", month.GrossProfit, want)
+	}
+}
+
+// An annual maturity built from monthly rollovers lands exactly on the
+// twelfth anniversary of the start date — the loop must stop there rather
+// than open a thirteenth, zero-day row for it.
+func TestBuildProfitMonthsAnnualMaturityFromMonthlyRolloversProducesNoTrailingEmptyMonth(t *testing.T) {
+	terms := defaultProfitScheduleTerms("USD", "")
+	months := buildProfitMonths(1_000_000, 4.25, day("2025-12-13"), day("2026-12-13"), day("2026-12-13"), terms)
+
+	if len(months) != 12 {
+		t.Fatalf("twelve monthly rollovers to an annual maturity: want 12 months, got %d", len(months))
+	}
+	for _, month := range months {
+		if month.Days <= 0 {
+			t.Errorf("%s carries %d days, want a genuine rollover period", month.Label, month.Days)
+		}
+	}
+	if months[0].Period != "2026-01" || months[len(months)-1].Period != "2026-12" {
+		t.Errorf("first/last period = %s/%s, want 2026-01/2026-12", months[0].Period, months[len(months)-1].Period)
+	}
+}
+
+// A start date that already falls on the 1st behaves exactly as a
+// calendar-month schedule always did — the anniversary cursor and the
+// calendar cursor are the same thing in that case.
+func TestBuildProfitMonthsOnTheFirstOfTheMonthMatchesCalendarMonths(t *testing.T) {
+	months := exampleMonths(t)
+	if months[0].Period != "2026-01" || months[0].Label != "Jan 2026" {
+		t.Errorf("first month = %s/%s, want 2026-01/Jan 2026", months[0].Period, months[0].Label)
+	}
+}

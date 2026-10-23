@@ -326,7 +326,10 @@ func termsFor(currency, custodian string, details models.OrderDetails) ProfitSch
 			terms.Overridden = true
 		}
 	}
-	if strings.EqualFold(strings.TrimSpace(details[detailDayCount]), DayCountInclusive) {
+	// Matched by substring rather than an exact value, the same reason as
+	// CustodyFeeBasis above: the capture form offers a reader-friendly label
+	// ("Inclusive (End − Start + 1)"), not the bare word.
+	if strings.Contains(strings.ToLower(details[detailDayCount]), DayCountInclusive) {
 		terms.DayCount = DayCountInclusive
 		terms.Overridden = true
 	}
@@ -426,14 +429,16 @@ func buildProfitMonths(principal, ratePct float64, start, maturity, asOf time.Ti
 		// legs without being closed out and reraised each time.
 		rate float64
 	}
+	// Windows run from the placement's own start date, monthly, not from the
+	// first of the calendar month it happens to fall in — a deposit placed
+	// on 13 December rolls over on the 13th of every month after, not on
+	// the 1st. A term placed exactly on the 1st still behaves exactly as a
+	// calendar-month schedule always did: the two are the same cursor.
 	windows := make([]window, 0, 12)
-	cursor := time.Date(start.Year(), start.Month(), 1, 0, 0, 0, 0, time.UTC)
-	for len(windows) < maxScheduleMonths && !cursor.After(maturity) {
-		monthEnd := cursor.AddDate(0, 1, -1)
-		from, to := cursor, monthEnd
-		if from.Before(start) {
-			from = start
-		}
+	cursor := start
+	for len(windows) < maxScheduleMonths && cursor.Before(maturity) {
+		periodEnd := cursor.AddDate(0, 1, -1)
+		from, to := cursor, periodEnd
 		if to.After(maturity) {
 			to = maturity
 		}
@@ -502,8 +507,12 @@ func buildProfitMonths(principal, ratePct float64, start, maturity, asOf time.Ti
 		receivable := round2(gross - wht)
 
 		months = append(months, ProfitScheduleMonth{
-			Period: w.start.Format("2006-01"),
-			Label:  fmt.Sprintf("%s %d", monthNames[int(w.start.Month())-1], w.start.Year()),
+			// Keyed and labelled by the month the period ends in — the month
+			// its profit is actually received, in a rollover — not the month
+			// it started in: a period running 13 Dec to 12 Jan is one month's
+			// profit received in January, not split between the two.
+			Period: w.end.Format("2006-01"),
+			Label:  fmt.Sprintf("%s %d", monthNames[int(w.end.Month())-1], w.end.Year()),
 			Start:  w.start.Format(dateLayout),
 			End:    w.end.Format(dateLayout),
 			ProfitScheduleFigures: ProfitScheduleFigures{
