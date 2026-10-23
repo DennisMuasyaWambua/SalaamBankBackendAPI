@@ -729,12 +729,38 @@ func TestBuildProfitMonthsRollsOverFromItsOwnStartDateNotTheCalendarMonth(t *tes
 	if month.Period != "2026-01" || month.Label != "Jan 2026" {
 		t.Errorf("period/label = %s/%s, want 2026-01/Jan 2026 — credited to the month it ends in", month.Period, month.Label)
 	}
-	if month.Start != "2025-12-13" || month.End != "2026-01-12" {
-		t.Errorf("window runs %s to %s, want 2025-12-13 to 2026-01-12", month.Start, month.End)
+	// Reaches all the way to the maturity date itself: this is the term's
+	// only — and so its last — rollover, and a last window is never left a
+	// day short of maturity, whole-month term or not.
+	if month.Start != "2025-12-13" || month.End != "2026-01-13" {
+		t.Errorf("window runs %s to %s, want 2025-12-13 to 2026-01-13", month.Start, month.End)
+	}
+	if month.Days != 31 {
+		t.Errorf("days held = %d, want 31 — the full month, not one short of it", month.Days)
 	}
 	want := round2(1_000_000 * (4.25 / 100) * float64(month.Days) / 360)
 	if month.GrossProfit != want {
 		t.Errorf("gross profit = %.2f, want %.2f — the whole period's profit in the one row", month.GrossProfit, want)
+	}
+}
+
+// A regression pin for the bug a rollover actually hit: a term that is an
+// exact whole number of months — the ordinary case, not an edge one — must
+// still have its final window reach all the way to maturity. Falling one
+// day short would both under-credit that day and date whatever the
+// rollover posts for it a day before the rollover itself, which a sparser
+// exchange-rate table can then have no rate for at all.
+func TestBuildProfitMonthsWholeMonthTermReachesMaturityExactly(t *testing.T) {
+	terms := defaultProfitScheduleTerms("USD", "")
+	for _, months := range []int{1, 3, 6, 12} {
+		start := day("2025-12-13")
+		maturity := start.AddDate(0, months, 0)
+		schedule := buildProfitMonths(1_000_000, 4.25, start, maturity, maturity, terms)
+		last := schedule[len(schedule)-1]
+		if last.End != maturity.Format(dateLayout) {
+			t.Errorf("%d-month term: last window ends %s, want %s (the maturity date itself)",
+				months, last.End, maturity.Format(dateLayout))
+		}
 	}
 }
 

@@ -437,9 +437,23 @@ func buildProfitMonths(principal, ratePct float64, start, maturity, asOf time.Ti
 	windows := make([]window, 0, 12)
 	cursor := start
 	for len(windows) < maxScheduleMonths && cursor.Before(maturity) {
-		periodEnd := cursor.AddDate(0, 1, -1)
-		from, to := cursor, periodEnd
-		if to.After(maturity) {
+		next := cursor.AddDate(0, 1, 0)
+		from := cursor
+		var to time.Time
+		if next.Before(maturity) {
+			// Another rollover follows: this window hands off to it the day
+			// before that one starts, the same "month-end day left for
+			// nobody" convention a calendar-month window always ran on.
+			to = next.AddDate(0, 0, -1)
+		} else {
+			// This is the last rollover of the term — it runs all the way to
+			// maturity, whether or not that date happens to fall exactly on
+			// a monthly anniversary. Stopping one day short here (as a naive
+			// "next minus a day" would, when the term is an exact whole
+			// number of months — the ordinary case) would both under-credit
+			// the final day and misdate everything the rollover posts for
+			// it, since the schedule's own end date is what that posting is
+			// dated on.
 			to = maturity
 		}
 		days := int(math.Round(to.Sub(from).Hours() / 24))
@@ -451,7 +465,7 @@ func buildProfitMonths(principal, ratePct float64, start, maturity, asOf time.Ti
 		}
 		rate := rateAt(ratePct, terms.RateChanges, from.Format("2006-01"))
 		windows = append(windows, window{start: from, end: to, days: days, rate: rate})
-		cursor = cursor.AddDate(0, 1, 0)
+		cursor = next
 	}
 
 	// The term's own total is the sum of what each window earns at its own
