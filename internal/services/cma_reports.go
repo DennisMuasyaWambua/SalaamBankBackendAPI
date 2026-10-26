@@ -341,6 +341,52 @@ func ApproveCMAReport(actor *models.User, id string, input ApproveCMAReportInput
 	return GetCMAReport(report.ID)
 }
 
+// ReopenCMAReport returns an approved period to draft so a mistake can be
+// corrected before it is resubmitted — the sign-off it already carried is
+// cleared, not erased: the audit trail still shows who approved it and when,
+// and who later reopened it.
+//
+// Refused once a later period has already been created from this one's
+// closing retained earnings (see CreateCMAReport): changing this period's
+// figures after that would leave the later one filed on a balance that no
+// longer traces back to it. Reopen that one too, or correct the mistake
+// forward on it instead.
+func ReopenCMAReport(actor *models.User, id string) (*models.CMAReport, error) {
+	report, err := GetCMAReport(id)
+	if err != nil {
+		return nil, err
+	}
+	if report.Status != models.CMAReportApproved {
+		return nil, Conflict("Only an approved CMA report can be reopened")
+	}
+
+	var dependent models.CMAReport
+	err = DB.Where("prior_period_id = ?", report.ID).First(&dependent).Error
+	if err == nil {
+		return nil, Conflict(fmt.Sprintf(
+			"The %s period was opened from this one's closing figures; reopen that period first, or correct this one forward instead",
+			dependent.PeriodEnd))
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
+	}
+
+	previousApprover := report.ApprovedByName
+	report.Status = models.CMAReportDraft
+	report.ApprovedByUserID = nil
+	report.ApprovedByName = ""
+	report.ApprovedByTitle = ""
+	report.ApprovedAt = nil
+
+	if err := DB.Omit("Lines").Save(report).Error; err != nil {
+		return nil, err
+	}
+
+	RecordAudit(actor, AuditModuleReports, "Reopened CMA report", report.PeriodEnd,
+		fmt.Sprintf("Returned to draft for correction; the approval by %s is cleared pending resubmission", previousApprover))
+	return GetCMAReport(report.ID)
+}
+
 /* ---- The figures a report prints, computed from its lines ---- */
 
 // CMAReportFigures is everything derived from a report's lines — the

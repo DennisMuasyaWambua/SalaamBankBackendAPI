@@ -75,6 +75,8 @@ func registerOperationsRoutes(r chi.Router) {
 				Put("/{id}", handlers.UpdateCMAReportHandler)
 			r.With(auth.RequirePermission(services.PermCMAReportsApprove)).
 				Post("/{id}/approve", handlers.ApproveCMAReportHandler)
+			r.With(auth.RequirePermission(services.PermCMAReportsApprove)).
+				Post("/{id}/reopen", handlers.ReopenCMAReportHandler)
 			r.With(auth.RequirePermission(services.PermCMAReportsRead)).
 				Get("/{id}/export", handlers.ExportCMAReportHandler)
 		})

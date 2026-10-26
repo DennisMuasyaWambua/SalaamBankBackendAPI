@@ -89,6 +89,21 @@ func ApproveCMAReportHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, report)
 }
 
+// ReopenCMAReportHandler POST /api/reports/cma/{id}/reopen
+func ReopenCMAReportHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	report, err := services.ReopenCMAReport(actor, chi.URLParam(r, "id"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, report)
+}
+
 // ExportCMAReportHandler streams one period's return as the firm's own CMA
 // workbook layout.
 // GET /api/reports/cma/{id}/export
