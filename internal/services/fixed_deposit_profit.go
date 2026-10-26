@@ -328,7 +328,7 @@ func termsFor(currency, custodian string, details models.OrderDetails) ProfitSch
 	}
 	// Matched by substring rather than an exact value, the same reason as
 	// CustodyFeeBasis above: the capture form offers a reader-friendly label
-	// ("Inclusive (End − Start + 1)"), not the bare word.
+	// ("Inclusive (End date − start date +1)"), not the bare word.
 	if strings.Contains(strings.ToLower(details[detailDayCount]), DayCountInclusive) {
 		terms.DayCount = DayCountInclusive
 		terms.Overridden = true

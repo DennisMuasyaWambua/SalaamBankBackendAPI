@@ -136,9 +136,9 @@ var orderCaptureSpecs = map[string]OrderCaptureSpec{
 			// terms, must be worked out on its own — see
 			// services/fixed_deposit_profit.go.
 			{Key: "day_count", Label: "Day count", Type: "select",
-				Options: []string{"Exclusive (End − Start, as specified)", "Inclusive (End − Start + 1)"},
-				Hint: "How a period's days held are counted. Blank is exclusive — the desk's standard, " +
-					"and what the gross-profit formula above is struck on."},
+				Options: []string{"End – start (As specified)", "Inclusive (End date – start date +1)"},
+				Hint: "How a period's days held are counted. Blank is End – start, as specified — the desk's " +
+					"standard, and what the gross-profit formula above is struck on."},
 			{Key: "custody_fee_basis", Label: "Custody fee basis", Type: "select",
 				Options: []string{"Principal (% p.a.)", "Profit (% of profit earned)"},
 				Hint: "How the fee below is struck. Blank follows the custodian: BOA prices on the " +
