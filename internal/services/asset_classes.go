@@ -19,8 +19,11 @@ import (
 // bands for the portfolios built on it.
 
 // defaultAssetClasses seed a fresh install with the universe the holdings
-// report uses: cash, wakala fixed deposits, sukuk, unit trusts, property and
-// equity. Σmin ≤ 100 ≤ Σmax, and the targets add to 100.
+// report uses: cash, wakala fixed deposits, sukuk and property. Σmin ≤ 100 ≤
+// Σmax; the targets add to 85, short of 100 by the 15% that was Unit trusts'
+// before the firm retired it — see retiredAssetClassCodes and
+// DeactivateRetiredAssetClasses — which UniverseFeasibility surfaces as a
+// warning rather than an error until whoever owns the IPS rebalances it.
 var defaultAssetClasses = []models.AssetClass{
 	{Code: "CASH", Name: "Cash", MinPct: 5, TargetPct: 10, MaxPct: 30, IsCashLike: true, SortOrder: 1,
 		Description: "Settlement accounts, call deposits and certificates of deposit."},
@@ -31,12 +34,8 @@ var defaultAssetClasses = []models.AssetClass{
 		Description: "Shariah-compliant term deposits with Islamic banks (Wakala structure)."},
 	{Code: "SUKUK", Name: "Sukuk", MinPct: 0, TargetPct: 20, MaxPct: 40, SortOrder: 3,
 		Description: "Sovereign and corporate sukuk."},
-	{Code: "UNIT_TRUST", Name: "Unit trusts", MinPct: 0, TargetPct: 15, MaxPct: 35, SortOrder: 4,
-		Description: "Shariah-compliant collective investment schemes."},
 	{Code: "PROPERTY", Name: "Property", MinPct: 0, TargetPct: 10, MaxPct: 25, SortOrder: 5,
 		Description: "Income-producing real estate held by the fund."},
-	{Code: "EQUITY", Name: "Equity", MinPct: 0, TargetPct: 0, MaxPct: 20, SortOrder: 6,
-		Description: "Screened Shariah-compliant listed equity."},
 	// Added after the universe above was first seeded, so it carries no
 	// strategic target of its own: giving it one here would retroactively
 	// change what every fund's 100% allocation is read against, which is a
@@ -102,6 +101,33 @@ func findDefaultAssetClass(code string) (models.AssetClass, bool) {
 		}
 	}
 	return models.AssetClass{}, false
+}
+
+// retiredAssetClassCodes are classes the firm has stopped offering to new
+// allocations. Dropped from defaultAssetClasses so a fresh install never
+// seeds them; DeactivateRetiredAssetClasses catches up a deployment seeded
+// before they were retired.
+var retiredAssetClassCodes = []string{"EQUITY", "UNIT_TRUST"}
+
+// DeactivateRetiredAssetClasses turns off a class the firm no longer offers,
+// on a deployment that seeded it before it was retired — a no-op everywhere
+// it is already inactive. Classes are deactivated rather than deleted, the
+// same as SaveAssetClass's own deactivation path, so a portfolio allocation
+// or fund holding still carrying one by its stable code is left exactly as
+// it was — ensureClassUnused is what checks for that, and a class it is still
+// held by is skipped rather than deactivated out from under it, left for
+// whoever owns the IPS to retire by hand once it is actually unused.
+func DeactivateRetiredAssetClasses() {
+	for _, code := range retiredAssetClassCodes {
+		var class models.AssetClass
+		if err := DB.Where("code = ? AND active = ?", code, true).First(&class).Error; err != nil {
+			continue
+		}
+		if err := ensureClassUnused(class.ID); err != nil {
+			continue
+		}
+		DB.Model(&models.AssetClass{}).Where("id = ?", class.ID).Update("active", false)
+	}
 }
 
 // isCashAssetClass reports whether a class is literally the book's cash —

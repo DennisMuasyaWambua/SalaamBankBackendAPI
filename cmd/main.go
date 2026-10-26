@@ -77,6 +77,10 @@ func main() {
 	// between them. Must run after the backfill above, which is what
 	// guarantees the surviving class exists.
 	services.ConsolidatePrivateCreditAssetClass()
+	// Retires Equity and Unit trusts from the universe, on a deployment that
+	// seeded them before the firm dropped both classes — skipped for either
+	// one a portfolio allocation or fund holding still references.
+	services.DeactivateRetiredAssetClasses()
 	// The customer AML/CFT/CPF risk grid, laid down from the firm's
 	// assessment template and thereafter retuned by the risk desk.
 	services.EnsureAmlRiskFactorsSeeded()
