@@ -91,6 +91,14 @@ const (
 	PermPortfoliosAssign         = "portfolios:assign"
 	PermPortfoliosPartialApprove = "portfolios:partial_approve"
 	PermPortfoliosLegacyImport   = "portfolios:legacy_import"
+
+	// The CMA Risk-Based Capital Adequacy return: the Finance desk prepares a
+	// draft, and whoever signs as approver — the CEO, ordinarily — cannot be
+	// the one who prepared it, the same no-self-approval rule every other
+	// maker-checker flow in this app holds to.
+	PermCMAReportsRead    = "cma_reports:read"
+	PermCMAReportsWrite   = "cma_reports:write"
+	PermCMAReportsApprove = "cma_reports:approve"
 )
 
 // AllPermissions is the catalogue seeded into the permissions table.
@@ -147,6 +155,9 @@ var AllPermissions = []string{
 	PermPortfoliosAssign,
 	PermPortfoliosPartialApprove,
 	PermPortfoliosLegacyImport,
+	PermCMAReportsRead,
+	PermCMAReportsWrite,
+	PermCMAReportsApprove,
 }
 
 const (
@@ -181,6 +192,7 @@ var RolePermissions = map[string][]string{
 		PermKycExceptionApprove, PermAmlRiskRead, PermRiskAppetiteRead, PermRiskAppetiteWrite,
 		PermRiskAppetitePublish, PermIPSRead, PermIPSWrite, PermIPSPublish,
 		PermFundsRead, PermPortfoliosActivate, PermPortfoliosPartialApprove,
+		PermCMAReportsRead, PermCMAReportsApprove,
 	},
 
 	RoleDirector: {
@@ -188,7 +200,7 @@ var RolePermissions = map[string][]string{
 		PermOrdersApprove, PermApprovalsRead, PermRiskRead, PermComplianceRead,
 		PermReportsGenerate, PermAuditRead, PermAccountingRead,
 		PermComplianceRiskRead, PermFinancialRiskRead, PermAmlRiskRead,
-		PermRiskAppetiteRead, PermIPSRead, PermFundsRead,
+		PermRiskAppetiteRead, PermIPSRead, PermFundsRead, PermCMAReportsRead,
 	},
 
 	// Accounting mirrors the order blotter's split: the accountant captures a
@@ -207,6 +219,7 @@ var RolePermissions = map[string][]string{
 		PermFundsAssignClients, PermFundsHoldingsWrite,
 		PermPortfoliosActivate, PermPortfoliosAllocate, PermPortfoliosAssign,
 		PermPortfoliosPartialApprove, PermPortfoliosLegacyImport,
+		PermCMAReportsRead, PermCMAReportsWrite,
 	},
 
 	// The risk and compliance desk. It runs the customer AML/CFT/CPF
@@ -251,6 +264,7 @@ var RolePermissions = map[string][]string{
 		PermAccountingRead, PermAccountingWrite, PermAuditRead,
 		PermFinancialRiskRead, PermFinancialRiskAssess, PermComplianceRiskRead, PermAmlRiskRead,
 		PermRiskAppetiteRead, PermIPSRead, PermFundsRead, PermFundsHoldingsWrite,
+		PermCMAReportsRead, PermCMAReportsWrite,
 	},
 
 	// Builds portfolios and their allocations, and runs the funds they sit in.
@@ -313,7 +327,7 @@ func IsFixedRole(name string) bool {
 // approves. The risk desk needs onboarding:risk_decide to make its decision
 // at all, and the new senior risk desk needs aml_risk:configure to calibrate
 // the model that decision is made on.
-var defaultsRevision = time.Date(2026, 10, 7, 0, 0, 0, 0, time.UTC)
+var defaultsRevision = time.Date(2026, 10, 26, 0, 0, 0, 0, time.UTC)
 
 // appendMissingDefaults gives a role the defaults it does not already hold.
 // Appending rather than replacing is the whole point: the role's other grants

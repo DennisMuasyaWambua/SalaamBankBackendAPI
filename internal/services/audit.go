@@ -17,6 +17,7 @@ const (
 	AuditModuleOrders     = "Orders"
 	AuditModulePortfolios = "Portfolios"
 	AuditModuleProperty   = "Property"
+	AuditModuleReports    = "Reports"
 )
 
 // RecordAudit appends one line to the audit trail. A failure here is logged

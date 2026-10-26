@@ -38,6 +38,16 @@ const (
 	LimitTop5Counterparty   = "TOP5_COUNTERPARTY_MAX"
 	LimitCashNearCash       = "CASH_NEAR_CASH_MIN"
 	LimitFXOpenPosition     = "FX_OPEN_POSITION_MAX"
+
+	// The CMA's own Risk-Based Capital Adequacy minimums, read by the CMA
+	// report's Other Disclosures section — see services/cma_reports.go. The
+	// regulator has moved these before (minimum capital fell from KES 250m to
+	// KES 150m), which is exactly why they are data here rather than typed
+	// onto each report.
+	LimitCMAMinCapital            = "CMA_MIN_CAPITAL"
+	LimitCMAMinShareholdersFunds  = "CMA_MIN_SHAREHOLDERS_FUNDS"
+	LimitCMAMinLiquidCapitalFloor = "CMA_MIN_LIQUID_CAPITAL_FLOOR"
+	LimitCMALiquidCapitalPct      = "CMA_LIQUID_CAPITAL_PCT_OF_PAYABLES"
 )
 
 // limitDefaults is the register as the current Risk Appetite Statement sets
@@ -100,6 +110,16 @@ var limitDefaults = []models.RiskAppetiteLimit{
 	{Category: models.RiskCategoryOnboarding, Code: LimitDebtToEquity, Name: "Debt to equity", Operator: models.LimitOperatorLTE, Value: f(2.0), Unit: "RATIO", OwnerRole: "FINANCE MANAGER", Frequency: "DAILY", Enforced: true, SourceClause: "Platform", GuardMin: f(0.5), GuardMax: f(10), UsedBy: "Financial risk assessment"},
 	{Category: models.RiskCategoryOnboarding, Code: LimitCurrentRatio, Name: "Current ratio", Operator: models.LimitOperatorGTE, Value: f(1.0), Unit: "RATIO", OwnerRole: "FINANCE MANAGER", Frequency: "DAILY", Enforced: true, SourceClause: "Platform", GuardMin: f(0.25), GuardMax: f(5), UsedBy: "Financial risk assessment"},
 	{Category: models.RiskCategoryOnboarding, Code: LimitFinancialGateFloor, Name: "Placement above which an individual needs a financial assessment", Operator: models.LimitOperatorGTE, Value: f(50000), Unit: "CURRENCY", Basis: "USD", OwnerRole: "FINANCE MANAGER", Frequency: "DAILY", Enforced: true, SourceClause: "Platform", GuardMin: f(0), GuardMax: f(10000000), UsedBy: "Portfolio activation gate"},
+
+	// CMA Risk-Based Capital Adequacy minimums — the Capital Markets
+	// (Licensing Requirements) Regulations' own floors, not the firm's
+	// appetite for them, carried here so a regulatory change (as when the
+	// minimum capital fell to KES 150m) is one edit rather than a hunt
+	// through old reports for a figure to copy forward.
+	{Category: models.RiskCategoryCompliance, Code: LimitCMAMinCapital, Name: "CMA minimum capital required", Operator: models.LimitOperatorGTE, Value: f(150000000), Unit: "CURRENCY", Basis: "KES", OwnerRole: "FINANCE MANAGER", Frequency: "QUARTERLY", Enforced: true, SourceClause: "CMA Capital Markets (Licensing Requirements) Regulations", GuardMin: f(0), GuardMax: f(1000000000), UsedBy: "CMA RBCA report"},
+	{Category: models.RiskCategoryCompliance, Code: LimitCMAMinShareholdersFunds, Name: "CMA minimum shareholders' funds required", Operator: models.LimitOperatorGTE, Value: f(150000000), Unit: "CURRENCY", Basis: "KES", OwnerRole: "FINANCE MANAGER", Frequency: "QUARTERLY", Enforced: true, SourceClause: "CMA Capital Markets (Licensing Requirements) Regulations", GuardMin: f(0), GuardMax: f(1000000000), UsedBy: "CMA RBCA report"},
+	{Category: models.RiskCategoryCompliance, Code: LimitCMAMinLiquidCapitalFloor, Name: "CMA minimum liquid capital floor", Operator: models.LimitOperatorGTE, Value: f(50000000), Unit: "CURRENCY", Basis: "KES", OwnerRole: "FINANCE MANAGER", Frequency: "QUARTERLY", Enforced: true, SourceClause: "CMA Capital Markets (Licensing Requirements) Regulations", GuardMin: f(0), GuardMax: f(1000000000), UsedBy: "CMA RBCA report", Notes: "The minimum liquid capital required is the greater of this floor and the percentage below, applied to current liabilities (Other payables)."},
+	{Category: models.RiskCategoryCompliance, Code: LimitCMALiquidCapitalPct, Name: "CMA liquid capital requirement, % of current liabilities", Operator: models.LimitOperatorGTE, Value: f(8), Unit: "PERCENT", Basis: "of current liabilities", OwnerRole: "FINANCE MANAGER", Frequency: "QUARTERLY", Enforced: true, SourceClause: "CMA Capital Markets (Licensing Requirements) Regulations", GuardMin: f(0), GuardMax: f(100), UsedBy: "CMA RBCA report"},
 }
 
 func f(v float64) *float64 { return &v }
@@ -163,6 +183,45 @@ func limitsFor(versionID string, source []models.RiskAppetiteLimit) *[]models.Ri
 		rows = append(rows, limit)
 	}
 	return &rows
+}
+
+// EnsureCMALimitsBackfilled adds the CMA capital-adequacy limits to a
+// deployment's published version seeded before they existed — a no-op once
+// every code below is on file, and left alone entirely if nothing has been
+// published yet (EnsureRiskAppetiteSeeded, which runs first, is what seeds
+// that from limitDefaults, CMA limits included).
+func EnsureCMALimitsBackfilled() {
+	var version models.RiskAppetiteVersion
+	if err := DB.Where("status = ?", models.RiskAppetitePublished).First(&version).Error; err != nil {
+		return
+	}
+	codes := []string{LimitCMAMinCapital, LimitCMAMinShareholdersFunds,
+		LimitCMAMinLiquidCapitalFloor, LimitCMALiquidCapitalPct}
+	missing := make([]models.RiskAppetiteLimit, 0, len(codes))
+	for _, code := range codes {
+		var existing models.RiskAppetiteLimit
+		err := DB.Where("version_id = ? AND code = ?", version.ID, code).First(&existing).Error
+		if err == nil {
+			continue
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			continue
+		}
+		for _, limit := range limitDefaults {
+			if limit.Code == code {
+				missing = append(missing, limit)
+				break
+			}
+		}
+	}
+	if len(missing) == 0 {
+		return
+	}
+	if err := DB.Create(limitsFor(version.ID, missing)).Error; err != nil {
+		slog.Error("Could not backfill the CMA capital-adequacy limits", "error", err)
+		return
+	}
+	invalidateLimitCache()
 }
 
 func invalidateLimitCache() {

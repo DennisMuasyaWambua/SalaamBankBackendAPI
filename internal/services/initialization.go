@@ -98,6 +98,8 @@ func SynchronizeDatabase() {
 		&models.Notification{},
 		&models.AuditLog{},
 		&models.ExchangeRate{},
+		&models.CMAReport{},
+		&models.CMAReportLine{},
 	)
 	if err != nil {
 		slog.Error("Failed to synchronize database", "error", err)

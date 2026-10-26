@@ -60,6 +60,24 @@ func registerOperationsRoutes(r chi.Router) {
 		// The profit the holdings generated, by month, quarter, half or year.
 		r.With(auth.RequirePermission(services.PermReportsGenerate)).
 			Get("/portfolios/profit", handlers.PortfolioProfitReportHandler)
+
+		// The CMA Risk-Based Capital Adequacy return: Finance drafts and edits
+		// a period, the approver (never the preparer) signs it off, and either
+		// can export it in the firm's own template layout.
+		r.Route("/cma", func(r chi.Router) {
+			r.With(auth.RequirePermission(services.PermCMAReportsRead)).
+				Get("/", handlers.ListCMAReportsHandler)
+			r.With(auth.RequirePermission(services.PermCMAReportsWrite)).
+				Post("/", handlers.CreateCMAReportHandler)
+			r.With(auth.RequirePermission(services.PermCMAReportsRead)).
+				Get("/{id}", handlers.GetCMAReportHandler)
+			r.With(auth.RequirePermission(services.PermCMAReportsWrite)).
+				Put("/{id}", handlers.UpdateCMAReportHandler)
+			r.With(auth.RequirePermission(services.PermCMAReportsApprove)).
+				Post("/{id}/approve", handlers.ApproveCMAReportHandler)
+			r.With(auth.RequirePermission(services.PermCMAReportsRead)).
+				Get("/{id}/export", handlers.ExportCMAReportHandler)
+		})
 	})
 	// ...rest unchanged
 	r.Route("/reconciliation", func(r chi.Router) {

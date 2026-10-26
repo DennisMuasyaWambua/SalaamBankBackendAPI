@@ -66,6 +66,9 @@ func main() {
 	// The Board's risk appetite limits and the firm's investment universe,
 	// seeded on a fresh install and thereafter maintained through the UI.
 	services.EnsureRiskAppetiteSeeded()
+	// Catches up a deployment seeded before the CMA capital-adequacy limits
+	// existed.
+	services.EnsureCMALimitsBackfilled()
 	services.EnsureAssetClassesSeeded()
 	// Catches up a deployment seeded before the class was renamed.
 	services.RenameCashAssetClass()
