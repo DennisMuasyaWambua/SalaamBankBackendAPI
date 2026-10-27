@@ -209,6 +209,68 @@ func orderLabelLookup(ids []string) (map[string]orderLabel, error) {
 	return labels, nil
 }
 
+// AssetClassProfit is what one asset class earned over a period — fixed
+// deposits against private credit against property — which is the altitude a
+// client reads their own statement at. The placements behind it are the line
+// below; this is the line they add up to.
+type AssetClassProfit struct {
+	AssetClass  string  `json:"asset_class"`
+	Placements  int     `json:"placements"`
+	GrossProfit float64 `json:"gross_profit"`
+	Expenses    float64 `json:"expenses"`
+	FirmShare   float64 `json:"firm_share"`
+	ClientShare float64 `json:"client_share"`
+}
+
+// assetClassProfit rolls placement lines up by the class they belong to,
+// largest client share first. A placement whose order has been deleted keeps
+// its profit on the statement under a heading of its own rather than being
+// dropped from a total it is genuinely part of.
+func assetClassProfit(lines []AssetProfitLine) []AssetClassProfit {
+	byClass := map[string]*AssetClassProfit{}
+	for _, line := range lines {
+		class := strings.TrimSpace(line.AssetClass)
+		if class == "" {
+			class = "Unclassified"
+		}
+		entry, known := byClass[class]
+		if !known {
+			entry = &AssetClassProfit{AssetClass: class}
+			byClass[class] = entry
+		}
+		entry.Placements++
+		entry.GrossProfit += line.GrossProfit
+		entry.Expenses += line.Expenses
+		entry.FirmShare += line.FirmShare
+		entry.ClientShare += line.ClientShare
+	}
+
+	classes := make([]AssetClassProfit, 0, len(byClass))
+	for _, entry := range byClass {
+		entry.GrossProfit = round2(entry.GrossProfit)
+		entry.Expenses = round2(entry.Expenses)
+		entry.FirmShare = round2(entry.FirmShare)
+		entry.ClientShare = round2(entry.ClientShare)
+		classes = append(classes, *entry)
+	}
+	sort.SliceStable(classes, func(i, j int) bool {
+		if classes[i].ClientShare != classes[j].ClientShare {
+			return classes[i].ClientShare > classes[j].ClientShare
+		}
+		return classes[i].AssetClass < classes[j].AssetClass
+	})
+	return classes
+}
+
+// totalClientShare is what a run of placements left for the client.
+func totalClientShare(lines []AssetProfitLine) float64 {
+	total := 0.0
+	for _, line := range lines {
+		total += line.ClientShare
+	}
+	return round2(total)
+}
+
 // assetProfitLines turns an accumulator into the lines a statement shows,
 // largest client share first — the order the question "what earned this"
 // wants answering in.
@@ -252,17 +314,37 @@ func assetProfitLines(earned map[string]*assetProfit, labels map[string]orderLab
 
 /* ---- Client statement, period by period ---- */
 
-// PeriodMovements are a statement period's control columns — the same six the
-// flat client statement totals, so the two always agree over the same span.
+// PeriodMovements are a statement period's control columns.
+//
+// Profit is counted as it is earned, not as it is allocated. The accrual is
+// where a period's profit is actually recognised, placement by placement;
+// the separate allocation that moves it into a client's trust-funds account
+// is a transfer of an entitlement already earned, not income of its own, so
+// it is reported beside the balance rather than added to it. Counting both
+// would state the same profit twice — and on a book that accrues without
+// ever posting the allocation, counting only the allocation states it as
+// nothing at all.
 type PeriodMovements struct {
 	Receipts    float64 `json:"receipts"`
 	Investments float64 `json:"investments"`
-	Profit      float64 `json:"profit"`
-	Fees        float64 `json:"fees"`
-	Withdrawals float64 `json:"withdrawals"`
-	Transfers   float64 `json:"transfers"`
-	// What the columns above come to on the client's funds, net.
+	// The client's share of what the period's placements earned.
+	ProfitEarned float64 `json:"profit_earned"`
+	// What of it has been moved into the client's trust-funds account.
+	ProfitAllocated float64 `json:"profit_allocated"`
+	Fees            float64 `json:"fees"`
+	Withdrawals     float64 `json:"withdrawals"`
+	Transfers       float64 `json:"transfers"`
+	// What the columns above come to on the client's position, net.
 	Movement float64 `json:"movement"`
+}
+
+// settleMovement states the control formula once, so a period row, the
+// opening balance and the whole-span total can never disagree about it:
+//
+//	receipts − investments + profit earned − fees − withdrawals ± transfers
+func settleMovement(movements *PeriodMovements) {
+	movements.Movement = round2(movements.Receipts - movements.Investments +
+		movements.ProfitEarned - movements.Fees - movements.Withdrawals + movements.Transfers)
 }
 
 // ClientPeriodRow is one period of a client's statement: what they opened
@@ -271,9 +353,11 @@ type PeriodMovements struct {
 type ClientPeriodRow struct {
 	PeriodColumn
 	PeriodMovements
-	Opening float64           `json:"opening"`
-	Closing float64           `json:"closing"`
-	Assets  []AssetProfitLine `json:"assets"`
+	Opening float64 `json:"opening"`
+	Closing float64 `json:"closing"`
+	// The period's profit by asset class, and the placements behind it.
+	AssetClasses []AssetClassProfit `json:"asset_classes"`
+	Assets       []AssetProfitLine  `json:"assets"`
 }
 
 // ClientPeriodStatement is one client's funds over a run of periods — or the
@@ -290,8 +374,10 @@ type ClientPeriodStatement struct {
 	Opening float64           `json:"opening"`
 	Closing float64           `json:"closing"`
 	Rows    []ClientPeriodRow `json:"rows"`
-	// Every placement that earned over the whole span, largest first.
-	Assets []AssetProfitLine `json:"assets"`
+	// The whole span's profit by asset class, and the placements behind it,
+	// largest client share first.
+	AssetClasses []AssetClassProfit `json:"asset_classes"`
+	Assets       []AssetProfitLine  `json:"assets"`
 }
 
 // BuildClientPeriodStatement walks a client's posted movements into period
@@ -359,68 +445,64 @@ func BuildClientPeriodStatement(clientID, portfolioID, from, to, period string) 
 	}
 
 	index := columnIndex(columns)
+	// Everything dated before the range builds the opening balance, which is
+	// accumulated exactly like a period so the formula behind it is the one
+	// every row uses.
+	var openingMovements PeriodMovements
+	openingEarned := map[string]*assetProfit{}
 	earnedByPeriod := make([]map[string]*assetProfit, len(columns))
 	earnedOverSpan := map[string]*assetProfit{}
 
-	balance := 0.0
 	for _, transaction := range transactions {
 		date := normaliseDate(transaction.TxnDate)
-		// Anything dated before the range only builds the opening balance.
-		inRange := date >= from
+
+		movements := &openingMovements
+		earned := openingEarned
+		if date >= from {
+			position, known := index[date2bucket(date, granularity)]
+			if !known {
+				continue
+			}
+			movements = &statement.Rows[position].PeriodMovements
+			if earnedByPeriod[position] == nil {
+				earnedByPeriod[position] = map[string]*assetProfit{}
+			}
+			earned = earnedByPeriod[position]
+		}
 
 		for _, movement := range fundsMovements(transaction) {
 			if portfolioID != "" && movement.portfolioID != portfolioID {
 				continue
 			}
-			balance += movement.signedAmount
-			if !inRange {
-				statement.Opening = round2(balance)
-				continue
-			}
-
-			key, _ := periodBucketOf(date, granularity)
-			position, known := index[key]
-			if !known {
-				continue
-			}
-			row := &statement.Rows[position]
-			row.Movement += movement.signedAmount
-
 			switch transaction.TxnType {
 			case models.TxnTypeReceipt:
-				row.Receipts += transaction.BaseAmount
+				movements.Receipts += transaction.BaseAmount
 			case models.TxnTypeInvestment:
-				row.Investments += transaction.BaseAmount
+				movements.Investments += transaction.BaseAmount
 			case models.TxnTypeProfit:
-				row.Profit += transaction.BaseAmount
+				movements.ProfitAllocated += transaction.BaseAmount
 			case models.TxnTypeFee:
-				row.Fees += transaction.BaseAmount
+				movements.Fees += transaction.BaseAmount
 			case models.TxnTypeWithdrawal:
-				row.Withdrawals += transaction.BaseAmount
+				movements.Withdrawals += transaction.BaseAmount
 			case models.TxnTypeTransfer:
-				row.Transfers += movement.signedAmount
+				movements.Transfers += movement.signedAmount
 			}
 		}
 
 		// Profit is attributed from the accrual legs, which move no client
 		// money of their own and so are never seen by the loop above.
-		if !inRange {
-			continue
+		attributeAssetProfit(earned, transaction, accounts)
+		if date >= from {
+			attributeAssetProfit(earnedOverSpan, transaction, accounts)
 		}
-		key, _ := periodBucketOf(date, granularity)
-		position, known := index[key]
-		if !known {
-			continue
-		}
-		if earnedByPeriod[position] == nil {
-			earnedByPeriod[position] = map[string]*assetProfit{}
-		}
-		attributeAssetProfit(earnedByPeriod[position], transaction, accounts)
-		attributeAssetProfit(earnedOverSpan, transaction, accounts)
 	}
 
-	orderIDs := make([]string, 0, len(earnedOverSpan))
+	orderIDs := make([]string, 0, len(earnedOverSpan)+len(openingEarned))
 	for orderID := range earnedOverSpan {
+		orderIDs = append(orderIDs, orderID)
+	}
+	for orderID := range openingEarned {
 		orderIDs = append(orderIDs, orderID)
 	}
 	labels, err := orderLabelLookup(orderIDs)
@@ -428,48 +510,60 @@ func BuildClientPeriodStatement(clientID, portfolioID, from, to, period string) 
 		return nil, err
 	}
 
+	openingMovements.ProfitEarned = totalClientShare(
+		assetProfitLines(openingEarned, labels, clientNames, portfolioNames))
+	settleMovement(&openingMovements)
+	statement.Opening = openingMovements.Movement
+
 	// The closing balance of one period opens the next, so the running
 	// balance is continuous even across a period nothing moved in.
 	running := statement.Opening
 	for position := range statement.Rows {
 		row := &statement.Rows[position]
-		row.Opening = round2(running)
-		row.Movement = round2(row.Movement)
-		running = round2(running + row.Movement)
-		row.Closing = running
-		row.PeriodMovements = roundMovements(row.PeriodMovements)
 
 		if earned := earnedByPeriod[position]; earned != nil {
 			row.Assets = assetProfitLines(earned, labels, clientNames, portfolioNames)
+			row.AssetClasses = assetClassProfit(row.Assets)
+			row.ProfitEarned = totalClientShare(row.Assets)
 		}
+
+		row.PeriodMovements = roundMovements(row.PeriodMovements)
+		settleMovement(&row.PeriodMovements)
+		row.Opening = round2(running)
+		running = round2(running + row.Movement)
+		row.Closing = running
+
 		addMovements(&statement.PeriodMovements, row.PeriodMovements)
 	}
 
 	statement.PeriodMovements = roundMovements(statement.PeriodMovements)
+	settleMovement(&statement.PeriodMovements)
 	statement.Closing = round2(running)
 	statement.Assets = assetProfitLines(earnedOverSpan, labels, clientNames, portfolioNames)
+	statement.AssetClasses = assetClassProfit(statement.Assets)
 	return statement, nil
 }
 
 func addMovements(into *PeriodMovements, from PeriodMovements) {
 	into.Receipts += from.Receipts
 	into.Investments += from.Investments
-	into.Profit += from.Profit
+	into.ProfitEarned += from.ProfitEarned
+	into.ProfitAllocated += from.ProfitAllocated
 	into.Fees += from.Fees
 	into.Withdrawals += from.Withdrawals
 	into.Transfers += from.Transfers
-	into.Movement += from.Movement
 }
 
 func roundMovements(movements PeriodMovements) PeriodMovements {
 	return PeriodMovements{
-		Receipts:    round2(movements.Receipts),
-		Investments: round2(movements.Investments),
-		Profit:      round2(movements.Profit),
-		Fees:        round2(movements.Fees),
-		Withdrawals: round2(movements.Withdrawals),
-		Transfers:   round2(movements.Transfers),
-		Movement:    round2(movements.Movement),
+		Receipts:        round2(movements.Receipts),
+		Investments:     round2(movements.Investments),
+		ProfitEarned:    round2(movements.ProfitEarned),
+		ProfitAllocated: round2(movements.ProfitAllocated),
+		Fees:            round2(movements.Fees),
+		Withdrawals:     round2(movements.Withdrawals),
+		Transfers:       round2(movements.Transfers),
+		Movement:        round2(movements.Movement),
 	}
 }
 
@@ -494,6 +588,9 @@ type FirmPeriodRow struct {
 	Settled float64            `json:"settled"`
 	Closing float64            `json:"closing"`
 	Clients []FirmClientProfit `json:"clients"`
+	// The period's profit by asset class, and the placements behind it.
+	AssetClasses []AssetClassProfit `json:"asset_classes"`
+	Assets       []AssetProfitLine  `json:"assets"`
 }
 
 // FirmStatement is SIBK's profit-share account read like a client's: what the
@@ -521,8 +618,10 @@ type FirmStatement struct {
 	// Every client that earned the firm anything over the whole span,
 	// largest first.
 	Clients []FirmClientProfit `json:"clients"`
-	// Every placement behind that profit, largest firm share first.
-	Assets []AssetProfitLine `json:"assets"`
+	// The whole span's profit by asset class, and every placement behind it,
+	// largest firm share first.
+	AssetClasses []AssetClassProfit `json:"asset_classes"`
+	Assets       []AssetProfitLine  `json:"assets"`
 }
 
 // BuildFirmStatement reads the firm's profit-share account over a run of
@@ -581,10 +680,13 @@ func BuildFirmStatement(from, to, period string) (*FirmStatement, error) {
 	for position, column := range columns {
 		statement.Rows[position].PeriodColumn = column
 		statement.Rows[position].Clients = []FirmClientProfit{}
+		statement.Rows[position].Assets = []AssetProfitLine{}
+		statement.Rows[position].AssetClasses = []AssetClassProfit{}
 	}
 
 	index := columnIndex(columns)
 	byPeriodClient := make([]map[string]*FirmClientProfit, len(columns))
+	earnedByPeriod := make([]map[string]*assetProfit, len(columns))
 	overSpanClient := map[string]*FirmClientProfit{}
 	earnedOverSpan := map[string]*assetProfit{}
 
@@ -620,9 +722,31 @@ func BuildFirmStatement(from, to, period string) (*FirmStatement, error) {
 		}
 		if byPeriodClient[position] == nil {
 			byPeriodClient[position] = map[string]*FirmClientProfit{}
+			earnedByPeriod[position] = map[string]*assetProfit{}
 		}
 		addFirmClientProfit(byPeriodClient[position], clientID, clientNames[clientID], earned, settled)
 		addFirmClientProfit(overSpanClient, clientID, clientNames[clientID], earned, settled)
+	}
+
+	// A placement's profit is only whole when every leg of it is counted, and
+	// the account statement above reads just the one leg that credits the
+	// firm. So the breakdown is attributed from the whole ledger over the
+	// range and then narrowed to the placements that actually earned the firm
+	// something — otherwise a line would report the firm's share against a
+	// gross of nothing, and state the client's share as a negative.
+	inRange, err := postedTransactions(TransactionFilters{From: from, To: to})
+	if err != nil {
+		return nil, err
+	}
+	for _, transaction := range inRange {
+		position, known := index[date2bucket(normaliseDate(transaction.TxnDate), granularity)]
+		if !known {
+			continue
+		}
+		if earnedByPeriod[position] == nil {
+			earnedByPeriod[position] = map[string]*assetProfit{}
+		}
+		attributeAssetProfit(earnedByPeriod[position], transaction, accounts)
 		attributeAssetProfit(earnedOverSpan, transaction, accounts)
 	}
 
@@ -635,6 +759,17 @@ func BuildFirmStatement(from, to, period string) (*FirmStatement, error) {
 		return nil, err
 	}
 
+	// Only what the firm itself earned belongs on the firm's own statement.
+	firmEarners := func(lines []AssetProfitLine) []AssetProfitLine {
+		kept := make([]AssetProfitLine, 0, len(lines))
+		for _, line := range lines {
+			if line.FirmShare != 0 {
+				kept = append(kept, line)
+			}
+		}
+		return kept
+	}
+
 	running := statement.Opening
 	for position := range statement.Rows {
 		row := &statement.Rows[position]
@@ -645,6 +780,12 @@ func BuildFirmStatement(from, to, period string) (*FirmStatement, error) {
 		row.Closing = running
 		row.Clients = sortFirmClients(byPeriodClient[position])
 
+		if earned := earnedByPeriod[position]; earned != nil {
+			row.Assets = firmEarners(
+				assetProfitLines(earned, labels, clientNames, portfolioNames))
+			row.AssetClasses = assetClassProfit(row.Assets)
+		}
+
 		statement.TotalEarned += row.Earned
 		statement.TotalSettled += row.Settled
 	}
@@ -654,10 +795,9 @@ func BuildFirmStatement(from, to, period string) (*FirmStatement, error) {
 	statement.Closing = round2(running)
 	statement.Clients = sortFirmClients(overSpanClient)
 
-	// The firm's share is the only figure on these lines that was posted to
-	// its account, so the placements are ranked by it rather than by what the
-	// client took.
-	assets := assetProfitLines(earnedOverSpan, labels, clientNames, portfolioNames)
+	// The firm's share is what this statement is about, so the placements are
+	// ranked by it rather than by what the client took.
+	assets := firmEarners(assetProfitLines(earnedOverSpan, labels, clientNames, portfolioNames))
 	sort.SliceStable(assets, func(i, j int) bool {
 		if assets[i].FirmShare != assets[j].FirmShare {
 			return assets[i].FirmShare > assets[j].FirmShare
@@ -665,6 +805,7 @@ func BuildFirmStatement(from, to, period string) (*FirmStatement, error) {
 		return assets[i].OrderID < assets[j].OrderID
 	})
 	statement.Assets = assets
+	statement.AssetClasses = assetClassProfit(assets)
 
 	return statement, nil
 }

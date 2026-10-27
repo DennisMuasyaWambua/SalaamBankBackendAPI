@@ -50,8 +50,34 @@ func TestPeriodStatementsAgainstDB(t *testing.T) {
 	firm, err := BuildFirmStatement("2025-01-01", "2026-12-31", "quarterly")
 	show("firm statement", firm, err)
 
-	client, err := BuildClientPeriodStatement("", "", "2025-01-01", "2026-12-31", "monthly")
-	show("client statement (whole book)", client, err)
+	client, err := BuildClientPeriodStatement("", "", "2025-01-01", "2026-12-31", "quarterly")
+	if err != nil {
+		t.Fatalf("client statement: %v", err)
+	}
+	for _, row := range client.Rows {
+		if row.ProfitEarned == 0 && len(row.AssetClasses) == 0 {
+			continue
+		}
+		t.Logf("%s: opening=%.2f earned=%.2f withdrawals=%.2f closing=%.2f",
+			row.Label, row.Opening, row.ProfitEarned, row.Withdrawals, row.Closing)
+		for _, class := range row.AssetClasses {
+			t.Logf("    %-18s placements=%d gross=%.2f expenses=%.2f sibk=%.2f client=%.2f",
+				class.AssetClass, class.Placements, class.GrossProfit,
+				class.Expenses, class.FirmShare, class.ClientShare)
+		}
+	}
+	t.Logf("client span: earned=%.2f closing=%.2f classes=%d",
+		client.ProfitEarned, client.Closing, len(client.AssetClasses))
+	if client.ProfitEarned == 0 {
+		t.Error("the whole book earned nothing: profit is not reaching the statement")
+	}
+	for _, class := range firm.AssetClasses {
+		t.Logf("SIBK %-18s gross=%.2f sibk=%.2f client=%.2f",
+			class.AssetClass, class.GrossProfit, class.FirmShare, class.ClientShare)
+		if class.ClientShare < 0 {
+			t.Errorf("SIBK statement reports a negative client share for %s", class.AssetClass)
+		}
+	}
 
 	if client != nil && len(client.Assets) > 0 {
 		asset := client.Assets[0]
