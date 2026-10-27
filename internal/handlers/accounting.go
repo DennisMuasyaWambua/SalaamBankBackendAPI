@@ -273,6 +273,74 @@ func BalanceSheetHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, sheet)
 }
 
+// ClientPeriodStatementHandler GET /api/accounting/statement/periods?client_id=&portfolio_id=&from=&to=&period=
+// The same statement as /statement, read as a run of periods with a running
+// balance rather than as one flat list of movements.
+func ClientPeriodStatementHandler(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+
+	statement, err := services.BuildClientPeriodStatement(
+		query.Get("client_id"),
+		query.Get("portfolio_id"),
+		query.Get("from"),
+		query.Get("to"),
+		query.Get("period"),
+	)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, statement)
+}
+
+// FirmStatementHandler GET /api/accounting/firm-statement?from=&to=&period=
+func FirmStatementHandler(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+
+	statement, err := services.BuildFirmStatement(
+		query.Get("from"), query.Get("to"), query.Get("period"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, statement)
+}
+
+// PeriodComparisonHandler GET /api/accounting/comparison?from=&to=&period=
+func PeriodComparisonHandler(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+
+	comparison, err := services.BuildPeriodComparison(
+		query.Get("from"), query.Get("to"), query.Get("period"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, comparison)
+}
+
+// DrilldownHandler GET /api/accounting/drilldown?account=&side=&client_id=&portfolio_id=&order_id=&type=&from=&to=
+// The postings behind one figure on a statement.
+func DrilldownHandler(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+
+	drilldown, err := services.BuildDrilldown(services.DrilldownFilters{
+		Account:     query.Get("account"),
+		Side:        query.Get("side"),
+		ClientID:    query.Get("client_id"),
+		PortfolioID: query.Get("portfolio_id"),
+		OrderID:     query.Get("order_id"),
+		TxnType:     query.Get("type"),
+		From:        query.Get("from"),
+		To:          query.Get("to"),
+	})
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, drilldown)
+}
+
 // AccountingReconciliationHandler GET /api/accounting/reconciliation
 func AccountingReconciliationHandler(w http.ResponseWriter, r *http.Request) {
 	result, err := services.BuildAccountingReconciliation()

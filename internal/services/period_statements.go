@@ -1,0 +1,1105 @@
+package services
+
+// Period statements read the ledger as a run of periods rather than as one
+// flat list of movements: a client's funds and SIBK's own profit-share, each
+// with an opening and a closing balance for every month, quarter, half or
+// year in the range, and the placements that moved them.
+//
+// None of the arithmetic is new. Balances accumulate the same posted
+// transactions the flat statement walks, and the comparison nets the same
+// journal entries the trial balance does, so a period statement can never
+// quote a figure the rest of the accounting module disagrees with. All this
+// does is bucket those movements by date and attribute them to the placement
+// and the client they were posted against.
+
+import (
+	"sort"
+	"strings"
+	"time"
+
+	"fundmanagementbackend/internal/models"
+)
+
+/* ---- Periods ---- */
+
+// PeriodColumn names one bucket of a periodic report and the calendar span it
+// covers.
+type PeriodColumn struct {
+	Period string `json:"period"` // 2026-01, 2026-Q1, 2026-H1, 2026
+	Label  string `json:"label"`  // Jan 2026, Q1 2026, H1 2026, 2026
+	Start  string `json:"start"`
+	End    string `json:"end"`
+}
+
+// periodBucketOf is the bucket a posting date falls into. It reuses the
+// profit report's own keys, so "Q1 2026" names the same span in an accounting
+// statement as it does on the profit screen.
+func periodBucketOf(date, granularity string) (string, string) {
+	at, err := time.Parse(dateLayout, normaliseDate(date))
+	if err != nil {
+		return date, date
+	}
+	return profitPeriodKey(at.Format(monthPeriodLayout), at.Format("Jan 2006"), granularity)
+}
+
+// periodColumns is every bucket between two dates, in order. A period nothing
+// was posted in still earns its column: a comparison that silently dropped
+// the quiet quarters would read as though the book skipped them.
+func periodColumns(from, to, granularity string) ([]PeriodColumn, error) {
+	start, err := time.Parse(dateLayout, normaliseDate(from))
+	if err != nil {
+		return nil, BadRequest("from must be a date formatted YYYY-MM-DD")
+	}
+	end, err := time.Parse(dateLayout, normaliseDate(to))
+	if err != nil {
+		return nil, BadRequest("to must be a date formatted YYYY-MM-DD")
+	}
+	if end.Before(start) {
+		return nil, BadRequest("The period ends before it starts")
+	}
+
+	columns := []PeriodColumn{}
+	index := map[string]int{}
+	// A bucket is always a whole number of calendar months, so walking the
+	// range a month at a time can never split one across two columns.
+	at := time.Date(start.Year(), start.Month(), 1, 0, 0, 0, 0, time.UTC)
+	for months := 0; !at.After(end); at, months = at.AddDate(0, 1, 0), months+1 {
+		if months >= maxScheduleMonths {
+			return nil, BadRequest("That range is too long to report on — narrow the dates")
+		}
+		key, label := profitPeriodKey(at.Format(monthPeriodLayout), at.Format("Jan 2006"), granularity)
+		monthEnd := at.AddDate(0, 1, -1).Format(dateLayout)
+		if position, seen := index[key]; seen {
+			columns[position].End = monthEnd
+			continue
+		}
+		index[key] = len(columns)
+		columns = append(columns, PeriodColumn{
+			Period: key, Label: label, Start: at.Format(dateLayout), End: monthEnd,
+		})
+	}
+	return columns, nil
+}
+
+// columnIndex maps a bucket key onto its position, so a transaction is filed
+// in one lookup rather than a scan per movement.
+func columnIndex(columns []PeriodColumn) map[string]int {
+	index := make(map[string]int, len(columns))
+	for position, column := range columns {
+		index[column.Period] = position
+	}
+	return index
+}
+
+// statementRange fills in the dates a statement was asked for without: the
+// year to date, which is the span a desk means by "this period".
+func statementRange(from, to string) (string, string) {
+	if strings.TrimSpace(to) == "" {
+		to = time.Now().Format(dateLayout)
+	}
+	if strings.TrimSpace(from) == "" {
+		from = time.Now().Format("2006") + "-01-01"
+	}
+	return normaliseDate(from), normaliseDate(to)
+}
+
+/* ---- Profit by placement ---- */
+
+// AssetProfitLine is what one placement earned over a period and how it was
+// divided between the client and the firm.
+//
+// The figures are read off the accrual legs themselves rather than recomputed
+// from the schedule. Income credited against an order, less every expense
+// debited against the same order, is by construction what is left for the
+// client — so the line cannot disagree with the income statement the way a
+// separately computed figure eventually would.
+type AssetProfitLine struct {
+	OrderID       string  `json:"order_id"`
+	OrderNumber   string  `json:"order_number"`
+	InstrumentID  string  `json:"instrument_id"`
+	Counterparty  string  `json:"counterparty"`
+	AssetClass    string  `json:"asset_class"`
+	PortfolioID   string  `json:"portfolio_id"`
+	PortfolioName string  `json:"portfolio_name"`
+	ClientID      string  `json:"client_id"`
+	ClientName    string  `json:"client_name"`
+	GrossProfit   float64 `json:"gross_profit"`
+	// Tax and custody charges. The firm's own profit-share is carried
+	// separately below rather than folded in here, so the line reads as
+	// gross − expenses − firm share = client share.
+	Expenses    float64 `json:"expenses"`
+	FirmShare   float64 `json:"firm_share"`
+	ClientShare float64 `json:"client_share"`
+}
+
+// assetProfit accumulates one order's legs. Expenses here is every expense
+// debit, the firm's profit-share included; the line above separates them.
+type assetProfit struct {
+	clientID  string
+	gross     float64
+	expenses  float64
+	firmShare float64
+}
+
+// attributeAssetProfit folds one posted transaction into the running profit of
+// the placement it was raised against. A transaction naming no order — a
+// contribution, a withdrawal, a house journal — attributes to nothing.
+func attributeAssetProfit(into map[string]*assetProfit, transaction models.Transaction,
+	accounts map[string]models.LedgerAccount) {
+
+	if transaction.OrderID == nil || strings.TrimSpace(*transaction.OrderID) == "" {
+		return
+	}
+	orderID := strings.TrimSpace(*transaction.OrderID)
+
+	entry, known := into[orderID]
+	if !known {
+		entry = &assetProfit{}
+		if transaction.ClientID != nil {
+			entry.clientID = strings.TrimSpace(*transaction.ClientID)
+		}
+		into[orderID] = entry
+	}
+
+	// One leg can count on both sides: withholding deducted at source debits
+	// an expense and credits income, because it is part of the gross the bank
+	// earned as well as a cost that never reaches the client.
+	if accounts[transaction.CreditAccount].Type == models.AccountIncome {
+		entry.gross += transaction.BaseAmount
+	}
+	if accounts[transaction.DebitAccount].Type == models.AccountExpense {
+		entry.expenses += transaction.BaseAmount
+	}
+	if transaction.CreditAccount == AccFeePayableSIBK {
+		entry.firmShare += transaction.BaseAmount
+	}
+}
+
+// orderLabel is what a placement is called on a statement.
+type orderLabel struct {
+	OrderNumber  string
+	InstrumentID string
+	Counterparty string
+	AssetClass   string
+	PortfolioID  string
+}
+
+// orderLabelLookup names the placements a statement attributed profit to.
+// Deleting an order leaves its postings in the ledger, so a line whose order
+// is gone still reports the figures under the id it was earned against.
+func orderLabelLookup(ids []string) (map[string]orderLabel, error) {
+	labels := map[string]orderLabel{}
+	if len(ids) == 0 {
+		return labels, nil
+	}
+
+	var orders []models.Order
+	if err := DB.Where("id IN ?", ids).Find(&orders).Error; err != nil {
+		return nil, err
+	}
+	for _, order := range orders {
+		labels[order.ID] = orderLabel{
+			OrderNumber:  order.OrderNumber,
+			InstrumentID: order.InstrumentID,
+			Counterparty: order.Counterparty,
+			AssetClass:   order.AssetClass,
+			PortfolioID:  order.PortfolioID,
+		}
+	}
+	return labels, nil
+}
+
+// assetProfitLines turns an accumulator into the lines a statement shows,
+// largest client share first — the order the question "what earned this"
+// wants answering in.
+func assetProfitLines(earned map[string]*assetProfit, labels map[string]orderLabel,
+	clientNames, portfolioNames map[string]string) []AssetProfitLine {
+
+	lines := make([]AssetProfitLine, 0, len(earned))
+	for orderID, entry := range earned {
+		// An order that moved cash but earned nothing — a placement in the
+		// month it was raised — carries no profit line.
+		if round2(entry.gross) == 0 && round2(entry.expenses) == 0 {
+			continue
+		}
+		label := labels[orderID]
+		line := AssetProfitLine{
+			OrderID:       orderID,
+			OrderNumber:   label.OrderNumber,
+			InstrumentID:  label.InstrumentID,
+			Counterparty:  label.Counterparty,
+			AssetClass:    label.AssetClass,
+			PortfolioID:   label.PortfolioID,
+			PortfolioName: portfolioNames[label.PortfolioID],
+			ClientID:      entry.clientID,
+			ClientName:    clientNames[entry.clientID],
+			GrossProfit:   round2(entry.gross),
+			Expenses:      round2(entry.expenses - entry.firmShare),
+			FirmShare:     round2(entry.firmShare),
+			ClientShare:   round2(entry.gross - entry.expenses),
+		}
+		lines = append(lines, line)
+	}
+
+	sort.SliceStable(lines, func(i, j int) bool {
+		if lines[i].ClientShare != lines[j].ClientShare {
+			return lines[i].ClientShare > lines[j].ClientShare
+		}
+		return lines[i].OrderID < lines[j].OrderID
+	})
+	return lines
+}
+
+/* ---- Client statement, period by period ---- */
+
+// PeriodMovements are a statement period's control columns — the same six the
+// flat client statement totals, so the two always agree over the same span.
+type PeriodMovements struct {
+	Receipts    float64 `json:"receipts"`
+	Investments float64 `json:"investments"`
+	Profit      float64 `json:"profit"`
+	Fees        float64 `json:"fees"`
+	Withdrawals float64 `json:"withdrawals"`
+	Transfers   float64 `json:"transfers"`
+	// What the columns above come to on the client's funds, net.
+	Movement float64 `json:"movement"`
+}
+
+// ClientPeriodRow is one period of a client's statement: what they opened
+// with, what moved, what they closed on, and which placements earned the
+// profit among it.
+type ClientPeriodRow struct {
+	PeriodColumn
+	PeriodMovements
+	Opening float64           `json:"opening"`
+	Closing float64           `json:"closing"`
+	Assets  []AssetProfitLine `json:"assets"`
+}
+
+// ClientPeriodStatement is one client's funds over a run of periods — or the
+// whole book's, where no client is named.
+type ClientPeriodStatement struct {
+	ClientID    string `json:"client_id"`
+	ClientName  string `json:"client_name"`
+	PortfolioID string `json:"portfolio_id"`
+	From        string `json:"from"`
+	To          string `json:"to"`
+	Period      string `json:"period"`
+	Currency    string `json:"currency"`
+	PeriodMovements
+	Opening float64           `json:"opening"`
+	Closing float64           `json:"closing"`
+	Rows    []ClientPeriodRow `json:"rows"`
+	// Every placement that earned over the whole span, largest first.
+	Assets []AssetProfitLine `json:"assets"`
+}
+
+// BuildClientPeriodStatement walks a client's posted movements into period
+// buckets, carrying the closing balance of one period into the opening of the
+// next so the statement reads as a continuous running balance.
+//
+// Pass an empty client id for the whole book; every profit line then names
+// the client it was earned for.
+func BuildClientPeriodStatement(clientID, portfolioID, from, to, period string) (*ClientPeriodStatement, error) {
+	granularity, err := resolveProfitPeriod(period)
+	if err != nil {
+		return nil, err
+	}
+	from, to = statementRange(from, to)
+
+	columns, err := periodColumns(from, to, granularity)
+	if err != nil {
+		return nil, err
+	}
+
+	clientNames, err := clientNameLookup()
+	if err != nil {
+		return nil, err
+	}
+	clientID = strings.TrimSpace(clientID)
+	name := ""
+	if clientID != "" {
+		known := false
+		if name, known = clientNames[clientID]; !known {
+			return nil, NotFound("Client not found")
+		}
+	}
+
+	transactions, err := postedTransactions(TransactionFilters{
+		ClientID:    clientID,
+		PortfolioID: portfolioID,
+		To:          to,
+	})
+	if err != nil {
+		return nil, err
+	}
+	accounts, err := accountLookup()
+	if err != nil {
+		return nil, err
+	}
+	portfolioNames, err := portfolioNameLookup()
+	if err != nil {
+		return nil, err
+	}
+
+	statement := &ClientPeriodStatement{
+		ClientID:    clientID,
+		ClientName:  name,
+		PortfolioID: portfolioID,
+		From:        from,
+		To:          to,
+		Period:      granularity,
+		Currency:    baseCurrency,
+		Rows:        make([]ClientPeriodRow, len(columns)),
+		Assets:      []AssetProfitLine{},
+	}
+	for position, column := range columns {
+		statement.Rows[position].PeriodColumn = column
+		statement.Rows[position].Assets = []AssetProfitLine{}
+	}
+
+	index := columnIndex(columns)
+	earnedByPeriod := make([]map[string]*assetProfit, len(columns))
+	earnedOverSpan := map[string]*assetProfit{}
+
+	balance := 0.0
+	for _, transaction := range transactions {
+		date := normaliseDate(transaction.TxnDate)
+		// Anything dated before the range only builds the opening balance.
+		inRange := date >= from
+
+		for _, movement := range fundsMovements(transaction) {
+			if portfolioID != "" && movement.portfolioID != portfolioID {
+				continue
+			}
+			balance += movement.signedAmount
+			if !inRange {
+				statement.Opening = round2(balance)
+				continue
+			}
+
+			key, _ := periodBucketOf(date, granularity)
+			position, known := index[key]
+			if !known {
+				continue
+			}
+			row := &statement.Rows[position]
+			row.Movement += movement.signedAmount
+
+			switch transaction.TxnType {
+			case models.TxnTypeReceipt:
+				row.Receipts += transaction.BaseAmount
+			case models.TxnTypeInvestment:
+				row.Investments += transaction.BaseAmount
+			case models.TxnTypeProfit:
+				row.Profit += transaction.BaseAmount
+			case models.TxnTypeFee:
+				row.Fees += transaction.BaseAmount
+			case models.TxnTypeWithdrawal:
+				row.Withdrawals += transaction.BaseAmount
+			case models.TxnTypeTransfer:
+				row.Transfers += movement.signedAmount
+			}
+		}
+
+		// Profit is attributed from the accrual legs, which move no client
+		// money of their own and so are never seen by the loop above.
+		if !inRange {
+			continue
+		}
+		key, _ := periodBucketOf(date, granularity)
+		position, known := index[key]
+		if !known {
+			continue
+		}
+		if earnedByPeriod[position] == nil {
+			earnedByPeriod[position] = map[string]*assetProfit{}
+		}
+		attributeAssetProfit(earnedByPeriod[position], transaction, accounts)
+		attributeAssetProfit(earnedOverSpan, transaction, accounts)
+	}
+
+	orderIDs := make([]string, 0, len(earnedOverSpan))
+	for orderID := range earnedOverSpan {
+		orderIDs = append(orderIDs, orderID)
+	}
+	labels, err := orderLabelLookup(orderIDs)
+	if err != nil {
+		return nil, err
+	}
+
+	// The closing balance of one period opens the next, so the running
+	// balance is continuous even across a period nothing moved in.
+	running := statement.Opening
+	for position := range statement.Rows {
+		row := &statement.Rows[position]
+		row.Opening = round2(running)
+		row.Movement = round2(row.Movement)
+		running = round2(running + row.Movement)
+		row.Closing = running
+		row.PeriodMovements = roundMovements(row.PeriodMovements)
+
+		if earned := earnedByPeriod[position]; earned != nil {
+			row.Assets = assetProfitLines(earned, labels, clientNames, portfolioNames)
+		}
+		addMovements(&statement.PeriodMovements, row.PeriodMovements)
+	}
+
+	statement.PeriodMovements = roundMovements(statement.PeriodMovements)
+	statement.Closing = round2(running)
+	statement.Assets = assetProfitLines(earnedOverSpan, labels, clientNames, portfolioNames)
+	return statement, nil
+}
+
+func addMovements(into *PeriodMovements, from PeriodMovements) {
+	into.Receipts += from.Receipts
+	into.Investments += from.Investments
+	into.Profit += from.Profit
+	into.Fees += from.Fees
+	into.Withdrawals += from.Withdrawals
+	into.Transfers += from.Transfers
+	into.Movement += from.Movement
+}
+
+func roundMovements(movements PeriodMovements) PeriodMovements {
+	return PeriodMovements{
+		Receipts:    round2(movements.Receipts),
+		Investments: round2(movements.Investments),
+		Profit:      round2(movements.Profit),
+		Fees:        round2(movements.Fees),
+		Withdrawals: round2(movements.Withdrawals),
+		Transfers:   round2(movements.Transfers),
+		Movement:    round2(movements.Movement),
+	}
+}
+
+/* ---- SIBK's own statement ---- */
+
+// FirmClientProfit is what one client's holdings earned the firm over a
+// period, and what of it has been settled out of custody.
+type FirmClientProfit struct {
+	ClientID   string  `json:"client_id"`
+	ClientName string  `json:"client_name"`
+	Earned     float64 `json:"earned"`
+	Settled    float64 `json:"settled"`
+}
+
+// FirmPeriodRow is one period of SIBK's own account.
+type FirmPeriodRow struct {
+	PeriodColumn
+	Opening float64 `json:"opening"`
+	// The profit-share earned in the period, and the part of the balance
+	// transferred out to the firm's own cash account.
+	Earned  float64            `json:"earned"`
+	Settled float64            `json:"settled"`
+	Closing float64            `json:"closing"`
+	Clients []FirmClientProfit `json:"clients"`
+}
+
+// FirmStatement is SIBK's profit-share account read like a client's: what the
+// firm earned from each client's holdings, period by period, what has been
+// swept out of custody, and what is still owed to it.
+//
+// It runs on Fund Management Fee Payable — SIBK (2320), which the accrual
+// credits with the firm's share of every placement's profit and the sweep to
+// the firm's own cash account debits. That is the mirror of the client
+// statement, which runs on the client trust-funds liability.
+type FirmStatement struct {
+	From        string `json:"from"`
+	To          string `json:"to"`
+	Period      string `json:"period"`
+	Currency    string `json:"currency"`
+	Account     string `json:"account"`
+	AccountName string `json:"account_name"`
+
+	Opening      float64 `json:"opening"`
+	TotalEarned  float64 `json:"total_earned"`
+	TotalSettled float64 `json:"total_settled"`
+	Closing      float64 `json:"closing"`
+
+	Rows []FirmPeriodRow `json:"rows"`
+	// Every client that earned the firm anything over the whole span,
+	// largest first.
+	Clients []FirmClientProfit `json:"clients"`
+	// Every placement behind that profit, largest firm share first.
+	Assets []AssetProfitLine `json:"assets"`
+}
+
+// BuildFirmStatement reads the firm's profit-share account over a run of
+// periods. Pass an empty range for the year to date.
+func BuildFirmStatement(from, to, period string) (*FirmStatement, error) {
+	granularity, err := resolveProfitPeriod(period)
+	if err != nil {
+		return nil, err
+	}
+	from, to = statementRange(from, to)
+
+	columns, err := periodColumns(from, to, granularity)
+	if err != nil {
+		return nil, err
+	}
+
+	accounts, err := accountLookup()
+	if err != nil {
+		return nil, err
+	}
+	clientNames, err := clientNameLookup()
+	if err != nil {
+		return nil, err
+	}
+	portfolioNames, err := portfolioNameLookup()
+	if err != nil {
+		return nil, err
+	}
+
+	// Everything that has ever touched the account, up to the end of the
+	// range: the opening balance is the part of it dated before the start.
+	var transactions []models.Transaction
+	query := DB.Model(&models.Transaction{}).
+		Where("status = ?", models.TxnPosted).
+		Where("debit_account = ? OR credit_account = ?", AccFeePayableSIBK, AccFeePayableSIBK).
+		Where("txn_date <= ?", to)
+	if err := query.Find(&transactions).Error; err != nil {
+		return nil, err
+	}
+	sort.SliceStable(transactions, func(i, j int) bool {
+		left, right := normaliseDate(transactions[i].TxnDate), normaliseDate(transactions[j].TxnDate)
+		if left != right {
+			return left < right
+		}
+		return transactions[i].CreatedAt.Before(transactions[j].CreatedAt)
+	})
+
+	statement := &FirmStatement{
+		From: from, To: to, Period: granularity, Currency: baseCurrency,
+		Account:     AccFeePayableSIBK,
+		AccountName: accounts[AccFeePayableSIBK].Name,
+		Rows:        make([]FirmPeriodRow, len(columns)),
+		Clients:     []FirmClientProfit{},
+		Assets:      []AssetProfitLine{},
+	}
+	for position, column := range columns {
+		statement.Rows[position].PeriodColumn = column
+		statement.Rows[position].Clients = []FirmClientProfit{}
+	}
+
+	index := columnIndex(columns)
+	byPeriodClient := make([]map[string]*FirmClientProfit, len(columns))
+	overSpanClient := map[string]*FirmClientProfit{}
+	earnedOverSpan := map[string]*assetProfit{}
+
+	balance := 0.0
+	for _, transaction := range transactions {
+		date := normaliseDate(transaction.TxnDate)
+		// A credit raises what the firm is owed; the sweep out debits it.
+		earned, settled := 0.0, 0.0
+		if transaction.CreditAccount == AccFeePayableSIBK {
+			earned = transaction.BaseAmount
+		}
+		if transaction.DebitAccount == AccFeePayableSIBK {
+			settled = transaction.BaseAmount
+		}
+		balance += earned - settled
+
+		if date < from {
+			statement.Opening = round2(balance)
+			continue
+		}
+		position, known := index[date2bucket(date, granularity)]
+		if !known {
+			continue
+		}
+
+		row := &statement.Rows[position]
+		row.Earned += earned
+		row.Settled += settled
+
+		clientID := ""
+		if transaction.ClientID != nil {
+			clientID = strings.TrimSpace(*transaction.ClientID)
+		}
+		if byPeriodClient[position] == nil {
+			byPeriodClient[position] = map[string]*FirmClientProfit{}
+		}
+		addFirmClientProfit(byPeriodClient[position], clientID, clientNames[clientID], earned, settled)
+		addFirmClientProfit(overSpanClient, clientID, clientNames[clientID], earned, settled)
+		attributeAssetProfit(earnedOverSpan, transaction, accounts)
+	}
+
+	orderIDs := make([]string, 0, len(earnedOverSpan))
+	for orderID := range earnedOverSpan {
+		orderIDs = append(orderIDs, orderID)
+	}
+	labels, err := orderLabelLookup(orderIDs)
+	if err != nil {
+		return nil, err
+	}
+
+	running := statement.Opening
+	for position := range statement.Rows {
+		row := &statement.Rows[position]
+		row.Opening = round2(running)
+		row.Earned = round2(row.Earned)
+		row.Settled = round2(row.Settled)
+		running = round2(running + row.Earned - row.Settled)
+		row.Closing = running
+		row.Clients = sortFirmClients(byPeriodClient[position])
+
+		statement.TotalEarned += row.Earned
+		statement.TotalSettled += row.Settled
+	}
+
+	statement.TotalEarned = round2(statement.TotalEarned)
+	statement.TotalSettled = round2(statement.TotalSettled)
+	statement.Closing = round2(running)
+	statement.Clients = sortFirmClients(overSpanClient)
+
+	// The firm's share is the only figure on these lines that was posted to
+	// its account, so the placements are ranked by it rather than by what the
+	// client took.
+	assets := assetProfitLines(earnedOverSpan, labels, clientNames, portfolioNames)
+	sort.SliceStable(assets, func(i, j int) bool {
+		if assets[i].FirmShare != assets[j].FirmShare {
+			return assets[i].FirmShare > assets[j].FirmShare
+		}
+		return assets[i].OrderID < assets[j].OrderID
+	})
+	statement.Assets = assets
+
+	return statement, nil
+}
+
+// date2bucket is periodBucketOf's key alone, for callers that have no use for
+// the label.
+func date2bucket(date, granularity string) string {
+	key, _ := periodBucketOf(date, granularity)
+	return key
+}
+
+func addFirmClientProfit(into map[string]*FirmClientProfit, clientID, clientName string, earned, settled float64) {
+	entry, known := into[clientID]
+	if !known {
+		entry = &FirmClientProfit{ClientID: clientID, ClientName: clientName}
+		into[clientID] = entry
+	}
+	entry.Earned += earned
+	entry.Settled += settled
+}
+
+// sortFirmClients ranks the firm's earners, largest first. A sweep out of
+// custody carries no client of its own, so it files under a blank id and is
+// labelled for what it is rather than left nameless.
+func sortFirmClients(byClient map[string]*FirmClientProfit) []FirmClientProfit {
+	clients := make([]FirmClientProfit, 0, len(byClient))
+	for _, entry := range byClient {
+		entry.Earned = round2(entry.Earned)
+		entry.Settled = round2(entry.Settled)
+		if entry.Earned == 0 && entry.Settled == 0 {
+			continue
+		}
+		if entry.ClientName == "" {
+			entry.ClientName = "Transferred to SIBK office account"
+		}
+		clients = append(clients, *entry)
+	}
+	sort.SliceStable(clients, func(i, j int) bool {
+		if clients[i].Earned != clients[j].Earned {
+			return clients[i].Earned > clients[j].Earned
+		}
+		return clients[i].ClientName < clients[j].ClientName
+	})
+	return clients
+}
+
+/* ---- Comparison across periods ---- */
+
+// ComparisonLine is one income or expense account read across every period in
+// the range. Amounts align with the periods, position for position.
+type ComparisonLine struct {
+	Code    string    `json:"code"`
+	Name    string    `json:"name"`
+	Type    string    `json:"type"`
+	Amounts []float64 `json:"amounts"`
+	Total   float64   `json:"total"`
+}
+
+// PeriodComparison is the income statement read period by period rather than
+// as one span, so a month, quarter or year can be set against the ones before
+// it. Each period's column is exactly what the P&L would report had it been
+// asked for that period alone.
+type PeriodComparison struct {
+	From     string           `json:"from"`
+	To       string           `json:"to"`
+	Period   string           `json:"period"`
+	Currency string           `json:"currency"`
+	Periods  []PeriodColumn   `json:"periods"`
+	Income   []ComparisonLine `json:"income"`
+	Expenses []ComparisonLine `json:"expenses"`
+	// Totals, aligned with Periods the same way the lines are.
+	TotalIncome  []float64 `json:"total_income"`
+	TotalExpense []float64 `json:"total_expense"`
+	NetProfit    []float64 `json:"net_profit"`
+}
+
+// BuildPeriodComparison nets the same journal entries the P&L does, bucketed
+// by period instead of summed over the whole range.
+func BuildPeriodComparison(from, to, period string) (*PeriodComparison, error) {
+	granularity, err := resolveProfitPeriod(period)
+	if err != nil {
+		return nil, err
+	}
+	from, to = statementRange(from, to)
+
+	columns, err := periodColumns(from, to, granularity)
+	if err != nil {
+		return nil, err
+	}
+	index := columnIndex(columns)
+
+	var rows []struct {
+		AccountCode string  `gorm:"column:account_code"`
+		Side        string  `gorm:"column:side"`
+		EntryDate   string  `gorm:"column:entry_date"`
+		Total       float64 `gorm:"column:total"`
+	}
+	if err := DB.Model(&models.JournalEntry{}).
+		Where("entry_date >= ? AND entry_date <= ?", from, to).
+		Select("account_code, side, entry_date, COALESCE(SUM(amount), 0) AS total").
+		Group("account_code, side, entry_date").Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+
+	// Net by account and period, debits positive — the same convention
+	// accountBalances uses, so the presentation below can be identical.
+	nets := map[string][]float64{}
+	for _, row := range rows {
+		position, known := index[date2bucket(row.EntryDate, granularity)]
+		if !known {
+			continue
+		}
+		series, started := nets[row.AccountCode]
+		if !started {
+			series = make([]float64, len(columns))
+			nets[row.AccountCode] = series
+		}
+		if row.Side == models.SideDebit {
+			series[position] += row.Total
+		} else {
+			series[position] -= row.Total
+		}
+	}
+
+	accounts, err := ListLedgerAccounts()
+	if err != nil {
+		return nil, err
+	}
+
+	comparison := &PeriodComparison{
+		From: from, To: to, Period: granularity, Currency: baseCurrency,
+		Periods:      columns,
+		Income:       []ComparisonLine{},
+		Expenses:     []ComparisonLine{},
+		TotalIncome:  make([]float64, len(columns)),
+		TotalExpense: make([]float64, len(columns)),
+		NetProfit:    make([]float64, len(columns)),
+	}
+
+	for _, account := range accounts {
+		series, posted := nets[account.Code]
+		if !posted {
+			continue
+		}
+		// Income reads as credits less debits so that both sections are
+		// positive, exactly as the P&L presents them.
+		sign := 1.0
+		var into *[]ComparisonLine
+		var totals []float64
+		switch account.Type {
+		case models.AccountIncome:
+			sign, into, totals = -1, &comparison.Income, comparison.TotalIncome
+		case models.AccountExpense:
+			into, totals = &comparison.Expenses, comparison.TotalExpense
+		default:
+			continue
+		}
+
+		line := ComparisonLine{Code: account.Code, Name: account.Name, Type: account.Type,
+			Amounts: make([]float64, len(columns))}
+		for position, net := range series {
+			amount := round2(net * sign)
+			line.Amounts[position] = amount
+			line.Total += amount
+			totals[position] += amount
+		}
+		if line.Total == 0 && !anyNonZero(line.Amounts) {
+			continue
+		}
+		line.Total = round2(line.Total)
+		*into = append(*into, line)
+	}
+
+	for position := range columns {
+		comparison.TotalIncome[position] = round2(comparison.TotalIncome[position])
+		comparison.TotalExpense[position] = round2(comparison.TotalExpense[position])
+		comparison.NetProfit[position] = round2(
+			comparison.TotalIncome[position] - comparison.TotalExpense[position])
+	}
+	return comparison, nil
+}
+
+func anyNonZero(values []float64) bool {
+	for _, value := range values {
+		if value != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+/* ---- Drill-down ---- */
+
+// DrilldownFilters narrow the ledger to the postings behind one figure. Every
+// field is optional and they compound: an account and a period answer "what
+// made up this trial balance row", a client and a period answer "what moved
+// this client's funds", the firm's fee account and a client answer "what did
+// this client earn SIBK".
+type DrilldownFilters struct {
+	Account     string
+	Side        string // debit, credit, or blank for both
+	ClientID    string
+	PortfolioID string
+	OrderID     string
+	TxnType     string
+	From        string
+	To          string
+}
+
+// DrilldownEntry is one posting behind a figure, with everything needed to
+// recognise it and to open the record it came from.
+type DrilldownEntry struct {
+	EntryNo       string  `json:"entry_no"`
+	TransactionID string  `json:"transaction_id"`
+	Date          string  `json:"date"`
+	Reference     string  `json:"reference"`
+	TxnType       string  `json:"txn_type"`
+	Narrative     string  `json:"narrative"`
+	AccountCode   string  `json:"account_code"`
+	AccountName   string  `json:"account_name"`
+	Side          string  `json:"side"`
+	ClientID      string  `json:"client_id"`
+	ClientName    string  `json:"client_name"`
+	PortfolioID   string  `json:"portfolio_id"`
+	PortfolioName string  `json:"portfolio_name"`
+	OrderID       string  `json:"order_id"`
+	OrderNumber   string  `json:"order_number"`
+	Counterparty  string  `json:"counterparty"`
+	Amount        float64 `json:"amount"`
+	// Debits positive and credits negative, the convention every statement
+	// above nets on, so the entries add up to the figure drilled into.
+	Signed float64 `json:"signed"`
+}
+
+// Drilldown is what made up one figure.
+type Drilldown struct {
+	Account     string           `json:"account"`
+	AccountName string           `json:"account_name"`
+	Side        string           `json:"side"`
+	From        string           `json:"from"`
+	To          string           `json:"to"`
+	Currency    string           `json:"currency"`
+	Entries     []DrilldownEntry `json:"entries"`
+	TotalDebit  float64          `json:"total_debit"`
+	TotalCredit float64          `json:"total_credit"`
+	Net         float64          `json:"net"`
+	Count       int              `json:"count"`
+}
+
+// maxDrilldownEntries caps one answer, so drilling into a control account
+// that every posting touches cannot be used to ask for the whole ledger.
+const maxDrilldownEntries = 1000
+
+// BuildDrilldown lists the postings behind a figure.
+//
+// It reads journal entries rather than transactions, because the journal is
+// what the trial balance, the P&L and the balance sheet are netted from — a
+// drill-down built off anything else would eventually quote a total the
+// statement above it does not. The transaction each entry was written by is
+// joined back on for the context the journal itself does not carry: who the
+// client was, which placement it was raised against, what kind of movement it
+// was.
+func BuildDrilldown(filters DrilldownFilters) (*Drilldown, error) {
+	query := DB.Model(&models.JournalEntry{})
+	if code := strings.TrimSpace(filters.Account); code != "" {
+		query = query.Where("account_code = ?", code)
+	}
+	side := strings.ToUpper(strings.TrimSpace(filters.Side))
+	switch side {
+	case "":
+	case models.SideDebit, models.SideCredit:
+		query = query.Where("side = ?", side)
+	default:
+		return nil, BadRequest("side must be " + models.SideDebit + " or " + models.SideCredit)
+	}
+	if value := strings.TrimSpace(filters.From); value != "" {
+		query = query.Where("entry_date >= ?", normaliseDate(value))
+	}
+	if value := strings.TrimSpace(filters.To); value != "" {
+		query = query.Where("entry_date <= ?", normaliseDate(value))
+	}
+
+	var entries []models.JournalEntry
+	if err := query.Order("entry_date DESC, entry_no DESC").
+		Limit(maxDrilldownEntries + 1).Find(&entries).Error; err != nil {
+		return nil, err
+	}
+
+	accounts, err := accountLookup()
+	if err != nil {
+		return nil, err
+	}
+	transactions, err := transactionLookup(entries)
+	if err != nil {
+		return nil, err
+	}
+	clientNames, err := clientNameLookup()
+	if err != nil {
+		return nil, err
+	}
+	portfolioNames, err := portfolioNameLookup()
+	if err != nil {
+		return nil, err
+	}
+
+	orderIDs := []string{}
+	for _, transaction := range transactions {
+		if transaction.OrderID != nil && strings.TrimSpace(*transaction.OrderID) != "" {
+			orderIDs = append(orderIDs, strings.TrimSpace(*transaction.OrderID))
+		}
+	}
+	labels, err := orderLabelLookup(orderIDs)
+	if err != nil {
+		return nil, err
+	}
+
+	drilldown := &Drilldown{
+		Account:     strings.TrimSpace(filters.Account),
+		AccountName: accounts[strings.TrimSpace(filters.Account)].Name,
+		Side:        side,
+		From:        normaliseDate(strings.TrimSpace(filters.From)),
+		To:          normaliseDate(strings.TrimSpace(filters.To)),
+		Currency:    baseCurrency,
+		Entries:     []DrilldownEntry{},
+	}
+
+	wantClient := strings.TrimSpace(filters.ClientID)
+	wantPortfolio := strings.TrimSpace(filters.PortfolioID)
+	wantOrder := strings.TrimSpace(filters.OrderID)
+	wantType := strings.ToUpper(strings.TrimSpace(filters.TxnType))
+
+	for _, entry := range entries {
+		transaction, found := transactions[entry.TransactionID]
+		// An entry whose transaction is gone still stands in the ledger, and
+		// every statement still nets it — so it is listed rather than
+		// dropped, or the drill-down would quote a total the figure above it
+		// does not. It can only fall out of a filter it has no way of
+		// answering: there is nothing left to say which client it was for.
+		if !found && (wantClient != "" || wantPortfolio != "" || wantOrder != "" || wantType != "") {
+			continue
+		}
+
+		clientID, portfolioID, orderID := "", "", ""
+		if transaction.ClientID != nil {
+			clientID = strings.TrimSpace(*transaction.ClientID)
+		}
+		if transaction.PortfolioID != nil {
+			portfolioID = strings.TrimSpace(*transaction.PortfolioID)
+		}
+		if transaction.OrderID != nil {
+			orderID = strings.TrimSpace(*transaction.OrderID)
+		}
+
+		if wantClient != "" && clientID != wantClient {
+			continue
+		}
+		if wantPortfolio != "" && portfolioID != wantPortfolio {
+			continue
+		}
+		if wantOrder != "" && orderID != wantOrder {
+			continue
+		}
+		if wantType != "" && transaction.TxnType != wantType {
+			continue
+		}
+
+		if len(drilldown.Entries) >= maxDrilldownEntries {
+			break
+		}
+
+		signed := entry.Amount
+		if entry.Side == models.SideCredit {
+			signed = -entry.Amount
+		}
+		label := labels[orderID]
+
+		drilldown.Entries = append(drilldown.Entries, DrilldownEntry{
+			EntryNo:       entry.EntryNo,
+			TransactionID: entry.TransactionID,
+			Date:          normaliseDate(entry.EntryDate),
+			Reference:     transaction.Reference,
+			TxnType:       transaction.TxnType,
+			Narrative:     entry.Narrative,
+			AccountCode:   entry.AccountCode,
+			AccountName:   accounts[entry.AccountCode].Name,
+			Side:          entry.Side,
+			ClientID:      clientID,
+			ClientName:    clientNames[clientID],
+			PortfolioID:   portfolioID,
+			PortfolioName: portfolioNames[portfolioID],
+			OrderID:       orderID,
+			OrderNumber:   label.OrderNumber,
+			Counterparty:  label.Counterparty,
+			Amount:        round2(entry.Amount),
+			Signed:        round2(signed),
+		})
+
+		if entry.Side == models.SideDebit {
+			drilldown.TotalDebit += entry.Amount
+		} else {
+			drilldown.TotalCredit += entry.Amount
+		}
+	}
+
+	drilldown.TotalDebit = round2(drilldown.TotalDebit)
+	drilldown.TotalCredit = round2(drilldown.TotalCredit)
+	drilldown.Net = round2(drilldown.TotalDebit - drilldown.TotalCredit)
+	drilldown.Count = len(drilldown.Entries)
+	return drilldown, nil
+}
+
+// transactionLookup fetches the transactions a run of journal entries was
+// written by, keyed by id.
+func transactionLookup(entries []models.JournalEntry) (map[string]models.Transaction, error) {
+	if len(entries) == 0 {
+		return map[string]models.Transaction{}, nil
+	}
+
+	ids := make([]string, 0, len(entries))
+	seen := map[string]bool{}
+	for _, entry := range entries {
+		if seen[entry.TransactionID] {
+			continue
+		}
+		seen[entry.TransactionID] = true
+		ids = append(ids, entry.TransactionID)
+	}
+
+	var transactions []models.Transaction
+	if err := DB.Where("id IN ?", ids).Find(&transactions).Error; err != nil {
+		return nil, err
+	}
+	byID := make(map[string]models.Transaction, len(transactions))
+	for _, transaction := range transactions {
+		byID[transaction.ID] = transaction
+	}
+	return byID, nil
+}

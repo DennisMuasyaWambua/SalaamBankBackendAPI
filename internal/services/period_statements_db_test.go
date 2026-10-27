@@ -1,0 +1,87 @@
+package services
+
+import (
+	"encoding/json"
+	"os"
+	"testing"
+
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
+)
+
+// Runs the period statements against a real database, so the SQL itself is
+// exercised and the drill-down is checked against the trial balance it has to
+// agree with. Every other test in this package is a pure fixture, so this one
+// only runs when it is pointed at a database:
+//
+//	SMOKE_DSN="host=... dbname=... sslmode=disable" go test ./internal/services/ -run DB
+//
+// It only ever reads.
+func TestPeriodStatementsAgainstDB(t *testing.T) {
+	dsn := os.Getenv("SMOKE_DSN")
+	if dsn == "" {
+		t.Skip("SMOKE_DSN not set")
+	}
+
+	database, err := gorm.Open(postgres.Open(dsn), &gorm.Config{
+		Logger: logger.Default.LogMode(logger.Silent),
+	})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	DB = database
+
+	show := func(name string, value any, err error) {
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			return
+		}
+		encoded, _ := json.Marshal(value)
+		if len(encoded) > 1400 {
+			encoded = append(encoded[:1400], []byte("…")...)
+		}
+		t.Logf("%s => %s", name, encoded)
+	}
+
+	comparison, err := BuildPeriodComparison("2025-01-01", "2026-12-31", "quarterly")
+	show("comparison", comparison, err)
+
+	firm, err := BuildFirmStatement("2025-01-01", "2026-12-31", "quarterly")
+	show("firm statement", firm, err)
+
+	client, err := BuildClientPeriodStatement("", "", "2025-01-01", "2026-12-31", "monthly")
+	show("client statement (whole book)", client, err)
+
+	if client != nil && len(client.Assets) > 0 {
+		asset := client.Assets[0]
+		t.Logf("top placement: %s %s gross=%.2f expenses=%.2f firm=%.2f client=%.2f",
+			asset.OrderNumber, asset.ClientName,
+			asset.GrossProfit, asset.Expenses, asset.FirmShare, asset.ClientShare)
+
+		drill, err := BuildDrilldown(DrilldownFilters{
+			OrderID: asset.OrderID, From: "2025-01-01", To: "2026-12-31",
+		})
+		show("drilldown on that placement", drill, err)
+	}
+
+	trial, err := BuildTrialBalance("", "2026-12-31")
+	if err != nil {
+		t.Fatalf("trial balance: %v", err)
+	}
+	for _, row := range trial.Rows {
+		drill, err := BuildDrilldown(DrilldownFilters{Account: row.Code, To: "2026-12-31"})
+		if err != nil {
+			t.Errorf("drilldown %s: %v", row.Code, err)
+			continue
+		}
+		// What the drill-down lists has to net to the row it was opened from,
+		// or the figure and its explanation disagree.
+		want := row.Debit - row.Credit
+		if diff := drill.Net - want; diff > 0.01 || diff < -0.01 {
+			t.Errorf("account %s (%s): drilldown nets %.2f, trial balance says %.2f",
+				row.Code, row.Name, drill.Net, want)
+		}
+	}
+	t.Logf("drill-down ties to all %d trial balance rows", len(trial.Rows))
+}
