@@ -29,20 +29,49 @@ type approvedOrderAmount struct {
 	Amount      float64 `gorm:"column:amount"`
 }
 
+// isSukukClass matches the asset class the same way the income and
+// management-fee mappings do, so a sukuk is valued, booked and charged on one
+// consistent reading of what it is.
+func isSukukClass(assetClass string) bool {
+	return strings.Contains(strings.ToLower(strings.TrimSpace(assetClass)), "sukuk")
+}
+
+// orderAUMAmount is what one approved order contributes to assets under
+// management, in the order's own currency.
+//
+// Every class counts at its own amount but one. A sukuk counts at its clean
+// value — the price actually paid for the paper itself — rather than at its
+// nominal: paper bought at 98 is 98 of assets under management, not 100, and
+// the accrued profit bought from the seller is a receivable rather than a
+// holding. The nominal stands in only where the order does not yet carry
+// enough to price it, so an incompletely captured trade reads as its face
+// value rather than dropping out of the book altogether.
+func orderAUMAmount(order models.Order) float64 {
+	if !isSukukClass(order.AssetClass) || !sukukPricingComplete(order) {
+		return order.Amount
+	}
+	breakdown := computeSukukBreakdown(order)
+	if breakdown.CleanValue <= 0 {
+		return order.Amount
+	}
+	return round2(breakdown.CleanValue)
+}
+
 // fetchApprovedOrderAmounts is the book, or one portfolio's slice of it, in
 // its rawest useful shape: approved money, by class and by currency, not yet
 // converted or summed. Pass "" for the whole book.
 //
-// A sukuk counts at its face value here, like every other class counts at
-// its own Amount: the nominal is the position, and the premium or discount
-// and the accrued profit paid on top of it are matters for the ledger (the
-// clean value is carried at 1230, the accrued at 1310), not for what the
-// book says is held in sukuk.
+// Everything but a sukuk is summed in the database, which is where summing
+// belongs. A sukuk's clean value has to be derived from its own pricing — the
+// basis it was quoted on, its coupon calendar, the accrual to the trade date
+// — so those orders are read out and priced one by one; there are never many
+// of them, and the alternative is a figure the pricing sheet disagrees with.
 func fetchApprovedOrderAmounts(portfolioID string) ([]approvedOrderAmount, error) {
 	query := DB.Model(&models.Order{}).
 		Select("portfolio_id, COALESCE(NULLIF(asset_class, ''), 'Unclassified') AS asset_class, "+
 			"COALESCE(NULLIF(currency, ''), ?) AS currency, COALESCE(SUM(amount), 0) AS amount", baseCurrency).
 		Where("status = ?", OrderApproved).
+		Where("COALESCE(asset_class, '') NOT ILIKE ?", "%sukuk%").
 		Group("portfolio_id, asset_class, currency")
 	if portfolioID != "" {
 		query = query.Where("portfolio_id = ?", portfolioID)
@@ -51,6 +80,45 @@ func fetchApprovedOrderAmounts(portfolioID string) ([]approvedOrderAmount, error
 	if err := query.Scan(&rows).Error; err != nil {
 		return nil, err
 	}
+
+	sukukQuery := DB.Model(&models.Order{}).
+		Where("status = ?", OrderApproved).
+		Where("asset_class ILIKE ?", "%sukuk%")
+	if portfolioID != "" {
+		sukukQuery = sukukQuery.Where("portfolio_id = ?", portfolioID)
+	}
+	var sukuk []models.Order
+	if err := sukukQuery.Find(&sukuk).Error; err != nil {
+		return nil, err
+	}
+
+	// Priced individually, then folded into the same class/currency buckets
+	// the aggregate above produced, so every caller downstream is unaware
+	// that one class was worked out differently.
+	byBucket := map[approvedOrderAmount]float64{}
+	order := []approvedOrderAmount{}
+	for _, holding := range sukuk {
+		currency := strings.ToUpper(strings.TrimSpace(holding.Currency))
+		if currency == "" {
+			currency = baseCurrency
+		}
+		class := strings.TrimSpace(holding.AssetClass)
+		if class == "" {
+			class = "Unclassified"
+		}
+		bucket := approvedOrderAmount{
+			PortfolioID: holding.PortfolioID, AssetClass: class, Currency: currency,
+		}
+		if _, seen := byBucket[bucket]; !seen {
+			order = append(order, bucket)
+		}
+		byBucket[bucket] += orderAUMAmount(holding)
+	}
+	for _, bucket := range order {
+		bucket.Amount = round2(byBucket[bucket])
+		rows = append(rows, bucket)
+	}
+
 	return rows, nil
 }
 
@@ -111,13 +179,17 @@ func convertCurrency(amount float64, currency, target string, rates map[string]f
 // each approved order converted from its own currency to USD and summed.
 // This is the invested half of AUM; see bookAUM for the whole of it, cash
 // included.
+//
+// Valued through orderAUMAmount, the same as the book-wide figure, so a
+// portfolio opened on its own page never reads differently from the same
+// portfolio inside the book's total.
 func investedFromOrders(orders []models.Order, rates map[string]float64) float64 {
 	var total float64
 	for _, order := range orders {
 		if order.Status != OrderApproved {
 			continue
 		}
-		total += toUSD(order.Amount, order.Currency, rates)
+		total += toUSD(orderAUMAmount(order), order.Currency, rates)
 	}
 	return total
 }

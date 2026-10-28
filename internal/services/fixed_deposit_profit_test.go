@@ -221,6 +221,44 @@ func TestBuildProfitMonthsChargesAFullCustodyFeeEachMonthExceptTheLast(t *testin
 	}
 }
 
+// BOA prices its Wakala custody on the profit a month actually earns rather
+// than on the principal, and every one of its deposits is placed as a single
+// month to its rollover — so that month is both the first and the last. The
+// final-month exemption is the principal basis's own relief, for a month the
+// deposit does not complete; applied here it charged BOA nothing, ever.
+//
+// USD 1,000,000 at 8.5% over the 31 days of 13 January to 13 February on a
+// 360-day basis earns 7,319.44, and BOA's 1% of that is 73.19.
+func TestBuildProfitMonthsChargesBOAOnASingleMonthPlacement(t *testing.T) {
+	terms := defaultProfitScheduleTerms("USD", "BOA CUSTODIAL A/C RC0029")
+	if terms.CustodyFeeBasis != CustodyFeeBasisProfit {
+		t.Fatalf("BOA should be priced on the profit basis, got %q", terms.CustodyFeeBasis)
+	}
+
+	months := buildProfitMonths(1_000_000, 8.5,
+		day("2026-01-13"), day("2026-02-13"), day("2026-03-01"), terms)
+	if len(months) != 1 {
+		t.Fatalf("a one-month rollover is a single window, got %d", len(months))
+	}
+
+	only := months[0]
+	if only.GrossProfit != 7319.44 {
+		t.Fatalf("gross profit = %.2f, want 7319.44 — the fixture itself has moved", only.GrossProfit)
+	}
+	want := round2(only.GrossProfit * DefaultBOACustodyFeePct / 100)
+	if only.CustodyFee != want {
+		t.Errorf("custody fee = %.2f, want %.2f (%.0f%% of the month's own profit)",
+			only.CustodyFee, want, DefaultBOACustodyFeePct)
+	}
+	if only.CustodyFee == 0 {
+		t.Error("BOA was charged no custody fee at all on its only month")
+	}
+	// Whatever is charged has to come off what there is to share.
+	if only.NetDistributable != round2(only.GrossProfit-only.TotalExpenses) {
+		t.Errorf("the fee did not reach net distributable: %+v", only)
+	}
+}
+
 // Waiving the final month's custody fee waives the excise and VAT charged on
 // it too — both are computed from the fee, so an exempt fee of 0 leaves
 // nothing for either to be charged on.
@@ -630,17 +668,17 @@ func TestDefaultProfitScheduleTermsBOAIsPricedOnItsOwnTerms(t *testing.T) {
 // A BOA placement's custody fee tracks the profit each month actually
 // earns, not the principal — worked against the same USD 1,000,000 at
 // 4.25% example every other test in this file uses.
+//
+// Every month bears it, the one running to maturity included. The exemption
+// the principal basis carries is relief for a month the deposit does not
+// complete, which a fee struck on that month's own profit does not need:
+// applied here it left BOA uncharged on the single-month rollovers its
+// Wakala deposits are actually placed as.
 func TestBuildProfitMonthsBOACustodyFeeFollowsProfitNotPrincipal(t *testing.T) {
 	terms := defaultProfitScheduleTerms("USD", "BOA Custody Account")
 	months := buildProfitMonths(1_000_000, 4.25, day("2026-01-01"), day("2026-08-12"), day("2026-07-31"), terms)
 
-	for i, month := range months {
-		if i == len(months)-1 {
-			if month.CustodyFee != 0 {
-				t.Errorf("final month carries a custody fee of %.2f, want 0 (fee-exempt)", month.CustodyFee)
-			}
-			continue
-		}
+	for _, month := range months {
 		want := round2(month.GrossProfit * terms.CustodyFeePct / 100)
 		if month.CustodyFee != want {
 			t.Errorf("%s custody fee = %.2f, want %.2f%% of gross profit %.2f = %.2f",
@@ -649,6 +687,9 @@ func TestBuildProfitMonthsBOACustodyFeeFollowsProfitNotPrincipal(t *testing.T) {
 		if month.WithholdingTax != 0 || month.FinalWithholdingTax != 0 {
 			t.Errorf("%s carries withholding on a BOA placement, want none", month.Label)
 		}
+	}
+	if last := months[len(months)-1]; last.CustodyFee == 0 {
+		t.Error("the month running to maturity was charged nothing on the profit basis")
 	}
 }
 

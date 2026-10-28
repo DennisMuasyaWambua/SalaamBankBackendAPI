@@ -495,14 +495,22 @@ func buildProfitMonths(principal, ratePct float64, start, maturity, asOf time.Ti
 
 		wht := round2(gross * terms.WithholdingTaxPct / 100)
 		finalWHT := round2(gross * terms.FinalWithholdingTaxPct / 100)
-		// The final month — the one running to maturity — carries no custody
-		// fee, whatever its length; a month with nothing held in it earns no
-		// fee either way. Struck on the principal, a twelfth of the annual
-		// rate, for every custodian but one that instead takes a share of
-		// what the month itself actually earned — see CustodyFeeBasis.
+		// Struck on the principal, a twelfth of the annual rate, for every
+		// custodian but one that instead takes a share of what the month
+		// itself actually earned — see CustodyFeeBasis. A month with nothing
+		// held in it earns no fee either way.
+		//
+		// The month running to maturity is exempt only on the principal
+		// basis, where the fee is a twelfth of an annual charge for holding
+		// the asset through a month the deposit does not complete. A fee
+		// struck on the month's own profit needs no such relief — it already
+		// scales with what was earned — and exempting it there charged BOA
+		// nothing at all on a Wakala deposit that runs a single month to its
+		// rollover, which is how every one of them is placed.
 		var fee float64
-		if w.days > 0 && i != len(windows)-1 {
-			if terms.CustodyFeeBasis == CustodyFeeBasisProfit {
+		onProfit := terms.CustodyFeeBasis == CustodyFeeBasisProfit
+		if w.days > 0 && (onProfit || i != len(windows)-1) {
+			if onProfit {
 				fee = round2(gross * terms.CustodyFeePct / 100)
 			} else {
 				fee = round2(principal * (terms.CustodyFeePct / 100) / 12)
