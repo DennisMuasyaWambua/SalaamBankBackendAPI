@@ -1202,6 +1202,41 @@ func UpdateTransaction(actor *models.User, transactionID string, input CreateTra
 	return &updated, nil
 }
 
+// DeleteTransaction discards a capture that was raised in error.
+//
+// The same two gates as editing, for the same reasons: only while pending,
+// and only by the maker who raised it. A pending capture has no journal
+// entries behind it — those are written when a checker posts — so discarding
+// one leaves nothing stranded in the ledger. A posted entry is reversed
+// instead, which keeps both the original and the contra on record.
+func DeleteTransaction(actor *models.User, transactionID string) error {
+	transaction, err := loadTransaction(transactionID)
+	if err != nil {
+		return err
+	}
+
+	switch transaction.Status {
+	case models.TxnPosted:
+		return Conflict("This transaction has been posted to the ledger. Reverse it instead; a posted entry is never deleted.")
+	case models.TxnReversed:
+		return Conflict("This transaction has been reversed, so there is nothing left to delete")
+	}
+	if transaction.MakerID != actor.ID {
+		return Forbidden("Only whoever captured this transaction can delete it")
+	}
+
+	if err := DB.Delete(&models.Transaction{}, "id = ?", transaction.ID).Error; err != nil {
+		return err
+	}
+
+	RecordAudit(actor, AuditModuleAccounting, "Deleted pending transaction", transaction.Reference,
+		fmt.Sprintf("%s %s Dr %s / Cr %s, discarded before posting",
+			transaction.Currency, money(transaction.Amount),
+			transaction.DebitAccount, transaction.CreditAccount))
+
+	return nil
+}
+
 // attachPortfolio resolves the portfolio a movement belongs to and, through it,
 // the client. Only a journal may stand alone.
 func attachPortfolio(transaction *models.Transaction, txnType string, input CreateTransactionInput) error {

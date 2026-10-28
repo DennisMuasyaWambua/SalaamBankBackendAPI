@@ -143,6 +143,22 @@ func UpdateTransactionHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, transaction)
 }
 
+// DeleteTransactionHandler DELETE /api/accounting/transactions/{transactionID}
+// Discards a capture raised in error, before it reaches the ledger.
+func DeleteTransactionHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	if err := services.DeleteTransaction(actor, chi.URLParam(r, "transactionID")); err != nil {
+		writeError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // PostTransactionHandler POST /api/accounting/transactions/{transactionID}/post
 func PostTransactionHandler(w http.ResponseWriter, r *http.Request) {
 	actor, err := currentUser(r)
