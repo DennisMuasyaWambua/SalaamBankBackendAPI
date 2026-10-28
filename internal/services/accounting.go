@@ -73,9 +73,9 @@ const (
 
 	// Payables & Accruals (2300 group). The three below are what a month's
 	// profit accrual carves off the gross before anything is left for the
-	// client: the manager's own profit-share, the custodian's fee with the
-	// duty and VAT charged on it, and the final withholding due to KRA. Each
-	// is cleared when the money is actually remitted out of custody.
+	// client: the manager's own profit-share, the custodian's own fee, and
+	// the final withholding due to KRA. Each is cleared when the money is
+	// actually remitted out of custody.
 	AccPayables          = "2310"
 	AccFeePayableSIBK    = "2320"
 	AccCustodyFeePayable = "2330"
@@ -374,7 +374,7 @@ var chartOfAccountsSeed = []models.LedgerAccount{
 	{Code: "2300", Name: "Payables & Accruals", Level: "GROUP", ParentCode: "2000", Type: models.AccountLiability, NormalBalance: "CR", Statement: "BS", Notes: ""},
 	{Code: "2310", Name: "Accounts Payable", Level: "ACCOUNT", ParentCode: "2300", Type: models.AccountLiability, NormalBalance: "CR", Statement: "BS", Notes: ""},
 	{Code: "2320", Name: "Fund Management Fee Payable — SIBK", Level: "ACCOUNT", ParentCode: "2300", Type: models.AccountLiability, NormalBalance: "CR", Statement: "BS", Notes: "Cleared when SIBK profit-share is transferred to SIBK Office account"},
-	{Code: "2330", Name: "Custody Fee Payable + VAT & Excise duty on custody fee", Level: "ACCOUNT", ParentCode: "2300", Type: models.AccountLiability, NormalBalance: "CR", Statement: "BS", Notes: "Paid from custody cash"},
+	{Code: "2330", Name: "Custody Fee Payable", Level: "ACCOUNT", ParentCode: "2300", Type: models.AccountLiability, NormalBalance: "CR", Statement: "BS", Notes: "Paid from custody cash"},
 	{Code: "2360", Name: "Final Withholding Tax Payable — KRA", Level: "ACCOUNT", ParentCode: "2300", Type: models.AccountLiability, NormalBalance: "CR", Statement: "BS", Notes: "Second WHT deduction, remitted from custody cash"},
 	{Code: "2370", Name: "Rent Deposits — Salaam Building", Level: "ACCOUNT", ParentCode: "2300", Type: models.AccountLiability, NormalBalance: "CR", Statement: "BS", Notes: ""},
 	{Code: "3000", Name: "EQUITY", Level: "CLASS", ParentCode: "", Type: models.AccountEquity, NormalBalance: "CR", Statement: "BS", Notes: ""},
@@ -408,7 +408,7 @@ var chartOfAccountsSeed = []models.LedgerAccount{
 	{Code: "5200", Name: "Tax & Custody Charges", Level: "GROUP", ParentCode: "5000", Type: models.AccountExpense, NormalBalance: "DR", Statement: "IS", Notes: ""},
 	{Code: "5210", Name: "Withholding Tax — at Source", Level: "ACCOUNT", ParentCode: "5200", Type: models.AccountExpense, NormalBalance: "DR", Statement: "IS", Notes: "First WHT deduction on monthly gross profit"},
 	{Code: "5220", Name: "Withholding Tax — Final", Level: "ACCOUNT", ParentCode: "5200", Type: models.AccountExpense, NormalBalance: "DR", Statement: "IS", Notes: "Second WHT deduction on monthly gross profit"},
-	{Code: "5230", Name: "Custody Fee + VAT and Excise duty on custody", Level: "ACCOUNT", ParentCode: "5200", Type: models.AccountExpense, NormalBalance: "DR", Statement: "IS", Notes: ""},
+	{Code: "5230", Name: "Custody Fee", Level: "ACCOUNT", ParentCode: "5200", Type: models.AccountExpense, NormalBalance: "DR", Statement: "IS", Notes: ""},
 	{Code: "5300", Name: "Other Expenses", Level: "GROUP", ParentCode: "5000", Type: models.AccountExpense, NormalBalance: "DR", Statement: "IS", Notes: ""},
 	{Code: "5310", Name: "Other Expenses", Level: "ACCOUNT", ParentCode: "5300", Type: models.AccountExpense, NormalBalance: "DR", Statement: "IS", Notes: ""},
 	{Code: "5320", Name: "Foreign Exchange Loss", Level: "ACCOUNT", ParentCode: "5300", Type: models.AccountExpense, NormalBalance: "DR", Statement: "IS", Notes: "New"},
@@ -436,6 +436,46 @@ func EnsureChartOfAccountsSeeded() {
 		account.CreatedAt = time.Now()
 		if err := DB.Create(&account).Error; err != nil {
 			slog.Error("Could not seed a chart-of-accounts entry", "code", account.Code, "error", err)
+		}
+	}
+}
+
+// renamedCustodyFeeAccounts is the exact old name each account carried while
+// the custody fee was grossed up with excise duty and VAT, mapped to the
+// name chartOfAccountsSeed now carries now that neither is calculated —
+// see RenameCustodyFeeAccountsOffVATAndExcise.
+var renamedCustodyFeeAccounts = map[string]string{
+	"2330": "Custody Fee Payable + VAT & Excise duty on custody fee",
+	"5230": "Custody Fee + VAT and Excise duty on custody",
+}
+
+// RenameCustodyFeeAccountsOffVATAndExcise relabels the two custody fee
+// accounts on a deployment seeded before excise duty and VAT were removed
+// from the fixed deposit schedule. EnsureChartOfAccountsSeeded never touches
+// a code that already exists, so those accounts kept their old, now
+// inaccurate names ("... + VAT & Excise duty ...") until this runs.
+//
+// Guarded by the exact old name, so it touches nothing finance has already
+// renamed by hand through the Chart of Accounts screen — a rename found
+// neither old nor new is left alone rather than overwritten, and the
+// function is a no-op every boot after the first.
+func RenameCustodyFeeAccountsOffVATAndExcise() {
+	for code, oldName := range renamedCustodyFeeAccounts {
+		newName := ""
+		for _, account := range chartOfAccountsSeed {
+			if account.Code == code {
+				newName = account.Name
+				break
+			}
+		}
+		if newName == "" {
+			continue
+		}
+		if err := DB.Model(&models.LedgerAccount{}).
+			Where("code = ? AND name = ?", code, oldName).
+			Update("name", newName).Error; err != nil {
+			slog.Error("Could not rename a custody fee account off VAT and excise",
+				"code", code, "error", err)
 		}
 	}
 }
@@ -1461,6 +1501,25 @@ func ReverseTransaction(actor *models.User, transactionID, reason string) (*mode
 		return nil, err
 	}
 
+	var reversal *models.Transaction
+	err = DB.Transaction(func(tx *gorm.DB) error {
+		reversal, err = reverseTransactionTx(tx, actor, original, reason)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	RecordAudit(actor, AuditModuleAccounting, "Reversed transaction", original.Reference, reversal.Narration)
+	return reversal, nil
+}
+
+// reverseTransactionTx is ReverseTransaction's write, run inside a caller's
+// own transaction rather than opening one of its own — so ReverseRollover
+// can back out every leg a rollover posted and restore the matured
+// placement's status in one all-or-nothing commit, rather than leaving a
+// ledger half-reversed if a later step in the undo fails.
+func reverseTransactionTx(tx *gorm.DB, actor *models.User, original *models.Transaction, reason string) (*models.Transaction, error) {
 	if original.Status != models.TxnPosted {
 		return nil, Conflict("Only a posted transaction can be reversed")
 	}
@@ -1469,7 +1528,7 @@ func ReverseTransaction(actor *models.User, transactionID, reason string) (*mode
 	}
 
 	var alreadyReversed int64
-	if err := DB.Model(&models.Transaction{}).
+	if err := tx.Model(&models.Transaction{}).
 		Where("reversal_of_id = ?", original.ID).Count(&alreadyReversed).Error; err != nil {
 		return nil, err
 	}
@@ -1483,7 +1542,7 @@ func ReverseTransaction(actor *models.User, transactionID, reason string) (*mode
 	}
 
 	now := time.Now()
-	reversal := models.Transaction{
+	reversal := &models.Transaction{
 		ID:                 uuid.NewString(),
 		Reference:          "REV-" + original.Reference,
 		TxnType:            original.TxnType,
@@ -1508,24 +1567,19 @@ func ReverseTransaction(actor *models.User, transactionID, reason string) (*mode
 		CreatedAt:     now,
 	}
 
-	err = DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Create(&reversal).Error; err != nil {
-			return err
-		}
-		if err := writeJournalPair(tx, &reversal, narrative); err != nil {
-			return err
-		}
-		// The original keeps its journal entries and is marked REVERSED, so the
-		// funds ledger and statements stop counting it while the history stands.
-		return tx.Model(&models.Transaction{}).Where("id = ?", original.ID).
-			Update("status", models.TxnReversed).Error
-	})
-	if err != nil {
+	if err := tx.Create(reversal).Error; err != nil {
 		return nil, err
 	}
-
-	RecordAudit(actor, AuditModuleAccounting, "Reversed transaction", original.Reference, narrative)
-	return &reversal, nil
+	if err := writeJournalPair(tx, reversal, narrative); err != nil {
+		return nil, err
+	}
+	// The original keeps its journal entries and is marked REVERSED, so the
+	// funds ledger and statements stop counting it while the history stands.
+	if err := tx.Model(&models.Transaction{}).Where("id = ?", original.ID).
+		Update("status", models.TxnReversed).Error; err != nil {
+		return nil, err
+	}
+	return reversal, nil
 }
 
 // writeJournalPair writes the debit and credit legs of one posted transaction.

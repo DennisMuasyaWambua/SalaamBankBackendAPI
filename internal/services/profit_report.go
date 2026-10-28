@@ -5,10 +5,10 @@ package services
 // says for each one what profit was generated, what tax and expense came off
 // it, what is left, and which placements generated it.
 //
-// None of the arithmetic lives here. Profit, withholding tax, custody fees,
-// excise duty and VAT are worked out once in fixed_deposit_profit.go, so the
-// placement screen, the investment universe and this report cannot quote
-// different figures; all this does is bucket those months and add them up.
+// None of the arithmetic lives here. Profit, withholding tax and custody
+// fees are worked out once in fixed_deposit_profit.go, so the placement
+// screen, the investment universe and this report cannot quote different
+// figures; all this does is bucket those months and add them up.
 
 import (
 	"fmt"

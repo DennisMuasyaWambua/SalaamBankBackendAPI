@@ -101,6 +101,11 @@ func main() {
 	// The firm's own chart of accounts, laid down from its Chart of Accounts
 	// workbook and thereafter retuned through the Chart of Accounts screen.
 	services.EnsureChartOfAccountsSeeded()
+	// Relabels the two custody fee accounts on a deployment seeded before
+	// excise duty and VAT were dropped from the fixed deposit schedule — a
+	// no-op everywhere else. Has to run after the seed above, which is what
+	// creates the accounts on a deployment with neither yet.
+	services.RenameCustodyFeeAccountsOffVATAndExcise()
 	// Carries any history posted before the firm's chart existed onto its
 	// real accounts — which frees the codes it was posted under (1000,
 	// 1100), so the seed runs once more to lay the firm's own Class/Group

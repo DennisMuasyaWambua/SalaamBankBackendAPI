@@ -1099,13 +1099,14 @@ paths:
         Requires `orders:read`. The profit one fixed deposit earns over its own
         term, month by month: gross profit from the principal, rate and days
         held, then withholding tax at source and as the final tax, the custody
-        fee with excise duty on it and VAT on the two together, and the net
-        split between the client and the firm. The final month of the term —
-        the one running to maturity — carries no custody fee, and so none of
-        the excise duty or VAT charged on it either; every earlier month does.
-        `terms` states the rates used, which are the firm's defaults
-        unless the placement carries its own. Refused for an order that is not
-        a fixed deposit, was rejected, or carries no start or maturity date.
+        fee, and the net split between the client and the firm. On the
+        principal basis the final month of the term — the one running to
+        maturity — carries no custody fee; on the profit basis (a custodian
+        that prices its fee on what the month itself earns) every month does,
+        that one included. `terms` states the rates used, which are the
+        firm's defaults unless the placement carries its own. Refused for an
+        order that is not a fixed deposit, was rejected, or carries no start
+        or maturity date.
       parameters:
         - name: as_of
           in: query
@@ -5100,15 +5101,14 @@ components:
           description: >-
             Per annum on the principal, charged a twelfth each month, except
             the final month of the term (the one running to maturity), which
-            is fee-exempt.
-        excise_duty_pct:
-          type: number
-          example: 20
-          description: Charged on the custody fee.
-        vat_pct:
-          type: number
-          example: 16
-          description: Charged on the custody fee plus the excise duty on it.
+            is fee-exempt — or, on the profit basis (custody_fee_basis
+            "profit"), a share of what the month itself earns, every month.
+        custody_fee_basis:
+          type: string
+          enum: [principal, profit]
+          description: >-
+            "principal" for every custodian but one; "profit" for BOA, which
+            prices its own custody fee on what the month actually earned.
         client_share_pct: { type: number, example: 80 }
         day_count_basis: { type: integer, enum: [360, 365], description: 360 for USD, 365 otherwise. }
         day_count: { type: string, enum: [exclusive, inclusive] }
@@ -5125,8 +5125,6 @@ components:
         withholding_tax: { type: number }
         final_withholding_tax: { type: number }
         custody_fee: { type: number }
-        excise_duty: { type: number }
-        vat: { type: number }
         total_expenses: { type: number }
         net_distributable: { type: number }
         client_share: { type: number }

@@ -677,6 +677,11 @@ func registerOrderRoutes(r chi.Router) {
 		// authority as raising one in the first place.
 		r.With(auth.RequirePermission(services.PermOrdersCreate)).
 			Post("/{orderID}/rollover", handlers.RolloverOrderHandler)
+		// Stricter than raising a rollover: it reverses ledger postings and
+		// deletes the successor outright, the same authority DeleteOrder
+		// itself demands.
+		r.With(auth.RequirePermission(services.PermOrdersApprove)).
+			Post("/{orderID}/reverse-rollover", handlers.ReverseRolloverHandler)
 		r.With(auth.RequirePermission(services.PermOrdersCreate)).
 			Post("/{orderID}/liquidate", handlers.LiquidateOrderHandler)
 		// Crediting what a fixed deposit has earned so far, without closing

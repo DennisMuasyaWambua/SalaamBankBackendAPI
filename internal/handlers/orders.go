@@ -123,6 +123,22 @@ func RolloverOrderHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, successor)
 }
 
+// ReverseRolloverHandler POST /api/orders/{orderID}/reverse-rollover
+// orderID is the successor the rollover produced, not the matured leg.
+func ReverseRolloverHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	if err := services.ReverseRollover(r.Context(), actor, chi.URLParam(r, "orderID")); err != nil {
+		writeError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // LiquidateOrderHandler POST /api/orders/{orderID}/liquidate
 func LiquidateOrderHandler(w http.ResponseWriter, r *http.Request) {
 	actor, err := currentUser(r)

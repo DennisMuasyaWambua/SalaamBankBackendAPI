@@ -18,8 +18,8 @@ package services
 //	  Cr Investment Income     the gross the investment earned
 //	Dr Withholding Tax Final   the second deduction, due to KRA
 //	  Cr Final WHT Payable
-//	Dr Custody Fee             the custodian's fee with the excise duty and
-//	  Cr Custody Fee Payable   the VAT charged on it
+//	Dr Custody Fee             the custodian's own fee
+//	  Cr Custody Fee Payable
 //	Dr Management Fee          the manager's share of what is left
 //	  Cr Fee Payable — SIBK
 //

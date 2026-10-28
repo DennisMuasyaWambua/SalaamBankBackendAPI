@@ -137,13 +137,11 @@ func TestBuildProfitMonthsDeductionsAndSharing(t *testing.T) {
 		{"withholding at source", january.WithholdingTax, 531.25},
 		{"final withholding", january.FinalWithholdingTax, 531.25},
 		{"custody fee", january.CustodyFee, 83.33},
-		{"excise on the fee", january.ExciseDuty, 16.67},
-		{"VAT on the fee plus its excise", january.VAT, 16.00},
 		{"amount receivable", january.AmountReceivable, 3010.42},
-		{"total expenses", january.TotalExpenses, 1178.50},
-		{"net distributable", january.NetDistributable, 2363.17},
-		{"client share", january.ClientShare, 1890.54},
-		{"firm share", january.FirmShare, 472.63},
+		{"total expenses", january.TotalExpenses, 1145.83},
+		{"net distributable", january.NetDistributable, 2395.84},
+		{"client share", january.ClientShare, 1916.67},
+		{"firm share", january.FirmShare, 479.17},
 	} {
 		if check.got != check.want {
 			t.Errorf("January %s = %.2f, want %.2f", check.name, check.got, check.want)
@@ -156,10 +154,9 @@ func TestBuildProfitMonthsDeductionsAndSharing(t *testing.T) {
 
 // AmountReceivable is what the bank actually pays into custody — gross less
 // only the withholding deducted at source. It is not what NetDistributable
-// would read if WithholdingTaxPct were the only rate set: the custody fee,
-// excise, VAT and final withholding are the firm's own downstream expenses,
-// settled separately, and must never reduce the cash the bank itself pays
-// out.
+// would read if WithholdingTaxPct were the only rate set: the custody fee
+// and final withholding are the firm's own downstream expenses, settled
+// separately, and must never reduce the cash the bank itself pays out.
 func TestAmountReceivableIsGrossLessOnlyTheWithholdingAtSource(t *testing.T) {
 	january := exampleMonths(t)[0]
 	want := round2(january.GrossProfit - january.WithholdingTax)
@@ -187,21 +184,6 @@ func TestAmountReceivableIsUnaffectedByTheFirmsOwnExpenses(t *testing.T) {
 	}
 	if before.NetDistributable == after.NetDistributable {
 		t.Error("the custody fee change should have moved net distributable, as a control on the fixture itself")
-	}
-}
-
-// VAT is charged on the custody fee and the excise duty on it together, not
-// on the fee alone — so it is more than the fee times the VAT rate.
-func TestBuildProfitMonthsChargesVATOnTheFeePlusItsExcise(t *testing.T) {
-	january := exampleMonths(t)[0]
-	terms := defaultProfitScheduleTerms("USD", "")
-	want := round2((january.CustodyFee + january.ExciseDuty) * terms.VATPct / 100)
-	if january.VAT != want {
-		t.Errorf("VAT = %.2f, want %.2f — (fee %.2f + excise %.2f) at %g%%",
-			january.VAT, want, january.CustodyFee, january.ExciseDuty, terms.VATPct)
-	}
-	if feeOnly := round2(january.CustodyFee * terms.VATPct / 100); january.VAT == feeOnly {
-		t.Error("VAT was charged on the custody fee alone, leaving the excise duty out of its base")
 	}
 }
 
@@ -259,26 +241,15 @@ func TestBuildProfitMonthsChargesBOAOnASingleMonthPlacement(t *testing.T) {
 	}
 }
 
-// Waiving the final month's custody fee waives the excise and VAT charged on
-// it too — both are computed from the fee, so an exempt fee of 0 leaves
-// nothing for either to be charged on.
-func TestBuildProfitMonthsFinalMonthCarriesNoFeeExciseOrVAT(t *testing.T) {
+// The final month's exemption is the custody fee's alone — withholding tax
+// is charged on gross profit, not on the fee, so the final month still
+// carries it even though its custody fee is nil.
+func TestBuildProfitMonthsFinalMonthCarriesNoFeeButStillWithholds(t *testing.T) {
 	months := exampleMonths(t)
 	last := months[len(months)-1]
-	for _, check := range []struct {
-		name string
-		got  float64
-	}{
-		{"custody fee", last.CustodyFee},
-		{"excise duty", last.ExciseDuty},
-		{"VAT", last.VAT},
-	} {
-		if check.got != 0 {
-			t.Errorf("final month %s = %.2f, want 0", check.name, check.got)
-		}
+	if last.CustodyFee != 0 {
+		t.Errorf("final month custody fee = %.2f, want 0", last.CustodyFee)
 	}
-	// Withholding tax is charged on gross profit, not on the fee, so the
-	// final month still carries it.
 	if last.WithholdingTax == 0 {
 		t.Error("final month withholding tax = 0 — should still be charged on gross profit")
 	}
@@ -359,22 +330,22 @@ func TestTermsForTakesThePlacementsOwnRatesOverTheFirmDefaults(t *testing.T) {
 		t.Error("a placement carrying its own terms must be reported as overridden")
 	}
 	// Untouched keys stay on the firm's terms.
-	if terms.VATPct != DefaultVATPct {
-		t.Errorf("VAT = %v, want the firm default %v", terms.VATPct, DefaultVATPct)
+	if terms.WithholdingTaxPct != DefaultWithholdingTaxPct {
+		t.Errorf("withholding = %v, want the firm default %v", terms.WithholdingTaxPct, DefaultWithholdingTaxPct)
 	}
 }
 
 func TestTermsForIgnoresAFigureItCannotUse(t *testing.T) {
 	terms := termsFor("KES", "", models.OrderDetails{
-		detailClientSharePct: "one hundred and ten",
-		detailVATPct:         "160",
-		detailCustodyFeePct:  "",
+		detailClientSharePct:    "one hundred and ten",
+		detailWithholdingTaxPct: "160",
+		detailCustodyFeePct:     "",
 	})
 	if terms.ClientSharePct != DefaultClientSharePct {
 		t.Errorf("unparseable share applied: %v", terms.ClientSharePct)
 	}
-	if terms.VATPct != DefaultVATPct {
-		t.Errorf("out-of-range VAT applied: %v", terms.VATPct)
+	if terms.WithholdingTaxPct != DefaultWithholdingTaxPct {
+		t.Errorf("out-of-range withholding applied: %v", terms.WithholdingTaxPct)
 	}
 	if terms.Overridden {
 		t.Error("nothing usable was supplied, so the schedule is on the firm's terms")

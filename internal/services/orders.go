@@ -460,6 +460,114 @@ func RolloverOrder(actor *models.User, orderID string, input RolloverInput) (*mo
 	return successor, nil
 }
 
+// ReverseRollover undoes a rollover raised in error — the wrong successor,
+// the wrong date, a placement that should have been liquidated instead. It
+// is RolloverOrder run backwards: every posting the matured leg earned at
+// the moment of the rollover is reversed with a contra entry, its status
+// goes back to Approved, and the successor it was rolled into is removed —
+// never edited or deleted the way RolloverOrder itself never rewrites the
+// matured leg's own figures.
+//
+// Pass the successor's own order id — the placement the rollover produced,
+// not the one it matured. Refused once the successor carries history of its
+// own: a posting against it, or a further rollover raised from it. Undoing
+// the original rollover at that point would strand whatever came after it,
+// so the desk is pointed at liquidating or rolling over again instead —
+// the same choice DeleteOrder offers an order a posting has reached.
+func ReverseRollover(ctx context.Context, actor *models.User, successorOrderID string) error {
+	successor, err := getOrder(successorOrderID)
+	if err != nil {
+		return err
+	}
+	if successor.RolloverOfID == nil {
+		return BadRequest("This placement is not the result of a rollover, so there is nothing to reverse")
+	}
+
+	predecessor, err := getOrder(*successor.RolloverOfID)
+	if err != nil {
+		return err
+	}
+	if predecessor.Status != OrderRolledOver {
+		return Conflict("The placement this was rolled over from is not marked as rolled over")
+	}
+
+	var successorPostings int64
+	if err := DB.Model(&models.Transaction{}).Where("order_id = ?", successor.ID).
+		Count(&successorPostings).Error; err != nil {
+		return err
+	}
+	if successorPostings > 0 {
+		return Conflict("This placement already has money posted against it in the ledger, so the rollover that raised it can no longer be undone")
+	}
+
+	var furtherRollover int64
+	if err := DB.Model(&models.Order{}).Where("rollover_of_id = ?", successor.ID).
+		Count(&furtherRollover).Error; err != nil {
+		return err
+	}
+	if furtherRollover > 0 {
+		return Conflict("This placement has itself been rolled over into another one. Reverse that rollover first.")
+	}
+
+	// Everything the rollover posted against the matured leg — the accrual
+	// legs and the catch-up profit receipt — all carrying its own order id,
+	// the same way every placement's postings do.
+	var transactions []models.Transaction
+	if err := DB.Where("order_id = ? AND status = ?", predecessor.ID, models.TxnPosted).
+		Find(&transactions).Error; err != nil {
+		return err
+	}
+
+	reason := fmt.Sprintf("Reversal of the rollover into %s", placementLabel(*successor))
+	err = DB.Transaction(func(tx *gorm.DB) error {
+		var profitReceivedReversed float64
+		for i := range transactions {
+			if _, err := reverseTransactionTx(tx, actor, &transactions[i], reason); err != nil {
+				return err
+			}
+			// The catch-up profit receipt is the one leg that also moved the
+			// placement's own running totals — profit_received_to_date and the
+			// portfolio's placement amount — rather than only the ledger, so
+			// those two are put back alongside the contra entry rather than
+			// left to disagree with it.
+			if transactions[i].TxnType == models.TxnTypeProfitReceived {
+				profitReceivedReversed += transactions[i].Amount
+			}
+		}
+
+		if err := tx.Model(&models.Order{}).Where("id = ?", predecessor.ID).
+			Update("status", OrderApproved).Error; err != nil {
+			return err
+		}
+		if profitReceivedReversed > 0 {
+			if err := tx.Model(&models.Order{}).Where("id = ?", predecessor.ID).
+				Update("profit_received_to_date",
+					gorm.Expr("profit_received_to_date - ?", round2(profitReceivedReversed))).Error; err != nil {
+				return err
+			}
+			if err := reversePortfolioCashCredit(tx, actor, predecessor.PortfolioID,
+				profitReceivedReversed, predecessor.Currency, reason); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+
+	// The successor itself was never posted against — checked above — so it
+	// is removed outright rather than rejected, the same rule DeleteOrder
+	// applies to any other order with nothing in the ledger behind it.
+	if err := DeleteOrder(ctx, actor, successor.ID); err != nil {
+		return err
+	}
+
+	RecordAudit(actor, AuditModuleOrders, "Reversed rollover", placementLabel(*predecessor),
+		fmt.Sprintf("Rollover into %s undone; placement restored to Approved", placementLabel(*successor)))
+	return nil
+}
+
 // LiquidateOrder cashes out a fixed-deposit placement, before or at its own
 // maturity: the placement is closed with nothing to replace it, so what it
 // held joins the portfolio's cash rather than staying invested — Cash is
@@ -665,6 +773,39 @@ func creditPortfolioCash(tx *gorm.DB, actor *models.User, portfolioID string, am
 
 	RecordAudit(actor, AuditModulePortfolios, "Credited profit to custody", portfolio.Name,
 		fmt.Sprintf("%.2f %s added to the placement amount — %s", credited, portfolio.Currency, detail))
+	return nil
+}
+
+// reversePortfolioCashCredit undoes creditPortfolioCash's own write — the
+// mirror ReverseRollover needs when the rollover it is undoing pushed
+// profit into the portfolio's placement amount. Converted at today's rate,
+// the same way the original credit was: an undo run the same day it was
+// posted lands on exactly the figure it reverses, and one left longer
+// drifts by whatever the rate has moved since, which is the same
+// approximation every other FX conversion in this file carries.
+func reversePortfolioCashCredit(tx *gorm.DB, actor *models.User, portfolioID string, amount float64, currency, detail string) error {
+	if amount <= 0 {
+		return nil
+	}
+
+	var portfolio models.Portfolio
+	if err := tx.Select("id, name, currency").Where("id = ?", portfolioID).First(&portfolio).Error; err != nil {
+		return err
+	}
+
+	rates, err := kesRates()
+	if err != nil {
+		return err
+	}
+	debited := round2(convertCurrency(amount, currency, portfolio.Currency, rates))
+
+	if err := tx.Model(&models.Portfolio{}).Where("id = ?", portfolioID).
+		Update("placement_amount", gorm.Expr("placement_amount - ?", debited)).Error; err != nil {
+		return err
+	}
+
+	RecordAudit(actor, AuditModulePortfolios, "Reversed profit credited to custody", portfolio.Name,
+		fmt.Sprintf("%.2f %s removed from the placement amount — %s", debited, portfolio.Currency, detail))
 	return nil
 }
 

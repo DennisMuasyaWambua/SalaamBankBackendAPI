@@ -741,8 +741,8 @@ func TestFacilityPayoffSettlesEverythingStillOwing(t *testing.T) {
 }
 
 // A facility accrues through the same path a deposit does, so its profit has
-// to arrive in the shape that path reads: no withholding and no VAT or
-// excise, which a facility does not carry, but a custody fee, which it does.
+// to arrive in the shape that path reads: no withholding, which a facility
+// does not carry, but a custody fee, which it does.
 func TestFacilityAccruesWithCustodyFeeButNoTax(t *testing.T) {
 	repayment := exampleFacility(t)[0]
 	figures := repayment.figuresFor()
@@ -751,9 +751,8 @@ func TestFacilityAccruesWithCustodyFeeButNoTax(t *testing.T) {
 		t.Errorf("gross %.2f / receivable %.2f, want both at the profit %.2f",
 			figures.GrossProfit, figures.AmountReceivable, repayment.Profit)
 	}
-	if figures.WithholdingTax != 0 || figures.FinalWithholdingTax != 0 ||
-		figures.VAT != 0 || figures.ExciseDuty != 0 {
-		t.Error("a facility carries no withholding, VAT or excise duty")
+	if figures.WithholdingTax != 0 || figures.FinalWithholdingTax != 0 {
+		t.Error("a facility carries no withholding")
 	}
 	if figures.CustodyFee != repayment.CustodyFee {
 		t.Errorf("custody fee carried = %.2f, want %.2f", figures.CustodyFee, repayment.CustodyFee)
