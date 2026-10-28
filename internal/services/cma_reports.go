@@ -76,31 +76,88 @@ var liquidCurrentAssetLabels = map[string]bool{
 	"short term deposits":  true,
 }
 
-// cmaFeeIncomeAccountPrefix is the chart-of-accounts group this system can
-// actually source "Fund Management Fees" from with confidence: 4800, SIBK's
-// own fee income across every class it manages. Every other CMA line — the
-// firm's own payroll, PPE, share capital, lease liabilities and so on — has
-// no account in this ledger at all, so it stays a manual entry; see
-// models/cma_report.go.
-const cmaFeeIncomeAccountPrefix = "48"
-
-// fundManagementFeesForPeriod totals this ledger's own SIBK fee income for
-// the calendar month periodEnd falls in. Errors are swallowed to zero: a
-// ledger that cannot be read yet must not block a report being drafted, only
-// leave the one line it would have seeded blank for the preparer to fill in.
-func fundManagementFeesForPeriod(periodEnd time.Time) float64 {
-	from := time.Date(periodEnd.Year(), periodEnd.Month(), 1, 0, 0, 0, 0, time.UTC).Format(dateLayout)
-	report, err := BuildProfitAndLoss(from, periodEnd.Format(dateLayout))
-	if err != nil {
-		return 0
+// systemSourcedCMALines is every CMA line this system can state with
+// confidence rather than ask a preparer to type — keyed by the exact label
+// cmaDefaultLines carries, so CreateCMAReport can seed them and
+// UpdateCMAReport can recompute and re-assert them on every save, the
+// preparer's own figure for either one discarded rather than kept.
+//
+// Only two lines qualify today. Every other one — payroll, PPE, share
+// capital movements, lease liabilities, trade receivables and the rest —
+// has no account anywhere in this ledger: it tracks client funds and the
+// firm's own fee income, not SIBK's full corporate books, so those stay
+// genuinely manual. See models/cma_report.go.
+func systemSourcedCMALines(periodEnd time.Time) map[string]float64 {
+	return map[string]float64{
+		"Fund Management Fees": sibkFeeIncomeForPeriod(periodEnd),
+		"Company Bank Account": sibkHouseCashAsAt(periodEnd),
 	}
-	total := 0.0
-	for _, row := range report.Income {
-		if strings.HasPrefix(row.Code, cmaFeeIncomeAccountPrefix) {
-			total += row.Amount
+}
+
+// formatSystemLineSeed states what a report's system-sourced lines came to,
+// labels in a fixed order so the same report always audits identically
+// rather than however a map happened to range this time.
+func formatSystemLineSeed(systemLines map[string]float64) string {
+	order := []string{"Fund Management Fees", "Company Bank Account"}
+	parts := make([]string, 0, len(order))
+	for _, label := range order {
+		if amount, ok := systemLines[label]; ok {
+			parts = append(parts, fmt.Sprintf("%s %.2f", label, amount))
 		}
 	}
+	return strings.Join(parts, "; ")
+}
+
+// sibkFeeIncomeForPeriod is what SIBK actually earned in management fees —
+// across every asset class it manages, Wakala, private financing, rental,
+// sukuk and special fund alike — in the calendar month periodEnd falls in.
+//
+// Read off Fund Management Fee Payable — SIBK (2320), the account every
+// class's accrual credits with the firm's own share the moment profit is
+// recognised (see accrualLegsFor), rather than off the 4800 group the
+// chart carries one mirror income account per class under: nothing in this
+// system ever actually posts to those — there is no step that sweeps 2320
+// into them — so reading "48"-prefixed income the way the trial balance
+// reads any other income account would silently report every period's true
+// fee income as zero. 2320 is where the money genuinely lands, which is
+// why the firm's own SIBK Statement (services/period_statements.go) is
+// built from the same account.
+//
+// Errors are swallowed to zero: a ledger that cannot be read yet must not
+// block a report being drafted, only leave the figure blank until it can.
+func sibkFeeIncomeForPeriod(periodEnd time.Time) float64 {
+	from := time.Date(periodEnd.Year(), periodEnd.Month(), 1, 0, 0, 0, 0, time.UTC).Format(dateLayout)
+	var total float64
+	if err := DB.Model(&models.JournalEntry{}).
+		Where("account_code = ? AND side = ? AND entry_date >= ? AND entry_date <= ?",
+			AccFeePayableSIBK, models.SideCredit, from, periodEnd.Format(dateLayout)).
+		Select("COALESCE(SUM(amount), 0)").Scan(&total).Error; err != nil {
+		return 0
+	}
 	return round2(total)
+}
+
+// sibkHouseCashAsAt is the balance of SIBK's own operating cash account
+// (1190) — the firm's house account, separate from any client's custody
+// cash — as at periodEnd. The nearest thing this ledger carries to "Company
+// Bank Account" on the firm's own statement of financial position: real
+// money, on a real account, genuinely tracked here, rather than a figure
+// with nowhere in the chart to come from.
+func sibkHouseCashAsAt(periodEnd time.Time) float64 {
+	var debit, credit float64
+	if err := DB.Model(&models.JournalEntry{}).
+		Where("account_code = ? AND side = ? AND entry_date <= ?",
+			AccCashHouse, models.SideDebit, periodEnd.Format(dateLayout)).
+		Select("COALESCE(SUM(amount), 0)").Scan(&debit).Error; err != nil {
+		return 0
+	}
+	if err := DB.Model(&models.JournalEntry{}).
+		Where("account_code = ? AND side = ? AND entry_date <= ?",
+			AccCashHouse, models.SideCredit, periodEnd.Format(dateLayout)).
+		Select("COALESCE(SUM(amount), 0)").Scan(&credit).Error; err != nil {
+		return 0
+	}
+	return round2(debit - credit)
 }
 
 // CreateCMAReportInput is what starts a new period's return.
@@ -164,18 +221,19 @@ func CreateCMAReport(actor *models.User, input CreateCMAReportInput) (*models.CM
 		Status:                  models.CMAReportDraft,
 	}
 
-	feeIncome := fundManagementFeesForPeriod(periodEnd)
+	systemLines := systemSourcedCMALines(periodEnd)
 	lines := make([]models.CMAReportLine, 0, len(cmaDefaultLines))
 	for i, defaultLine := range cmaDefaultLines {
-		amount := 0.0
-		if defaultLine.Section == models.CMALineIncome && defaultLine.Label == "Fund Management Fees" {
-			amount = feeIncome
-		}
-		lines = append(lines, models.CMAReportLine{
+		line := models.CMAReportLine{
 			ID: uuid.NewString(), ReportID: report.ID,
 			Section: defaultLine.Section, Label: defaultLine.Label,
-			Amount: amount, SortOrder: i,
-		})
+			Source: models.CMALineSourceManual, SortOrder: i,
+		}
+		if amount, ok := systemLines[defaultLine.Label]; ok {
+			line.Amount = amount
+			line.Source = models.CMALineSourceSystem
+		}
+		lines = append(lines, line)
 	}
 
 	err = DB.Transaction(func(tx *gorm.DB) error {
@@ -190,7 +248,7 @@ func CreateCMAReport(actor *models.User, input CreateCMAReportInput) (*models.CM
 	report.Lines = lines
 
 	RecordAudit(actor, AuditModuleReports, "Opened CMA report", report.PeriodEnd,
-		fmt.Sprintf("Draft, Fund Management Fees seeded at %.2f from the ledger", feeIncome))
+		fmt.Sprintf("Draft, %d line(s) seeded from the ledger: %s", len(systemLines), formatSystemLineSeed(systemLines)))
 	return &report, nil
 }
 
@@ -256,9 +314,20 @@ func UpdateCMAReport(actor *models.User, id string, input UpdateCMAReportInput) 
 		report.OpeningRetainedEarnings = round2(*input.OpeningRetainedEarnings)
 	}
 
+	// Recomputed on every save, whether or not this call touches the lines
+	// at all: the ledger a system line reads moves on its own, and a draft
+	// left open across several postings must read today's figure each time
+	// it is saved, not whatever it happened to read when it was opened.
+	periodEnd, err := time.Parse(dateLayout, normaliseDate(report.PeriodEnd))
+	if err != nil {
+		return nil, err
+	}
+	systemLines := systemSourcedCMALines(periodEnd)
+
 	var lines []models.CMAReportLine
 	if input.Lines != nil {
-		lines = make([]models.CMAReportLine, 0, len(input.Lines))
+		lines = make([]models.CMAReportLine, 0, len(input.Lines)+len(systemLines))
+		seen := map[string]bool{}
 		for i, line := range input.Lines {
 			section := strings.ToUpper(strings.TrimSpace(line.Section))
 			if !cmaLineSections[section] {
@@ -268,9 +337,35 @@ func UpdateCMAReport(actor *models.User, id string, input UpdateCMAReportInput) 
 			if label == "" {
 				return nil, BadRequest("Every CMA report line needs a label")
 			}
+			entry := models.CMAReportLine{
+				ID: uuid.NewString(), ReportID: report.ID,
+				Section: section, Label: label, Amount: round2(line.Amount),
+				Source: models.CMALineSourceManual, SortOrder: i,
+			}
+			// A system-sourced line keeps the ledger's own figure, whatever
+			// amount the submitted form carried for it — the distinction only
+			// means something if it cannot be typed over.
+			if amount, ok := systemLines[label]; ok {
+				entry.Amount = amount
+				entry.Source = models.CMALineSourceSystem
+				seen[label] = true
+			}
+			lines = append(lines, entry)
+		}
+		// A system line the submitted form dropped — deliberately or by a
+		// stale copy of the draft — is put back rather than let the report
+		// file without a figure the ledger can state. Appended after
+		// whatever was submitted, not re-sorted to cmaDefaultLines' own
+		// position, so the rest of an existing report's order is left alone.
+		for _, defaultLine := range cmaDefaultLines {
+			amount, isSystem := systemLines[defaultLine.Label]
+			if !isSystem || seen[defaultLine.Label] {
+				continue
+			}
 			lines = append(lines, models.CMAReportLine{
 				ID: uuid.NewString(), ReportID: report.ID,
-				Section: section, Label: label, Amount: round2(line.Amount), SortOrder: i,
+				Section: defaultLine.Section, Label: defaultLine.Label,
+				Amount: amount, Source: models.CMALineSourceSystem, SortOrder: len(lines),
 			})
 		}
 	}
@@ -279,13 +374,22 @@ func UpdateCMAReport(actor *models.User, id string, input UpdateCMAReportInput) 
 		if err := tx.Omit("Lines").Save(report).Error; err != nil {
 			return err
 		}
-		if lines == nil {
-			return nil
+		if lines != nil {
+			if err := tx.Where("report_id = ?", report.ID).Delete(&models.CMAReportLine{}).Error; err != nil {
+				return err
+			}
+			return tx.Create(&lines).Error
 		}
-		if err := tx.Where("report_id = ?", report.ID).Delete(&models.CMAReportLine{}).Error; err != nil {
-			return err
+		// Lines were not touched this save, but a system line's figure is
+		// refreshed regardless — see the comment above systemLines.
+		for label, amount := range systemLines {
+			if err := tx.Model(&models.CMAReportLine{}).
+				Where("report_id = ? AND label = ?", report.ID, label).
+				Updates(map[string]any{"amount": amount, "source": models.CMALineSourceSystem}).Error; err != nil {
+				return err
+			}
 		}
-		return tx.Create(&lines).Error
+		return nil
 	})
 	if err != nil {
 		return nil, err

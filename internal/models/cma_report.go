@@ -16,6 +16,16 @@ const (
 	CMAReportApproved = "APPROVED"
 )
 
+// How one line's Amount was arrived at. A System line is recomputed from the
+// ledger on every open and every save — see services/cma_reports.go's
+// systemSourcedCMALines — and the preparer cannot type over it; a Manual one
+// is theirs to state, the same as every line was before the ledger could
+// source any of them.
+const (
+	CMALineSourceSystem = "SYSTEM"
+	CMALineSourceManual = "MANUAL"
+)
+
 // The sections a report's lines are grouped into — each the free list of
 // label/amount rows the attached template itself varies period to period
 // (a line sitting at zero is simply dropped rather than kept).
@@ -33,12 +43,15 @@ const (
 // template prints it — an expense negative, for instance — so a renderer
 // never has to re-sign a stored figure.
 type CMAReportLine struct {
-	ID        string  `gorm:"type:char(36);primaryKey" json:"id"`
-	ReportID  string  `gorm:"type:char(36);not null;index" json:"report_id"`
-	Section   string  `gorm:"size:30;not null" json:"section"`
-	Label     string  `gorm:"size:160;not null" json:"label"`
-	Amount    float64 `gorm:"type:decimal(18,2);not null;default:0" json:"amount"`
-	SortOrder int     `json:"sort_order"`
+	ID       string  `gorm:"type:char(36);primaryKey" json:"id"`
+	ReportID string  `gorm:"type:char(36);not null;index" json:"report_id"`
+	Section  string  `gorm:"size:30;not null" json:"section"`
+	Label    string  `gorm:"size:160;not null" json:"label"`
+	Amount   float64 `gorm:"type:decimal(18,2);not null;default:0" json:"amount"`
+	// CMALineSourceSystem or CMALineSourceManual. Blank reads as Manual — a
+	// report filed before this existed carried nothing but manual entry.
+	Source    string `gorm:"size:10;not null;default:'MANUAL'" json:"source"`
+	SortOrder int    `json:"sort_order"`
 }
 
 // CMAReport is one period end's return, compared against the one before it.
