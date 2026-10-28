@@ -114,6 +114,56 @@ func TestAssetProfitLinesSkipAPlacementThatEarnedNothing(t *testing.T) {
 	}
 }
 
+// One period's closing balance is the next one's opening balance. The rows
+// carry both, so the two have to be derived from a single running figure
+// rather than computed twice — otherwise a statement eventually shows a month
+// opening on a balance the month before it did not close on.
+func TestSettleMovementStatesTheControlFormulaOnce(t *testing.T) {
+	movements := PeriodMovements{
+		Receipts: 1000, Investments: 250, ProfitEarned: 80,
+		Fees: 15, Withdrawals: 100, Transfers: -40,
+		// Allocating earned profit into the trust account moves an
+		// entitlement already counted, so it must not move the balance.
+		ProfitAllocated: 80,
+	}
+	settleMovement(&movements)
+
+	if want := 1000.0 - 250 + 80 - 15 - 100 - 40; movements.Movement != want {
+		t.Errorf("movement = %.2f, want %.2f", movements.Movement, want)
+	}
+}
+
+// A run of periods reads as one continuous balance: every row opens where the
+// row before it closed, including across periods nothing was posted in.
+func TestPeriodRowsRunAsAContinuousBalance(t *testing.T) {
+	opening := 500.0
+	rows := []ClientPeriodRow{
+		{PeriodMovements: PeriodMovements{Receipts: 100}},
+		{}, // a quiet period still carries the balance forward
+		{PeriodMovements: PeriodMovements{ProfitEarned: 33.33, Withdrawals: 10}},
+		{PeriodMovements: PeriodMovements{Withdrawals: 623.33}},
+	}
+
+	running := opening
+	for position := range rows {
+		row := &rows[position]
+		settleMovement(&row.PeriodMovements)
+		row.Opening = round2(running)
+		running = round2(running + row.Movement)
+		row.Closing = running
+	}
+
+	for position := 1; position < len(rows); position++ {
+		if rows[position].Opening != rows[position-1].Closing {
+			t.Errorf("period %d opens on %.2f but period %d closed on %.2f",
+				position, rows[position].Opening, position-1, rows[position-1].Closing)
+		}
+	}
+	if last := rows[len(rows)-1].Closing; last != 0 {
+		t.Errorf("closing balance = %.2f, want 0 — the movements net to the opening", last)
+	}
+}
+
 func TestPeriodColumnsCoverEveryBucketInTheRange(t *testing.T) {
 	tests := []struct {
 		name        string

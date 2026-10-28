@@ -120,6 +120,29 @@ func CreateTransactionHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, transaction)
 }
 
+// UpdateTransactionHandler PATCH /api/accounting/transactions/{transactionID}
+// Corrects a capture that has not reached the ledger yet.
+func UpdateTransactionHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	var input services.CreateTransactionInput
+	if err := decode(r, &input); err != nil {
+		writeError(w, err)
+		return
+	}
+
+	transaction, err := services.UpdateTransaction(actor, chi.URLParam(r, "transactionID"), input)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, transaction)
+}
+
 // PostTransactionHandler POST /api/accounting/transactions/{transactionID}/post
 func PostTransactionHandler(w http.ResponseWriter, r *http.Request) {
 	actor, err := currentUser(r)

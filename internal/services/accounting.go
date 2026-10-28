@@ -1103,6 +1103,105 @@ func CreateTransaction(actor *models.User, input CreateTransactionInput) (*model
 	return &transaction, nil
 }
 
+// UpdateTransaction corrects a capture that has not been posted yet.
+//
+// Only while it is pending, and only by the maker who captured it. Once a
+// checker has posted it the entry is in the ledger and the ledger is never
+// rewritten — a posted entry is corrected by reversing it, which leaves both
+// the original and the contra on record. And a capture is the maker's own: a
+// checker who could edit what they are about to approve would be both halves
+// of the separation the posting rule exists to enforce.
+//
+// Everything is re-derived from the input rather than patched field by field,
+// so an edit that changes the type or the portfolio cannot leave the accounts
+// or the counter-portfolio of the old one behind.
+func UpdateTransaction(actor *models.User, transactionID string, input CreateTransactionInput) (*models.Transaction, error) {
+	existing, err := loadTransaction(transactionID)
+	if err != nil {
+		return nil, err
+	}
+
+	switch existing.Status {
+	case models.TxnPosted:
+		return nil, Conflict("This transaction has been posted to the ledger. Reverse it instead; a posted entry is never edited.")
+	case models.TxnReversed:
+		return nil, Conflict("This transaction has been reversed, so it can no longer be edited")
+	}
+	if existing.MakerID != actor.ID {
+		return nil, Forbidden("Only whoever captured this transaction can edit it")
+	}
+
+	txnType := strings.ToUpper(strings.TrimSpace(input.TxnType))
+	rule, known := postingRules[txnType]
+	if !known {
+		return nil, BadRequest("Transaction type must be one of RECEIPT, INVESTMENT, PROFIT, PROFIT_RECEIVED, FEE, WITHDRAWAL, TRANSFER or JOURNAL")
+	}
+	if input.Amount <= 0 {
+		return nil, BadRequest("Amount must be greater than zero")
+	}
+
+	txnDate, err := requiredDate(input.TxnDate)
+	if err != nil {
+		return nil, err
+	}
+
+	fxRate := input.FXRate
+	if fxRate == 0 {
+		fxRate = 1
+	}
+	if fxRate < 0 {
+		return nil, BadRequest("FX rate cannot be negative")
+	}
+
+	currency := strings.ToUpper(strings.TrimSpace(input.Currency))
+	if currency == "" {
+		currency = baseCurrency
+	}
+
+	updated := models.Transaction{
+		ID:          existing.ID,
+		TxnType:     txnType,
+		TxnDate:     txnDate,
+		Currency:    currency,
+		Amount:      input.Amount,
+		FXRate:      fxRate,
+		BaseAmount:  round2(input.Amount * fxRate),
+		Narration:   strings.TrimSpace(input.Narration),
+		DocumentURL: strings.TrimSpace(input.DocumentURL),
+		Status:      models.TxnPending,
+		MakerID:     existing.MakerID,
+		CreatedAt:   existing.CreatedAt,
+	}
+
+	if err := attachPortfolio(&updated, txnType, input); err != nil {
+		return nil, err
+	}
+	if err := attachOrder(&updated, input.OrderID); err != nil {
+		return nil, err
+	}
+	if err := resolveAccounts(&updated, txnType, rule, input); err != nil {
+		return nil, err
+	}
+
+	// The reference is what the capture is known by; a blank one on the way
+	// in keeps the reference it already carries rather than minting another.
+	updated.Reference = strings.TrimSpace(input.Reference)
+	if updated.Reference == "" {
+		updated.Reference = existing.Reference
+	}
+
+	if err := DB.Save(&updated).Error; err != nil {
+		return nil, err
+	}
+
+	RecordAudit(actor, AuditModuleAccounting, "Edited pending transaction", updated.Reference,
+		fmt.Sprintf("Was %s %s Dr %s / Cr %s; now %s %s Dr %s / Cr %s",
+			existing.Currency, money(existing.Amount), existing.DebitAccount, existing.CreditAccount,
+			updated.Currency, money(updated.Amount), updated.DebitAccount, updated.CreditAccount))
+
+	return &updated, nil
+}
+
 // attachPortfolio resolves the portfolio a movement belongs to and, through it,
 // the client. Only a journal may stand alone.
 func attachPortfolio(transaction *models.Transaction, txnType string, input CreateTransactionInput) error {

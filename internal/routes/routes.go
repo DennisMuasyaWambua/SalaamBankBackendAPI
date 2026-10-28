@@ -124,6 +124,9 @@ func registerAccountingRoutes(r chi.Router) {
 
 		r.With(read).Get("/transactions", handlers.ListTransactionsHandler)
 		r.With(write).Post("/transactions", handlers.CreateTransactionHandler)
+		// Editing is the maker's own correction before anything reaches the
+		// ledger; the service refuses once a checker has posted it.
+		r.With(write).Patch("/transactions/{transactionID}", handlers.UpdateTransactionHandler)
 		r.With(post).Post("/transactions/{transactionID}/post", handlers.PostTransactionHandler)
 		r.With(post).Post("/transactions/{transactionID}/reverse", handlers.ReverseTransactionHandler)
 
