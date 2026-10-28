@@ -14,9 +14,8 @@ package services
 //	custody fee   = principal × custody fee % ÷ 12, a full month's fee in
 //	                any month the deposit is held at all, except the final
 //	                month of the term — the one running to maturity — which
-//	                carries no custody fee at all
-//	excise duty   = charged on the custody fee, not on the profit
-//	VAT           = charged on the custody fee plus the excise duty on it
+//	                carries no custody fee at all; or, on the profit basis,
+//	                a share of what the month itself earned, every month
 //	net           = gross − every one of those
 //	client share  = net × client share %, the firm taking the remainder
 //
@@ -51,8 +50,6 @@ const (
 	DefaultWithholdingTaxPct      = 15.0
 	DefaultFinalWithholdingTaxPct = 15.0
 	DefaultCustodyFeePct          = 0.1
-	DefaultVATPct                 = 16.0
-	DefaultExciseDutyPct          = 20.0
 	DefaultClientSharePct         = 80.0
 	// BOA quotes its own custody fee — on the profit a month earns, not a
 	// twelfth of an annual rate on the principal, the way every other
@@ -98,8 +95,6 @@ const (
 	detailFinalWithholdingTaxPct = "final_withholding_tax_pct"
 	detailCustodyFeePct          = "custody_fee_pct"
 	detailCustodyFeeBasis        = "custody_fee_basis"
-	detailVATPct                 = "vat_pct"
-	detailExciseDutyPct          = "excise_duty_pct"
 	detailClientSharePct         = "client_share_pct"
 	detailDayCount               = "day_count"
 	// "2026-02=12.5;2026-06=13" — a renegotiated profit rate, effective from
@@ -117,8 +112,6 @@ type ProfitScheduleTerms struct {
 	// CustodyFeePct means is named by CustodyFeeBasis.
 	CustodyFeePct   float64 `json:"custody_fee_pct"`
 	CustodyFeeBasis string  `json:"custody_fee_basis"`
-	ExciseDutyPct   float64 `json:"excise_duty_pct"`
-	VATPct          float64 `json:"vat_pct"`
 	ClientSharePct  float64 `json:"client_share_pct"`
 	// 360 for a USD placement, 365 for everything else.
 	DayCountBasis int    `json:"day_count_basis"`
@@ -151,9 +144,6 @@ type ProfitScheduleFigures struct {
 	WithholdingTax      float64 `json:"withholding_tax"`
 	FinalWithholdingTax float64 `json:"final_withholding_tax"`
 	CustodyFee          float64 `json:"custody_fee"`
-	ExciseDuty          float64 `json:"excise_duty"`
-	// On the custody fee and the excise duty on it, together.
-	VAT float64 `json:"vat"`
 	// What the bank actually pays out — gross less the withholding it
 	// deducts at source, before any of the firm's own expenses are taken
 	// off. This is the cash that lands in the custody account; everything
@@ -271,8 +261,6 @@ func defaultProfitScheduleTerms(currency, custodian string) ProfitScheduleTerms 
 		FinalWithholdingTaxPct: DefaultFinalWithholdingTaxPct,
 		CustodyFeePct:          DefaultCustodyFeePct,
 		CustodyFeeBasis:        CustodyFeeBasisPrincipal,
-		ExciseDutyPct:          DefaultExciseDutyPct,
-		VATPct:                 DefaultVATPct,
 		ClientSharePct:         DefaultClientSharePct,
 		DayCountBasis:          basis,
 		DayCount:               DayCountExclusive,
@@ -310,8 +298,6 @@ func termsFor(currency, custodian string, details models.OrderDetails) ProfitSch
 	override(detailWithholdingTaxPct, &terms.WithholdingTaxPct)
 	override(detailFinalWithholdingTaxPct, &terms.FinalWithholdingTaxPct)
 	override(detailCustodyFeePct, &terms.CustodyFeePct)
-	override(detailExciseDutyPct, &terms.ExciseDutyPct)
-	override(detailVATPct, &terms.VATPct)
 	override(detailClientSharePct, &terms.ClientSharePct)
 	// Matched by substring rather than an exact value: the capture form
 	// offers a reader-friendly label ("Profit (% of profit earned)"), not
@@ -516,11 +502,7 @@ func buildProfitMonths(principal, ratePct float64, start, maturity, asOf time.Ti
 				fee = round2(principal * (terms.CustodyFeePct / 100) / 12)
 			}
 		}
-		// Excise is charged on the custody fee; VAT is then charged on the
-		// fee and that excise together, so the order here is not arbitrary.
-		excise := round2(fee * terms.ExciseDutyPct / 100)
-		vat := round2((fee + excise) * terms.VATPct / 100)
-		expenses := round2(wht + finalWHT + fee + excise + vat)
+		expenses := round2(wht + finalWHT + fee)
 		net := round2(gross - expenses)
 		clientShare := round2(net * terms.ClientSharePct / 100)
 		// What the bank actually pays into custody: gross less only the
@@ -543,8 +525,6 @@ func buildProfitMonths(principal, ratePct float64, start, maturity, asOf time.Ti
 				WithholdingTax:      wht,
 				FinalWithholdingTax: finalWHT,
 				CustodyFee:          fee,
-				ExciseDuty:          excise,
-				VAT:                 vat,
 				AmountReceivable:    receivable,
 				TotalExpenses:       expenses,
 				NetDistributable:    net,
@@ -568,8 +548,6 @@ func addFigures(total *ProfitScheduleFigures, month ProfitScheduleFigures, rate 
 	total.WithholdingTax += month.WithholdingTax * rate
 	total.FinalWithholdingTax += month.FinalWithholdingTax * rate
 	total.CustodyFee += month.CustodyFee * rate
-	total.ExciseDuty += month.ExciseDuty * rate
-	total.VAT += month.VAT * rate
 	total.AmountReceivable += month.AmountReceivable * rate
 	total.TotalExpenses += month.TotalExpenses * rate
 	total.NetDistributable += month.NetDistributable * rate
@@ -582,8 +560,6 @@ func roundFigures(figures ProfitScheduleFigures) ProfitScheduleFigures {
 	figures.WithholdingTax = round2(figures.WithholdingTax)
 	figures.FinalWithholdingTax = round2(figures.FinalWithholdingTax)
 	figures.CustodyFee = round2(figures.CustodyFee)
-	figures.ExciseDuty = round2(figures.ExciseDuty)
-	figures.VAT = round2(figures.VAT)
 	figures.AmountReceivable = round2(figures.AmountReceivable)
 	figures.TotalExpenses = round2(figures.TotalExpenses)
 	figures.NetDistributable = round2(figures.NetDistributable)

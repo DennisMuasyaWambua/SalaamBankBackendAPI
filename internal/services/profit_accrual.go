@@ -202,8 +202,8 @@ func accrualLegsFor(assetClass string, figures ProfitScheduleFigures, label, per
 		{
 			Debit:  AccCustodyFeeExpense,
 			Credit: AccCustodyFeePayable,
-			Amount: round2(figures.CustodyFee + figures.ExciseDuty + figures.VAT),
-			Detail: fmt.Sprintf("Custody fee, excise duty and VAT on %s%s", label, when),
+			Amount: round2(figures.CustodyFee),
+			Detail: fmt.Sprintf("Custody fee on %s%s", label, when),
 		},
 		{
 			Debit: managementFeeAccount(assetClass), Credit: AccFeePayableSIBK, Amount: figures.FirmShare,
