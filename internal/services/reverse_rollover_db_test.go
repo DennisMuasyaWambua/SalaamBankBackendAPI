@@ -165,3 +165,103 @@ func TestReverseRolloverRoundTripDB(t *testing.T) {
 			originalStillPosted)
 	}
 }
+
+// A placement rolled over, reversed, then rolled over again carries both
+// the first cycle's contra entries and the second cycle's own fresh
+// postings under the one order id. The second reversal must find and
+// reverse only the fresh postings — the regression this test exists for is
+// reverseTransactionTx refusing outright the moment ReverseRollover's own
+// query handed it an already-reversed contra entry to reverse again.
+func TestReverseRolloverTwiceDB(t *testing.T) {
+	dsn := os.Getenv("ROLLOVER_DSN")
+	if dsn == "" {
+		t.Skip("ROLLOVER_DSN not set")
+	}
+	database, err := gorm.Open(postgres.Open(dsn), &gorm.Config{
+		Logger: logger.Default.LogMode(logger.Silent),
+	})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	DB = database
+
+	const orderID = "9ec28635-7a0c-47f6-8698-ba3937a42c7e" // ODR000006
+	maker := &models.User{ID: 6}
+	checker := &models.User{ID: 5}
+	ctx := context.Background()
+
+	var before models.Order
+	if err := DB.Where("id = ?", orderID).First(&before).Error; err != nil {
+		t.Fatalf("load fixture order: %v", err)
+	}
+	if before.Status != OrderApproved {
+		t.Fatalf("fixture order is %q, want %q — pick a different fixture", before.Status, OrderApproved)
+	}
+	var portfolioBefore models.Portfolio
+	DB.Where("id = ?", before.PortfolioID).First(&portfolioBefore)
+
+	DB.Model(&models.Portfolio{}).Where("id = ?", before.PortfolioID).
+		Update("custodian", "BOA Custody Account")
+
+	defer func() {
+		DB.Exec("DELETE FROM journal_entries WHERE transaction_id IN (SELECT id FROM transactions WHERE order_id = ?)", orderID)
+		DB.Exec("DELETE FROM transactions WHERE order_id = ?", orderID)
+		var leftover []string
+		DB.Model(&models.Order{}).Where("rollover_of_id = ?", orderID).Pluck("id", &leftover)
+		for _, id := range leftover {
+			DB.Exec("DELETE FROM approval_requests WHERE module = ? AND reference_id = ?", ModuleOrder, id)
+		}
+		DB.Where("rollover_of_id = ?", orderID).Delete(&models.Order{})
+		DB.Model(&models.Order{}).Where("id = ?", orderID).Updates(map[string]any{
+			"status": before.Status, "profit_received_to_date": before.ProfitReceivedToDate,
+		})
+		DB.Model(&models.Portfolio{}).Where("id = ?", before.PortfolioID).Updates(map[string]any{
+			"placement_amount": portfolioBefore.PlacementAmount,
+			"custodian":        portfolioBefore.Custodian,
+		})
+	}()
+
+	rollOverAndReverse := func(cycle string) {
+		t.Helper()
+		successor, err := RolloverOrder(maker, orderID, RolloverInput{
+			InstrumentID:  before.InstrumentID,
+			Amount:        before.Amount,
+			Currency:      before.Currency,
+			PriceRate:     before.PriceRate,
+			PlacementDate: "2026-11-23",
+			MaturityDate:  "2026-12-23",
+			Counterparty:  before.Counterparty,
+			Details:       before.Details,
+			Rationale:     "ReverseRollover twice test — " + cycle,
+		})
+		if err != nil {
+			t.Fatalf("[%s] rollover: %v", cycle, err)
+		}
+		t.Logf("[%s] rolled over into %s", cycle, successor.OrderNumber)
+
+		if err := ReverseRollover(ctx, checker, successor.ID); err != nil {
+			t.Fatalf("[%s] reverse rollover: %v", cycle, err)
+		}
+
+		var after models.Order
+		DB.Where("id = ?", orderID).First(&after)
+		if after.Status != OrderApproved {
+			t.Errorf("[%s] status after reversal = %q, want Approved", cycle, after.Status)
+		}
+		if after.ProfitReceivedToDate != before.ProfitReceivedToDate {
+			t.Errorf("[%s] profit_received_to_date = %.2f, want it back to %.2f",
+				cycle, after.ProfitReceivedToDate, before.ProfitReceivedToDate)
+		}
+	}
+
+	rollOverAndReverse("first cycle")
+	rollOverAndReverse("second cycle")
+
+	var originalStillPosted int64
+	DB.Model(&models.Transaction{}).
+		Where("order_id = ? AND status = ? AND reversal_of_id IS NULL", orderID, models.TxnPosted).
+		Count(&originalStillPosted)
+	if originalStillPosted != 0 {
+		t.Errorf("%d original posting(s) are still Posted after both cycles were reversed", originalStillPosted)
+	}
+}

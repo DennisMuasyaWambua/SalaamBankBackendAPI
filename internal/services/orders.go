@@ -512,8 +512,17 @@ func ReverseRollover(ctx context.Context, actor *models.User, successorOrderID s
 	// Everything the rollover posted against the matured leg — the accrual
 	// legs and the catch-up profit receipt — all carrying its own order id,
 	// the same way every placement's postings do.
+	//
+	// reversal_of_id IS NULL excludes a contra entry left by an earlier
+	// reversal of this same placement: a placement rolled over, reversed,
+	// then rolled over again carries both the old contra pair and the new
+	// cycle's own postings under the one order id, and only the latter are
+	// what this rollover actually posted. Without it, reverseTransactionTx
+	// would refuse outright the moment it reached the old contra — a
+	// reversal is never itself reversed — and this whole undo would fail.
 	var transactions []models.Transaction
-	if err := DB.Where("order_id = ? AND status = ?", predecessor.ID, models.TxnPosted).
+	if err := DB.Where("order_id = ? AND status = ? AND reversal_of_id IS NULL",
+		predecessor.ID, models.TxnPosted).
 		Find(&transactions).Error; err != nil {
 		return err
 	}
