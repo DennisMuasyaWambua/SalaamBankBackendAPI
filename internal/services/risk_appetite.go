@@ -48,6 +48,14 @@ const (
 	LimitCMAMinShareholdersFunds  = "CMA_MIN_SHAREHOLDERS_FUNDS"
 	LimitCMAMinLiquidCapitalFloor = "CMA_MIN_LIQUID_CAPITAL_FLOOR"
 	LimitCMALiquidCapitalPct      = "CMA_LIQUID_CAPITAL_PCT_OF_PAYABLES"
+
+	// SIBK's own issued and paid-up share capital. A standing fact about the
+	// firm, not a figure of the period, and nothing in this ledger posts to
+	// equity — so it lives here, maintained once in the limits register under
+	// the Finance Manager's name with a full change history, rather than
+	// being typed onto each return by whoever happens to prepare it. Read by
+	// ComputeCMAReportFigures as Paid Up Capital.
+	LimitCMAShareCapital = "CMA_SHARE_CAPITAL"
 )
 
 // limitDefaults is the register as the current Risk Appetite Statement sets
@@ -120,6 +128,14 @@ var limitDefaults = []models.RiskAppetiteLimit{
 	{Category: models.RiskCategoryCompliance, Code: LimitCMAMinShareholdersFunds, Name: "CMA minimum shareholders' funds required", Operator: models.LimitOperatorGTE, Value: f(150000000), Unit: "CURRENCY", Basis: "KES", OwnerRole: "FINANCE MANAGER", Frequency: "QUARTERLY", Enforced: true, SourceClause: "CMA Capital Markets (Licensing Requirements) Regulations", GuardMin: f(0), GuardMax: f(1000000000), UsedBy: "CMA RBCA report"},
 	{Category: models.RiskCategoryCompliance, Code: LimitCMAMinLiquidCapitalFloor, Name: "CMA minimum liquid capital floor", Operator: models.LimitOperatorGTE, Value: f(50000000), Unit: "CURRENCY", Basis: "KES", OwnerRole: "FINANCE MANAGER", Frequency: "QUARTERLY", Enforced: true, SourceClause: "CMA Capital Markets (Licensing Requirements) Regulations", GuardMin: f(0), GuardMax: f(1000000000), UsedBy: "CMA RBCA report", Notes: "The minimum liquid capital required is the greater of this floor and the percentage below, applied to current liabilities (Other payables)."},
 	{Category: models.RiskCategoryCompliance, Code: LimitCMALiquidCapitalPct, Name: "CMA liquid capital requirement, % of current liabilities", Operator: models.LimitOperatorGTE, Value: f(8), Unit: "PERCENT", Basis: "of current liabilities", OwnerRole: "FINANCE MANAGER", Frequency: "QUARTERLY", Enforced: true, SourceClause: "CMA Capital Markets (Licensing Requirements) Regulations", GuardMin: f(0), GuardMax: f(100), UsedBy: "CMA RBCA report"},
+	// Not a regulatory floor like the four above but the firm's own paid-up
+	// capital, kept alongside them because it is the figure they are tested
+	// against and has the same shape: one standing number, owned by Finance,
+	// changed rarely and deliberately. Seeded at 0 — a firm's real paid-up
+	// capital is not something this system can invent, so it reads zero until
+	// Finance publishes it here, and the return says zero rather than
+	// inventing a figure of its own.
+	{Category: models.RiskCategoryCompliance, Code: LimitCMAShareCapital, Name: "SIBK issued and paid-up share capital", Operator: models.LimitOperatorGTE, Value: f(0), Unit: "CURRENCY", Basis: "KES", OwnerRole: "FINANCE MANAGER", Frequency: "ANNUALLY", Enforced: false, SourceClause: "Firm's own capital structure", GuardMin: f(0), GuardMax: f(100000000000), UsedBy: "CMA RBCA report", Notes: "Paid Up Capital on the CMA return, and the base of Total Shareholders' Funds. Update it here when capital is issued or called up; the return reads it on every open."},
 }
 
 func f(v float64) *float64 { return &v }
@@ -196,7 +212,7 @@ func EnsureCMALimitsBackfilled() {
 		return
 	}
 	codes := []string{LimitCMAMinCapital, LimitCMAMinShareholdersFunds,
-		LimitCMAMinLiquidCapitalFloor, LimitCMALiquidCapitalPct}
+		LimitCMAMinLiquidCapitalFloor, LimitCMALiquidCapitalPct, LimitCMAShareCapital}
 	missing := make([]models.RiskAppetiteLimit, 0, len(codes))
 	for _, code := range codes {
 		var existing models.RiskAppetiteLimit

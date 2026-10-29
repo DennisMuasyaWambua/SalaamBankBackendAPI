@@ -150,10 +150,11 @@ func TestCMAReportOtherIncomeAndHouseCashAreIndependent(t *testing.T) {
 	}
 }
 
-// A preparer's own figure for a system-sourced line never survives a save —
-// the server's own read of the ledger does, whatever amount the form
-// carried for it.
-func TestCMAReportUpdateDiscardsAnOverrideOfASystemLine(t *testing.T) {
+// Every line of the template is the system's own statement, seeded at
+// creation: the ones the ledger can source carry its figure, and the ones it
+// has no account for carry 0 rather than being left for a preparer to fill
+// in. Nothing on the return is MANUAL.
+func TestCMAReportSeedsEveryLineFromTheSystem(t *testing.T) {
 	connectForCMATest(t)
 	maker := &models.User{ID: 6}
 	checker := &models.User{ID: 5}
@@ -169,73 +170,68 @@ func TestCMAReportUpdateDiscardsAnOverrideOfASystemLine(t *testing.T) {
 	}
 	defer DB.Select("Lines").Delete(report)
 
-	var feeLine models.CMAReportLine
+	if len(report.Lines) != len(cmaDefaultLines) {
+		t.Fatalf("seeded %d lines, want %d — the whole template", len(report.Lines), len(cmaDefaultLines))
+	}
+	byLabel := map[string]models.CMAReportLine{}
 	for _, line := range report.Lines {
-		if line.Label == "Fixed Deposit income" {
-			feeLine = line
+		if line.Source != models.CMALineSourceSystem {
+			t.Errorf("%q seeded with source %q, want %q — no line on this return is the preparer's",
+				line.Label, line.Source, models.CMALineSourceSystem)
 		}
-	}
-	if feeLine.Amount != 7000 {
-		t.Fatalf("seeded Fixed Deposit income = %.2f, want 7000.00", feeLine.Amount)
-	}
-	if feeLine.Source != models.CMALineSourceSystem {
-		t.Errorf("seeded Fixed Deposit income source = %q, want %q", feeLine.Source, models.CMALineSourceSystem)
+		byLabel[line.Label] = line
 	}
 
-	// Submit every line back with the system one's amount tampered with, and
-	// a non-system one changed legitimately.
-	submitted := make([]CMAReportLineInput, 0, len(report.Lines))
-	for _, line := range report.Lines {
-		amount := line.Amount
-		if line.Label == "Fixed Deposit income" {
-			amount = 999999 // what a preparer typing over it would try
+	// Sourced from the ledger.
+	if got := byLabel["Fixed Deposit income"].Amount; got != 7000 {
+		t.Errorf("Fixed Deposit income = %.2f, want 7000.00", got)
+	}
+	// No account anywhere in this ledger: stated as 0, not left open.
+	for _, label := range []string{"Employee Cost", "Property, Plant & Equipment",
+		"Lease liabilities", "Advisory Services", "Short term Deposits"} {
+		line, ok := byLabel[label]
+		if !ok {
+			t.Errorf("%q is missing from the seeded report", label)
+			continue
 		}
-		if line.Label == "Employee Cost" {
-			amount = 123.45 // an ordinary manual line, which must go through
+		if line.Amount != 0 {
+			t.Errorf("%q = %.2f, want 0.00 — the ledger has no account for it", label, line.Amount)
 		}
-		submitted = append(submitted, CMAReportLineInput{Section: line.Section, Label: line.Label, Amount: amount})
-	}
-
-	updated, err := UpdateCMAReport(maker, report.ID, UpdateCMAReportInput{Lines: submitted})
-	if err != nil {
-		t.Fatalf("UpdateCMAReport: %v", err)
-	}
-
-	var gotFee, gotManual *models.CMAReportLine
-	for i := range updated.Lines {
-		switch updated.Lines[i].Label {
-		case "Fixed Deposit income":
-			gotFee = &updated.Lines[i]
-		case "Employee Cost":
-			gotManual = &updated.Lines[i]
-		}
-	}
-	if gotFee == nil {
-		t.Fatal("Fixed Deposit income is missing after the update")
-	}
-	if gotFee.Amount != 7000 {
-		t.Errorf("Fixed Deposit income after update = %.2f, want 7000.00 (the override must be discarded)",
-			gotFee.Amount)
-	}
-	if gotFee.Source != models.CMALineSourceSystem {
-		t.Errorf("Fixed Deposit income source after update = %q, want %q", gotFee.Source, models.CMALineSourceSystem)
-	}
-	if gotManual == nil || gotManual.Amount != 123.45 {
-		t.Errorf("Employee Cost did not take the submitted amount: %+v", gotManual)
 	}
 }
 
-// A system line left out of the submitted form entirely — a preparer who
-// deleted the row — is put back rather than let the report file without it.
-func TestCMAReportUpdateRestoresADroppedSystemLine(t *testing.T) {
+// Client money is not SIBK's own money. The chart carries client fixed
+// deposits, client property and client receivables, and none of them may
+// reach the firm's own statement of financial position — a return that put
+// them there would overstate the firm's balance sheet by the whole book.
+func TestCMAReportNeverReportsClientAssetsAsTheFirms(t *testing.T) {
 	connectForCMATest(t)
 	maker := &models.User{ID: 6}
 	checker := &models.User{ID: 5}
-	periodEnd := time.Date(2026, 10, 17, 0, 0, 0, 0, time.UTC)
+	periodEnd := time.Date(2026, 10, 21, 0, 0, 0, 0, time.UTC)
+	inPeriod := periodEnd.Format(dateLayout)
 
-	feeTxn := postJournal(t, maker, checker, periodEnd.Format(dateLayout),
-		AccFixedDepositManagementFee, AccFeePayableSIBK, 5500)
-	defer cleanupJournal(feeTxn)
+	// A client deposit, a client property and a client receivable, all
+	// posted the way the book really posts them.
+	deposit := postJournal(t, maker, checker, inPeriod, AccFixedDepositsBOA, AccCashBOAUSD, 5000000)
+	property := postJournal(t, maker, checker, inPeriod, AccProperty, AccCashBOAUSD, 3000000)
+	receivable := postJournal(t, maker, checker, inPeriod, AccReceivables, AccAccruedIncome, 250000)
+	defer cleanupJournal(deposit, property, receivable)
+
+	lines := systemSourcedCMALines(monthStartOf(periodEnd), periodEnd)
+	for _, label := range []string{"Short term Deposits", "Investment Properties", "Trade Receivables"} {
+		if lines[label] != 0 {
+			t.Errorf("%q = %.2f, want 0.00 — that is client money, not the firm's", label, lines[label])
+		}
+	}
+}
+
+// Paid-up capital is a standing fact about the firm held in the limits
+// register, not a figure anyone states on the return.
+func TestCMAReportTakesShareCapitalFromTheLimitsRegister(t *testing.T) {
+	connectForCMATest(t)
+	maker := &models.User{ID: 6}
+	periodEnd := time.Date(2026, 10, 22, 0, 0, 0, 0, time.UTC)
 
 	report, err := CreateCMAReport(maker, CreateCMAReportInput{PeriodEnd: periodEnd.Format(dateLayout)})
 	if err != nil {
@@ -243,30 +239,9 @@ func TestCMAReportUpdateRestoresADroppedSystemLine(t *testing.T) {
 	}
 	defer DB.Select("Lines").Delete(report)
 
-	submitted := make([]CMAReportLineInput, 0, len(report.Lines))
-	for _, line := range report.Lines {
-		if line.Label == "Fixed Deposit income" {
-			continue // dropped
-		}
-		submitted = append(submitted, CMAReportLineInput{Section: line.Section, Label: line.Label, Amount: line.Amount})
-	}
-
-	updated, err := UpdateCMAReport(maker, report.ID, UpdateCMAReportInput{Lines: submitted})
-	if err != nil {
-		t.Fatalf("UpdateCMAReport: %v", err)
-	}
-
-	found := false
-	for _, line := range updated.Lines {
-		if line.Label == "Fixed Deposit income" {
-			found = true
-			if line.Amount != 5500 {
-				t.Errorf("restored Fixed Deposit income = %.2f, want 5500.00", line.Amount)
-			}
-		}
-	}
-	if !found {
-		t.Error("Fixed Deposit income did not come back after being dropped from the submitted form")
+	if want := systemShareCapital(); report.ShareCapital != want {
+		t.Errorf("share capital = %.2f, want %.2f (the published CMA_SHARE_CAPITAL limit)",
+			report.ShareCapital, want)
 	}
 }
 

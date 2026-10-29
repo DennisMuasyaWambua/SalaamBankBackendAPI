@@ -805,3 +805,67 @@ func TestBuildProfitMonthsOnTheFirstOfTheMonthMatchesCalendarMonths(t *testing.T
 		t.Errorf("first month = %s/%s, want 2026-01/Jan 2026", months[0].Period, months[0].Label)
 	}
 }
+
+// A term maturing a few days past its own monthly anniversary is one month,
+// not a month plus an orphan. ODR000045 is the real placement this was
+// found on: USD 1,707,579 at 3.25%, 10 Apr to 11 May 2026, which split into
+// a 10 Apr - 9 May row and a 10 May - 11 May row, both labelled "May 2026".
+func TestBuildProfitMonthsMergesAStubIntoTheMonthItEndsIn(t *testing.T) {
+	terms := defaultProfitScheduleTerms("USD", "BOA CUSTODIAL A/C RC0029")
+	months := buildProfitMonths(1_707_579, 3.25,
+		day("2026-04-10"), day("2026-05-11"), day("2026-10-29"), terms)
+
+	if len(months) != 1 {
+		for _, m := range months {
+			t.Logf("  %s %s -> %s, %d days", m.Label, m.Start, m.End, m.Days)
+		}
+		t.Fatalf("the term is one month ending in May: want 1 row, got %d", len(months))
+	}
+	only := months[0]
+	if only.Start != "2026-04-10" || only.End != "2026-05-11" {
+		t.Errorf("the row runs %s to %s, want 2026-04-10 to 2026-05-11", only.Start, only.End)
+	}
+	if only.Label != "May 2026" {
+		t.Errorf("label = %q, want \"May 2026\" — the month the profit is received in", only.Label)
+	}
+	// End - Start over the whole run, the desk's own count applied once to
+	// the row rather than to each half of a split that should not exist.
+	if only.Days != 31 {
+		t.Errorf("days = %d, want 31", only.Days)
+	}
+	// 1,707,579 at 3.25% over 31 days, Act/360. The split charged 29 days
+	// and 1 day — 30 — because the carve dropped the handoff day between
+	// them; one row over one run cannot drop a day inside itself.
+	if only.GrossProfit != 4778.85 {
+		t.Errorf("gross = %.2f, want 4778.85 (31 days, not the 30 the split counted)",
+			only.GrossProfit)
+	}
+	// One month, so one custody fee, not one per window.
+	if want := round2(only.GrossProfit * DefaultBOACustodyFeePct / 100); only.CustodyFee != want {
+		t.Errorf("custody fee = %.2f, want %.2f", only.CustodyFee, want)
+	}
+}
+
+// Merging only ever joins rows that would have carried the same label, so a
+// placement whose months each end in a month of their own is left exactly as
+// it was — the seven-month worked example above included.
+func TestBuildProfitMonthsLeavesDistinctMonthsAlone(t *testing.T) {
+	months := exampleMonths(t)
+	if len(months) != 8 {
+		t.Fatalf("the Jan-Aug example still runs 8 rows, got %d", len(months))
+	}
+	seen := map[string]bool{}
+	for _, month := range months {
+		if seen[month.Period] {
+			t.Errorf("%s appears twice", month.Label)
+		}
+		seen[month.Period] = true
+	}
+	total := 0
+	for _, month := range months {
+		total += month.Days
+	}
+	if total != 216 {
+		t.Errorf("days over the term = %d, want 216 unchanged (the desk's End - Start count)", total)
+	}
+}

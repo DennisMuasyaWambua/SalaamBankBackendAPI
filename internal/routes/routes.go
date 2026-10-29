@@ -61,9 +61,11 @@ func registerOperationsRoutes(r chi.Router) {
 		r.With(auth.RequirePermission(services.PermReportsGenerate)).
 			Get("/portfolios/profit", handlers.PortfolioProfitReportHandler)
 
-		// The CMA Risk-Based Capital Adequacy return: Finance drafts and edits
-		// a period, the approver (never the preparer) signs it off, and either
-		// can export it in the firm's own template layout.
+		// The CMA Risk-Based Capital Adequacy return: Finance opens a period,
+		// the system states every figure on it from the ledger and the limits
+		// register, the approver (never the preparer) signs it off, and either
+		// can export it in the firm's own template layout. There is no write
+		// route for its figures — see handlers/cma_reports.go.
 		r.Route("/cma", func(r chi.Router) {
 			r.With(auth.RequirePermission(services.PermCMAReportsRead)).
 				Get("/", handlers.ListCMAReportsHandler)
@@ -71,8 +73,6 @@ func registerOperationsRoutes(r chi.Router) {
 				Post("/", handlers.CreateCMAReportHandler)
 			r.With(auth.RequirePermission(services.PermCMAReportsRead)).
 				Get("/{id}", handlers.GetCMAReportHandler)
-			r.With(auth.RequirePermission(services.PermCMAReportsWrite)).
-				Put("/{id}", handlers.UpdateCMAReportHandler)
 			r.With(auth.RequirePermission(services.PermCMAReportsApprove)).
 				Post("/{id}/approve", handlers.ApproveCMAReportHandler)
 			r.With(auth.RequirePermission(services.PermCMAReportsApprove)).

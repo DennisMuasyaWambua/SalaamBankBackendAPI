@@ -49,25 +49,10 @@ func GetCMAReportHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, view)
 }
 
-// UpdateCMAReportHandler PUT /api/reports/cma/{id}
-func UpdateCMAReportHandler(w http.ResponseWriter, r *http.Request) {
-	actor, err := currentUser(r)
-	if err != nil {
-		writeError(w, err)
-		return
-	}
-	var input services.UpdateCMAReportInput
-	if err := decode(r, &input); err != nil {
-		writeError(w, err)
-		return
-	}
-	report, err := services.UpdateCMAReport(actor, chi.URLParam(r, "id"), input)
-	if err != nil {
-		writeError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, report)
-}
+// There is deliberately no update handler. Every figure on a CMA return is
+// stated by the system and re-read from the ledger each time the report is
+// opened (services.GetCMAReport), so there is nothing for a preparer to
+// submit — and no endpoint through which a figure could be submitted.
 
 // ApproveCMAReportHandler POST /api/reports/cma/{id}/approve
 func ApproveCMAReportHandler(w http.ResponseWriter, r *http.Request) {

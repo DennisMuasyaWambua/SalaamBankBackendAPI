@@ -426,7 +426,7 @@ func buildProfitMonths(principal, ratePct float64, start, maturity, asOf time.Ti
 		next := cursor.AddDate(0, 1, 0)
 		from := cursor
 		var to time.Time
-		if next.Before(maturity) {
+		if next.Before(maturity) && next.AddDate(0, 0, -1).Format("2006-01") != maturity.Format("2006-01") {
 			// Another rollover follows: this window hands off to it the day
 			// before that one starts, the same "month-end day left for
 			// nobody" convention a calendar-month window always ran on.
@@ -440,6 +440,23 @@ func buildProfitMonths(principal, ratePct float64, start, maturity, asOf time.Ti
 			// the final day and misdate everything the rollover posts for
 			// it, since the schedule's own end date is what that posting is
 			// dated on.
+			//
+			// It is also where a term maturing a few days past its own
+			// monthly anniversary lands. Rows are keyed and labelled by the
+			// month they end in (see Period below), so carving such a term
+			// at the anniversary would put the same month on the schedule
+			// twice — a near-full row and a stub of a few days, both reading
+			// "May 2026" — which is exactly what keying on the end month is
+			// meant to prevent: "a period running 13 Dec to 12 Jan is one
+			// month's profit received in January, not split between the
+			// two". So when the handoff and maturity fall in the same month,
+			// there is no handoff: this window runs to maturity and the
+			// month is one row, counted End − Start over its whole run like
+			// every other.
+			//
+			// Only rows that would have shared a label are ever joined this
+			// way. A placement whose windows each end in a month of their
+			// own is untouched, however many months it runs.
 			to = maturity
 		}
 		days := int(math.Round(to.Sub(from).Hours() / 24))
@@ -451,6 +468,13 @@ func buildProfitMonths(principal, ratePct float64, start, maturity, asOf time.Ti
 		}
 		rate := rateAt(ratePct, terms.RateChanges, from.Format("2006-01"))
 		windows = append(windows, window{start: from, end: to, days: days, rate: rate})
+		if !to.Before(maturity) {
+			// This window reached maturity, so the term is fully covered —
+			// whether it ended on an anniversary or ran past one to get
+			// here. Advancing to the next anniversary anyway would add the
+			// very stub the branch above exists to avoid.
+			break
+		}
 		cursor = next
 	}
 

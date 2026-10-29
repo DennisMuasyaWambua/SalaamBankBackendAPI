@@ -8,19 +8,25 @@ import "time"
 // disclosures the regulator reads off them. This is the firm's own corporate
 // books, not the client/fund investment ledger services/accounting.go tracks
 // — most of its lines (payroll, PPE, share capital, lease liabilities...)
-// have no account in that chart at all, which is why a report is a free list
-// of labelled lines the preparer maintains rather than a roll-up of the GL.
+// have no account in that chart at all. Those lines read 0: the return is
+// stated entirely by the system, and a figure this system cannot source is
+// reported as zero rather than typed in by whoever prepares the period.
 
 const (
 	CMAReportDraft    = "DRAFT"
 	CMAReportApproved = "APPROVED"
 )
 
-// How one line's Amount was arrived at. A System line is recomputed from the
-// ledger on every open and every save — see services/cma_reports.go's
-// systemSourcedCMALines — and the preparer cannot type over it; a Manual one
-// is theirs to state, the same as every line was before the ledger could
-// source any of them.
+// How one line's Amount was arrived at. Every line of a return opened today
+// is System: stated by the system, recomputed on every open — see
+// services/cma_reports.go's systemSourcedCMALines — with no endpoint through
+// which any of them could be typed over. A line the ledger has no account
+// for reads 0, which is the system saying it does not carry that figure,
+// rather than an invitation to supply one.
+//
+// Manual survives only on reports filed before that was true, where some
+// lines really were the preparer's own. Those are history and are left as
+// they were signed off.
 const (
 	CMALineSourceSystem = "SYSTEM"
 	CMALineSourceManual = "MANUAL"

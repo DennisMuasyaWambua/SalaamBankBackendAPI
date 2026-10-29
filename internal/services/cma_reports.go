@@ -76,19 +76,36 @@ var liquidCurrentAssetLabels = map[string]bool{
 	"short term deposits":  true,
 }
 
-// systemSourcedCMALines is every CMA line this system can state with
-// confidence rather than ask a preparer to type — keyed by the exact label
-// cmaDefaultLines carries, so CreateCMAReport can seed them and
-// UpdateCMAReport can recompute and re-assert them on every save, the
-// preparer's own figure for either one discarded rather than kept.
+// systemSourcedCMALines is every line of the return, with the figure the
+// system itself states for it — the whole template, not a subset. Nothing on
+// a CMA report is typed by hand: a regulatory return assembled partly from
+// the ledger and partly from whatever a preparer entered is not a return the
+// ledger can stand behind, so the preparer no longer states any of it.
 //
-// Every other line — payroll, PPE, share capital movements, lease
-// liabilities, trade receivables, advisory fees and the rest — has no
-// account anywhere in this ledger: it tracks client funds and the firm's
-// own fee income, not SIBK's full corporate books, so those stay genuinely
-// manual. See models/cma_report.go.
+// A line the ledger has no account for reads 0 rather than being left open
+// for someone to fill in. That is the honest figure: this ledger tracks
+// client funds and SIBK's own fee income, not SIBK's full corporate books,
+// so it genuinely cannot say what payroll or PPE came to. 0 says "this
+// system does not carry that", which is true and checkable; a typed figure
+// would say "this is the firm's payroll", which the system cannot vouch for.
+// See models/cma_report.go, and the note on CMAReportLine.Source.
+//
+// Deliberately NOT sourced, though the chart has accounts that look like
+// them: Short term Deposits (1210/1220), Investment Properties (1260) and
+// Trade Receivables (1320) are *client* assets held in trust, not SIBK's
+// own. Reporting client money on the firm's own statement of financial
+// position would overstate the firm's balance sheet by the whole book.
 func systemSourcedCMALines(periodStart, periodEnd time.Time) map[string]float64 {
-	lines := sibkFeeIncomeByCMALineForPeriod(periodStart, periodEnd)
+	// Every label the template carries, at 0, before anything is sourced —
+	// so a line the ledger cannot state is still a line the system states.
+	lines := make(map[string]float64, len(cmaDefaultLines))
+	for _, defaultLine := range cmaDefaultLines {
+		lines[defaultLine.Label] = 0
+	}
+
+	for label, amount := range sibkFeeIncomeByCMALineForPeriod(periodStart, periodEnd) {
+		lines[label] = amount
+	}
 	lines["Other Income"] = round2(lines["Other Income"] + sibkOtherIncomeForPeriod(periodStart, periodEnd))
 	lines["Company Bank Account"] = sibkHouseCashAsAt(periodEnd)
 	return lines
@@ -106,6 +123,15 @@ func systemSourcedCMALines(periodStart, periodEnd time.Time) map[string]float64 
 // the period ends in — which is what this used to do — silently dropped
 // every month of income before it, and reported a period with no accrual
 // of its own as a month of nothing earned.
+// systemShareCapital is SIBK's own paid-up capital as the limits register
+// holds it — the system's single statement of the figure, the same read for
+// every period. Nothing in this ledger posts to equity, so there is no
+// account to total; 0 until Finance publishes it, which the return then
+// reports as 0 rather than inviting someone to type a number over it.
+func systemShareCapital() float64 {
+	return round2(LimitOr(LimitCMAShareCapital, 0))
+}
+
 func cmaPeriodStart(priorPeriodID *string, periodEnd time.Time) time.Time {
 	yearStart := time.Date(periodEnd.Year(), time.January, 1, 0, 0, 0, 0, time.UTC)
 	if priorPeriodID == nil {
@@ -271,9 +297,8 @@ func sibkHouseCashAsAt(periodEnd time.Time) float64 {
 
 // CreateCMAReportInput is what starts a new period's return.
 type CreateCMAReportInput struct {
-	PeriodEnd       string   `json:"period_end"`
-	ShareCapital    *float64 `json:"share_capital"`
-	PreparedByTitle string   `json:"prepared_by_title"`
+	PeriodEnd       string `json:"period_end"`
+	PreparedByTitle string `json:"prepared_by_title"`
 }
 
 // CreateCMAReport opens a draft for one period end, carrying forward what a
@@ -297,21 +322,21 @@ func CreateCMAReport(actor *models.User, input CreateCMAReportInput) (*models.CM
 
 	var prior models.CMAReport
 	var priorID *string
-	shareCapital := 0.0
 	openingRetained := 0.0
 	err = DB.Preload("Lines").Where("period_end < ?", periodEnd.Format(dateLayout)).
 		Order("period_end DESC").First(&prior).Error
 	if err == nil {
 		id := prior.ID
 		priorID = &id
-		shareCapital = prior.ShareCapital
 		openingRetained = retainedEarningsClosing(prior)
 	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, err
 	}
-	if input.ShareCapital != nil {
-		shareCapital = *input.ShareCapital
-	}
+	// Both of the figures a period used to open with are now stated by the
+	// system: paid-up capital from the limits register, and the retained
+	// earnings opening balance from what the period before it actually
+	// closed at. Neither is the preparer's to assert. See systemShareCapital.
+	shareCapital := systemShareCapital()
 
 	title := strings.TrimSpace(input.PreparedByTitle)
 	if title == "" {
@@ -420,6 +445,13 @@ func refreshSystemLines(report *models.CMAReport) bool {
 	systemLines := systemSourcedCMALines(cmaPeriodStart(report.PriorPeriodID, periodEnd), periodEnd)
 
 	changed := false
+	if capital := systemShareCapital(); report.ShareCapital != capital {
+		if err := DB.Model(&models.CMAReport{}).Where("id = ?", report.ID).
+			Update("share_capital", capital).Error; err == nil {
+			report.ShareCapital = capital
+			changed = true
+		}
+	}
 	for i := range report.Lines {
 		line := report.Lines[i]
 		amount, isSystem := systemLines[line.Label]
@@ -433,130 +465,6 @@ func refreshSystemLines(report *models.CMAReport) bool {
 		changed = true
 	}
 	return changed
-}
-
-// CMAReportLineInput is one line on a draft report.
-type CMAReportLineInput struct {
-	Section string  `json:"section"`
-	Label   string  `json:"label"`
-	Amount  float64 `json:"amount"`
-}
-
-// UpdateCMAReportInput replaces a draft's figures.
-type UpdateCMAReportInput struct {
-	ShareCapital            *float64             `json:"share_capital"`
-	OpeningRetainedEarnings *float64             `json:"opening_retained_earnings"`
-	Lines                   []CMAReportLineInput `json:"lines"`
-}
-
-var cmaLineSections = map[string]bool{
-	models.CMALineIncome: true, models.CMALineExpense: true, models.CMALineBelowOperating: true,
-	models.CMALineNonCurrentAsset: true, models.CMALineCurrentAsset: true,
-	models.CMALineNonCurrentLiability: true, models.CMALineCurrentLiability: true,
-}
-
-// UpdateCMAReport rewrites a draft's lines and opening figures — refused once
-// a report is approved, the same immutability every other filed document in
-// this app holds to once it is no longer a draft.
-func UpdateCMAReport(actor *models.User, id string, input UpdateCMAReportInput) (*models.CMAReport, error) {
-	report, err := GetCMAReport(id)
-	if err != nil {
-		return nil, err
-	}
-	if report.Status != models.CMAReportDraft {
-		return nil, Conflict("An approved CMA report cannot be edited; open a new period instead")
-	}
-
-	if input.ShareCapital != nil {
-		report.ShareCapital = round2(*input.ShareCapital)
-	}
-	if input.OpeningRetainedEarnings != nil {
-		report.OpeningRetainedEarnings = round2(*input.OpeningRetainedEarnings)
-	}
-
-	// Recomputed on every save, whether or not this call touches the lines
-	// at all: the ledger a system line reads moves on its own, and a draft
-	// left open across several postings must read today's figure each time
-	// it is saved, not whatever it happened to read when it was opened.
-	periodEnd, err := time.Parse(dateLayout, normaliseDate(report.PeriodEnd))
-	if err != nil {
-		return nil, err
-	}
-	systemLines := systemSourcedCMALines(cmaPeriodStart(report.PriorPeriodID, periodEnd), periodEnd)
-
-	var lines []models.CMAReportLine
-	if input.Lines != nil {
-		lines = make([]models.CMAReportLine, 0, len(input.Lines)+len(systemLines))
-		seen := map[string]bool{}
-		for i, line := range input.Lines {
-			section := strings.ToUpper(strings.TrimSpace(line.Section))
-			if !cmaLineSections[section] {
-				return nil, BadRequest("Unknown CMA report section " + line.Section)
-			}
-			label := strings.TrimSpace(line.Label)
-			if label == "" {
-				return nil, BadRequest("Every CMA report line needs a label")
-			}
-			entry := models.CMAReportLine{
-				ID: uuid.NewString(), ReportID: report.ID,
-				Section: section, Label: label, Amount: round2(line.Amount),
-				Source: models.CMALineSourceManual, SortOrder: i,
-			}
-			// A system-sourced line keeps the ledger's own figure, whatever
-			// amount the submitted form carried for it — the distinction only
-			// means something if it cannot be typed over.
-			if amount, ok := systemLines[label]; ok {
-				entry.Amount = amount
-				entry.Source = models.CMALineSourceSystem
-				seen[label] = true
-			}
-			lines = append(lines, entry)
-		}
-		// A system line the submitted form dropped — deliberately or by a
-		// stale copy of the draft — is put back rather than let the report
-		// file without a figure the ledger can state. Appended after
-		// whatever was submitted, not re-sorted to cmaDefaultLines' own
-		// position, so the rest of an existing report's order is left alone.
-		for _, defaultLine := range cmaDefaultLines {
-			amount, isSystem := systemLines[defaultLine.Label]
-			if !isSystem || seen[defaultLine.Label] {
-				continue
-			}
-			lines = append(lines, models.CMAReportLine{
-				ID: uuid.NewString(), ReportID: report.ID,
-				Section: defaultLine.Section, Label: defaultLine.Label,
-				Amount: amount, Source: models.CMALineSourceSystem, SortOrder: len(lines),
-			})
-		}
-	}
-
-	err = DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Omit("Lines").Save(report).Error; err != nil {
-			return err
-		}
-		if lines != nil {
-			if err := tx.Where("report_id = ?", report.ID).Delete(&models.CMAReportLine{}).Error; err != nil {
-				return err
-			}
-			return tx.Create(&lines).Error
-		}
-		// Lines were not touched this save, but a system line's figure is
-		// refreshed regardless — see the comment above systemLines.
-		for label, amount := range systemLines {
-			if err := tx.Model(&models.CMAReportLine{}).
-				Where("report_id = ? AND label = ?", report.ID, label).
-				Updates(map[string]any{"amount": amount, "source": models.CMALineSourceSystem}).Error; err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	RecordAudit(actor, AuditModuleReports, "Amended CMA report draft", report.PeriodEnd, "")
-	return GetCMAReport(report.ID)
 }
 
 // ApproveCMAReportInput carries the sign-off.
