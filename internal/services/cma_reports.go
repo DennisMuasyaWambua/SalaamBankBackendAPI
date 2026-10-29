@@ -87,11 +87,40 @@ var liquidCurrentAssetLabels = map[string]bool{
 // account anywhere in this ledger: it tracks client funds and the firm's
 // own fee income, not SIBK's full corporate books, so those stay genuinely
 // manual. See models/cma_report.go.
-func systemSourcedCMALines(periodEnd time.Time) map[string]float64 {
-	lines := sibkFeeIncomeByCMALineForPeriod(periodEnd)
-	lines["Other Income"] = round2(lines["Other Income"] + sibkOtherIncomeForPeriod(periodEnd))
+func systemSourcedCMALines(periodStart, periodEnd time.Time) map[string]float64 {
+	lines := sibkFeeIncomeByCMALineForPeriod(periodStart, periodEnd)
+	lines["Other Income"] = round2(lines["Other Income"] + sibkOtherIncomeForPeriod(periodStart, periodEnd))
 	lines["Company Bank Account"] = sibkHouseCashAsAt(periodEnd)
 	return lines
+}
+
+// cmaPeriodStart is the day a report's own period opens: the day after the
+// period before it closed. A firm filing quarterly or annually is then
+// covered as naturally as one filing monthly, and two consecutive returns
+// can never count the same income twice — the second opens exactly where
+// the first left off, whatever the gap between them.
+//
+// A first report, with no period before it to run from, opens on 1 January
+// of its own year: the year to date, which is what a return states when
+// there is nothing prior to carry on from. Reading only the calendar month
+// the period ends in — which is what this used to do — silently dropped
+// every month of income before it, and reported a period with no accrual
+// of its own as a month of nothing earned.
+func cmaPeriodStart(priorPeriodID *string, periodEnd time.Time) time.Time {
+	yearStart := time.Date(periodEnd.Year(), time.January, 1, 0, 0, 0, 0, time.UTC)
+	if priorPeriodID == nil {
+		return yearStart
+	}
+
+	var prior models.CMAReport
+	if err := DB.Select("period_end").Where("id = ?", *priorPeriodID).First(&prior).Error; err != nil {
+		return yearStart
+	}
+	priorEnd, err := time.Parse(dateLayout, normaliseDate(prior.PeriodEnd))
+	if err != nil {
+		return yearStart
+	}
+	return priorEnd.AddDate(0, 0, 1)
 }
 
 // formatSystemLineSeed states what a report's system-sourced lines came to,
@@ -126,7 +155,8 @@ var cmaLineForManagementFeeAccount = map[string]string{
 }
 
 // sibkFeeIncomeByCMALineForPeriod is what SIBK actually earned in
-// management fees in the calendar month periodEnd falls in, split across
+// management fees over the report's whole period — periodStart to periodEnd
+// inclusive, as cmaPeriodStart strikes it — split across
 // the CMA template's own income lines by the asset class that earned each
 // share — Wakala Fixed Deposit, Private Financing and Rental each read
 // their own line; Sukuk, Special Fund and anything else fall to the
@@ -148,15 +178,15 @@ var cmaLineForManagementFeeAccount = map[string]string{
 //
 // Errors are swallowed to zero: a ledger that cannot be read yet must not
 // block a report being drafted, only leave the figures blank until it can.
-func sibkFeeIncomeByCMALineForPeriod(periodEnd time.Time) map[string]float64 {
+func sibkFeeIncomeByCMALineForPeriod(periodStart, periodEnd time.Time) map[string]float64 {
 	lines := map[string]float64{
 		"Fixed Deposit income": 0, "Private Financing": 0, "Rental Income": 0, "Fund Management Fees": 0,
 	}
 
-	from := time.Date(periodEnd.Year(), periodEnd.Month(), 1, 0, 0, 0, 0, time.UTC).Format(dateLayout)
 	var credits []models.JournalEntry
 	if err := DB.Where("account_code = ? AND side = ? AND entry_date >= ? AND entry_date <= ?",
-		AccFeePayableSIBK, models.SideCredit, from, periodEnd.Format(dateLayout)).
+		AccFeePayableSIBK, models.SideCredit,
+		periodStart.Format(dateLayout), periodEnd.Format(dateLayout)).
 		Find(&credits).Error; err != nil {
 		return lines
 	}
@@ -164,22 +194,30 @@ func sibkFeeIncomeByCMALineForPeriod(periodEnd time.Time) map[string]float64 {
 		return lines
 	}
 
-	entryNos := make([]string, 0, len(credits))
+	// Paired by transaction id, never by entry number: nextEntryNo allocates
+	// from a count of the numbers already used, so several transactions
+	// posted inside one database transaction — which is exactly what an
+	// accrual's own legs are — come out carrying the same JE number. One
+	// such number on this book covers thirty-two legs across sixteen
+	// transactions. transaction_id is what writeJournalPair actually writes
+	// one debit and one credit against, so it is the only key that pairs a
+	// leg with its own counterpart rather than with a stranger's.
+	transactionIDs := make([]string, 0, len(credits))
 	for _, credit := range credits {
-		entryNos = append(entryNos, credit.EntryNo)
+		transactionIDs = append(transactionIDs, credit.TransactionID)
 	}
 	var debits []models.JournalEntry
-	if err := DB.Where("entry_no IN ? AND side = ?", entryNos, models.SideDebit).
+	if err := DB.Where("transaction_id IN ? AND side = ?", transactionIDs, models.SideDebit).
 		Find(&debits).Error; err != nil {
 		return lines
 	}
-	debitAccountByEntryNo := make(map[string]string, len(debits))
+	debitAccountByTransaction := make(map[string]string, len(debits))
 	for _, debit := range debits {
-		debitAccountByEntryNo[debit.EntryNo] = debit.AccountCode
+		debitAccountByTransaction[debit.TransactionID] = debit.AccountCode
 	}
 
 	for _, credit := range credits {
-		label, known := cmaLineForManagementFeeAccount[debitAccountByEntryNo[credit.EntryNo]]
+		label, known := cmaLineForManagementFeeAccount[debitAccountByTransaction[credit.TransactionID]]
 		if !known {
 			label = "Fund Management Fees"
 		}
@@ -196,12 +234,12 @@ func sibkFeeIncomeByCMALineForPeriod(periodEnd time.Time) map[string]float64 {
 // see postingRules' Fee entry, billing.go's own default, and
 // investmentIncomeAccount's fallback — which is exactly what the CMA
 // template's "Other Income" line means.
-func sibkOtherIncomeForPeriod(periodEnd time.Time) float64 {
-	from := time.Date(periodEnd.Year(), periodEnd.Month(), 1, 0, 0, 0, 0, time.UTC).Format(dateLayout)
+func sibkOtherIncomeForPeriod(periodStart, periodEnd time.Time) float64 {
 	var total float64
 	if err := DB.Model(&models.JournalEntry{}).
 		Where("account_code = ? AND side = ? AND entry_date >= ? AND entry_date <= ?",
-			AccFeeIncome, models.SideCredit, from, periodEnd.Format(dateLayout)).
+			AccFeeIncome, models.SideCredit,
+			periodStart.Format(dateLayout), periodEnd.Format(dateLayout)).
 		Select("COALESCE(SUM(amount), 0)").Scan(&total).Error; err != nil {
 		return 0
 	}
@@ -292,7 +330,7 @@ func CreateCMAReport(actor *models.User, input CreateCMAReportInput) (*models.CM
 		Status:                  models.CMAReportDraft,
 	}
 
-	systemLines := systemSourcedCMALines(periodEnd)
+	systemLines := systemSourcedCMALines(cmaPeriodStart(priorID, periodEnd), periodEnd)
 	lines := make([]models.CMAReportLine, 0, len(cmaDefaultLines))
 	for i, defaultLine := range cmaDefaultLines {
 		line := models.CMAReportLine{
@@ -332,8 +370,23 @@ func ListCMAReports() ([]models.CMAReport, error) {
 	return reports, nil
 }
 
-// GetCMAReport loads one period with its lines.
+// GetCMAReport loads one period with its lines, a draft's system-sourced
+// figures re-read from the ledger first — see refreshSystemLines.
 func GetCMAReport(id string) (*models.CMAReport, error) {
+	report, err := loadCMAReport(id)
+	if err != nil {
+		return nil, err
+	}
+	if report.Status != models.CMAReportDraft {
+		return report, nil
+	}
+	if !refreshSystemLines(report) {
+		return report, nil
+	}
+	return loadCMAReport(id)
+}
+
+func loadCMAReport(id string) (*models.CMAReport, error) {
 	var report models.CMAReport
 	if err := DB.Preload("Lines", func(db *gorm.DB) *gorm.DB {
 		return db.Order("sort_order")
@@ -344,6 +397,42 @@ func GetCMAReport(id string) (*models.CMAReport, error) {
 		return nil, err
 	}
 	return &report, nil
+}
+
+// refreshSystemLines brings a draft's ledger-sourced lines up to date with
+// the books as they stand now, and reports whether anything moved.
+//
+// A draft is opened far more often than it is saved, and the ledger behind it
+// keeps moving while it sits open: a report created before a period's
+// accruals were posted was seeded with the zeros that were true at the time,
+// and showing those zeros until somebody happens to press Save states, on a
+// regulatory return, that nothing was earned. Only a draft is touched — an
+// approved period is signed-off history and never re-reads anything.
+//
+// Failures are swallowed: this is a read path, and a ledger or a write that
+// cannot be completed must leave the report readable rather than make it
+// unopenable.
+func refreshSystemLines(report *models.CMAReport) bool {
+	periodEnd, err := time.Parse(dateLayout, normaliseDate(report.PeriodEnd))
+	if err != nil {
+		return false
+	}
+	systemLines := systemSourcedCMALines(cmaPeriodStart(report.PriorPeriodID, periodEnd), periodEnd)
+
+	changed := false
+	for i := range report.Lines {
+		line := report.Lines[i]
+		amount, isSystem := systemLines[line.Label]
+		if !isSystem || (line.Amount == amount && line.Source == models.CMALineSourceSystem) {
+			continue
+		}
+		if err := DB.Model(&models.CMAReportLine{}).Where("id = ?", line.ID).
+			Updates(map[string]any{"amount": amount, "source": models.CMALineSourceSystem}).Error; err != nil {
+			return changed
+		}
+		changed = true
+	}
+	return changed
 }
 
 // CMAReportLineInput is one line on a draft report.
@@ -393,7 +482,7 @@ func UpdateCMAReport(actor *models.User, id string, input UpdateCMAReportInput) 
 	if err != nil {
 		return nil, err
 	}
-	systemLines := systemSourcedCMALines(periodEnd)
+	systemLines := systemSourcedCMALines(cmaPeriodStart(report.PriorPeriodID, periodEnd), periodEnd)
 
 	var lines []models.CMAReportLine
 	if input.Lines != nil {

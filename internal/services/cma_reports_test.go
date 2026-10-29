@@ -7,6 +7,7 @@ import (
 
 	"fundmanagementbackend/internal/models"
 
+	"github.com/google/uuid"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
@@ -48,6 +49,14 @@ func postJournal(t *testing.T, maker, checker *models.User, date, debit, credit 
 	return txn
 }
 
+// monthStartOf is the period start these tests strike their figures from —
+// the first of the month the period ends in, an explicit period of the kind
+// cmaPeriodStart derives from the report before this one, so a fixture dated
+// outside it genuinely falls outside and the assertion means what it says.
+func monthStartOf(periodEnd time.Time) time.Time {
+	return time.Date(periodEnd.Year(), periodEnd.Month(), 1, 0, 0, 0, 0, time.UTC)
+}
+
 func cleanupJournal(txns ...*models.Transaction) {
 	for _, txn := range txns {
 		DB.Where("transaction_id = ?", txn.ID).Delete(&models.JournalEntry{})
@@ -73,7 +82,7 @@ func TestCMAReportAttributesFeeIncomeByAssetClass(t *testing.T) {
 	sukuk := postJournal(t, maker, checker, inPeriod, AccSukukManagementFee, AccFeePayableSIBK, 300)
 	defer cleanupJournal(fixedDeposit, privateFinancing, rental, sukuk)
 
-	lines := systemSourcedCMALines(periodEnd)
+	lines := systemSourcedCMALines(monthStartOf(periodEnd), periodEnd)
 	for _, check := range []struct {
 		label string
 		want  float64
@@ -92,7 +101,7 @@ func TestCMAReportAttributesFeeIncomeByAssetClass(t *testing.T) {
 	after := postJournal(t, maker, checker, periodEnd.AddDate(0, 0, 1).Format(dateLayout),
 		AccFixedDepositManagementFee, AccFeePayableSIBK, 999)
 	defer cleanupJournal(after)
-	lines = systemSourcedCMALines(periodEnd)
+	lines = systemSourcedCMALines(monthStartOf(periodEnd), periodEnd)
 	if lines["Fixed Deposit income"] != 4000 {
 		t.Errorf("a posting after period end leaked in: Fixed Deposit income = %.2f, want 4000.00",
 			lines["Fixed Deposit income"])
@@ -116,7 +125,7 @@ func TestCMAReportOtherIncomeAndHouseCashAreIndependent(t *testing.T) {
 	houseCash := postJournal(t, maker, checker, inPeriod, AccCashHouse, AccPayables, 900)
 	defer cleanupJournal(fee, houseCash)
 
-	lines := systemSourcedCMALines(periodEnd)
+	lines := systemSourcedCMALines(monthStartOf(periodEnd), periodEnd)
 	if lines["Other Income"] != 650 {
 		t.Errorf("Other Income = %.2f, want 650.00", lines["Other Income"])
 	}
@@ -130,7 +139,7 @@ func TestCMAReportOtherIncomeAndHouseCashAreIndependent(t *testing.T) {
 	earlierCash := postJournal(t, maker, checker, "2026-01-05", AccCashHouse, AccPayables, 100)
 	earlierFee := postJournal(t, maker, checker, "2026-01-05", AccCashBOAUSD, AccFeeIncome, 100)
 	defer cleanupJournal(earlierCash, earlierFee)
-	lines = systemSourcedCMALines(periodEnd)
+	lines = systemSourcedCMALines(monthStartOf(periodEnd), periodEnd)
 	if lines["Company Bank Account"] != 1000 {
 		t.Errorf("Company Bank Account = %.2f, want 1000.00 (900 + an earlier 100 carried into the balance)",
 			lines["Company Bank Account"])
@@ -258,5 +267,101 @@ func TestCMAReportUpdateRestoresADroppedSystemLine(t *testing.T) {
 	}
 	if !found {
 		t.Error("Fixed Deposit income did not come back after being dropped from the submitted form")
+	}
+}
+
+// A return states its whole period, not the calendar month it happens to
+// close in: a fee earned in an earlier month of the same period belongs in
+// the figure. Asserted as a delta against whatever the books already hold,
+// so the test says the same thing on a seeded database as on an empty one.
+func TestCMAReportTotalsIncomeAcrossTheWholePeriod(t *testing.T) {
+	connectForCMATest(t)
+	maker := &models.User{ID: 6}
+	checker := &models.User{ID: 5}
+	periodEnd := time.Date(2026, 10, 19, 0, 0, 0, 0, time.UTC)
+	periodStart := cmaPeriodStart(nil, periodEnd)
+
+	if want := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC); !periodStart.Equal(want) {
+		t.Fatalf("a first report's period opens %s, want %s", periodStart, want)
+	}
+
+	before := systemSourcedCMALines(periodStart, periodEnd)["Fixed Deposit income"]
+
+	// Two accruals in the period, in different months, one of them well
+	// before the month the period closes in.
+	early := postJournal(t, maker, checker, "2026-02-11", AccFixedDepositManagementFee, AccFeePayableSIBK, 1200)
+	late := postJournal(t, maker, checker, periodEnd.Format(dateLayout),
+		AccFixedDepositManagementFee, AccFeePayableSIBK, 300)
+	// A prior year's accrual is outside this period and must stay out.
+	priorYear := postJournal(t, maker, checker, "2025-12-11", AccFixedDepositManagementFee, AccFeePayableSIBK, 7000)
+	defer cleanupJournal(early, late, priorYear)
+
+	after := systemSourcedCMALines(periodStart, periodEnd)["Fixed Deposit income"]
+	if got := round2(after - before); got != 1500 {
+		t.Errorf("Fixed Deposit income rose by %.2f over the period, want 1500.00 (1200 in February + 300 in October)", got)
+	}
+}
+
+// A draft created before its period's accruals were posted must not keep
+// showing the zeros that were true when it was opened: simply reading it
+// back brings the ledger's own figure with it, no save required.
+func TestCMAReportDraftRefreshesSystemLinesOnOpen(t *testing.T) {
+	connectForCMATest(t)
+	maker := &models.User{ID: 6}
+	checker := &models.User{ID: 5}
+	periodEnd := time.Date(2026, 10, 20, 0, 0, 0, 0, time.UTC)
+
+	report, err := CreateCMAReport(maker, CreateCMAReportInput{PeriodEnd: periodEnd.Format(dateLayout)})
+	if err != nil {
+		t.Fatalf("CreateCMAReport: %v", err)
+	}
+	defer DB.Select("Lines").Delete(report)
+
+	seeded := 0.0
+	for _, line := range report.Lines {
+		if line.Label == "Rental Income" {
+			seeded = line.Amount
+		}
+	}
+
+	// Accrued after the draft was created, which is the ordinary case: the
+	// report is opened for a period that is still being posted into.
+	rental := postJournal(t, maker, checker, periodEnd.Format(dateLayout),
+		AccRentalManagementFee, AccFeePayableSIBK, 2750)
+	defer cleanupJournal(rental)
+
+	reopened, err := GetCMAReport(report.ID)
+	if err != nil {
+		t.Fatalf("GetCMAReport: %v", err)
+	}
+	for _, line := range reopened.Lines {
+		if line.Label != "Rental Income" {
+			continue
+		}
+		if got := round2(line.Amount - seeded); got != 2750 {
+			t.Errorf("Rental Income rose by %.2f on reopening, want 2750.00 — the draft is still showing a stale figure", got)
+		}
+		return
+	}
+	t.Error("Rental Income is missing from the reopened draft")
+}
+
+// A report that follows another one opens the day that one closed, so two
+// consecutive returns can never state the same income twice.
+func TestCMAPeriodStartFollowsThePriorReport(t *testing.T) {
+	connectForCMATest(t)
+
+	prior := models.CMAReport{
+		ID: uuid.NewString(), PeriodEnd: "2026-06-30",
+		PreparedByUserID: 6, Status: models.CMAReportDraft,
+	}
+	if err := DB.Create(&prior).Error; err != nil {
+		t.Fatalf("create prior: %v", err)
+	}
+	defer DB.Delete(&models.CMAReport{}, "id = ?", prior.ID)
+
+	got := cmaPeriodStart(&prior.ID, time.Date(2026, 9, 30, 0, 0, 0, 0, time.UTC))
+	if want := time.Date(2026, time.July, 1, 0, 0, 0, 0, time.UTC); !got.Equal(want) {
+		t.Errorf("period start = %s, want %s (the day after the prior period closed)", got, want)
 	}
 }
