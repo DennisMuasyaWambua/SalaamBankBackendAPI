@@ -82,23 +82,26 @@ var liquidCurrentAssetLabels = map[string]bool{
 // UpdateCMAReport can recompute and re-assert them on every save, the
 // preparer's own figure for either one discarded rather than kept.
 //
-// Only two lines qualify today. Every other one — payroll, PPE, share
-// capital movements, lease liabilities, trade receivables and the rest —
-// has no account anywhere in this ledger: it tracks client funds and the
-// firm's own fee income, not SIBK's full corporate books, so those stay
-// genuinely manual. See models/cma_report.go.
+// Every other line — payroll, PPE, share capital movements, lease
+// liabilities, trade receivables, advisory fees and the rest — has no
+// account anywhere in this ledger: it tracks client funds and the firm's
+// own fee income, not SIBK's full corporate books, so those stay genuinely
+// manual. See models/cma_report.go.
 func systemSourcedCMALines(periodEnd time.Time) map[string]float64 {
-	return map[string]float64{
-		"Fund Management Fees": sibkFeeIncomeForPeriod(periodEnd),
-		"Company Bank Account": sibkHouseCashAsAt(periodEnd),
-	}
+	lines := sibkFeeIncomeByCMALineForPeriod(periodEnd)
+	lines["Other Income"] = round2(lines["Other Income"] + sibkOtherIncomeForPeriod(periodEnd))
+	lines["Company Bank Account"] = sibkHouseCashAsAt(periodEnd)
+	return lines
 }
 
 // formatSystemLineSeed states what a report's system-sourced lines came to,
 // labels in a fixed order so the same report always audits identically
 // rather than however a map happened to range this time.
 func formatSystemLineSeed(systemLines map[string]float64) string {
-	order := []string{"Fund Management Fees", "Company Bank Account"}
+	order := []string{
+		"Fixed Deposit income", "Private Financing", "Rental Income",
+		"Fund Management Fees", "Other Income", "Company Bank Account",
+	}
 	parts := make([]string, 0, len(order))
 	for _, label := range order {
 		if amount, ok := systemLines[label]; ok {
@@ -108,29 +111,97 @@ func formatSystemLineSeed(systemLines map[string]float64) string {
 	return strings.Join(parts, "; ")
 }
 
-// sibkFeeIncomeForPeriod is what SIBK actually earned in management fees —
-// across every asset class it manages, Wakala, private financing, rental,
-// sukuk and special fund alike — in the calendar month periodEnd falls in.
+// cmaLineForManagementFeeAccount names which CMA income line one asset
+// class's own management-fee account attributes to — the same account
+// managementFeeAccount (services/profit_accrual.go) resolves an accrual's
+// firm-share leg onto, read backwards. A class with no line of its own
+// (sukuk, special fund, and anything managementFeeAccount cannot place)
+// falls to "Fund Management Fees" — the one line general enough to be the
+// right home for a share of SIBK's income this template never gave its own
+// row to, rather than inventing a label the firm's own form does not carry.
+var cmaLineForManagementFeeAccount = map[string]string{
+	AccFixedDepositManagementFee:     "Fixed Deposit income",
+	AccPrivateFinancingManagementFee: "Private Financing",
+	AccRentalManagementFee:           "Rental Income",
+}
+
+// sibkFeeIncomeByCMALineForPeriod is what SIBK actually earned in
+// management fees in the calendar month periodEnd falls in, split across
+// the CMA template's own income lines by the asset class that earned each
+// share — Wakala Fixed Deposit, Private Financing and Rental each read
+// their own line; Sukuk, Special Fund and anything else fall to the
+// template's one general line, "Fund Management Fees", so no class's
+// income is silently dropped for having no row of its own.
 //
 // Read off Fund Management Fee Payable — SIBK (2320), the account every
 // class's accrual credits with the firm's own share the moment profit is
-// recognised (see accrualLegsFor), rather than off the 4800 group the
-// chart carries one mirror income account per class under: nothing in this
-// system ever actually posts to those — there is no step that sweeps 2320
-// into them — so reading "48"-prefixed income the way the trial balance
-// reads any other income account would silently report every period's true
-// fee income as zero. 2320 is where the money genuinely lands, which is
-// why the firm's own SIBK Statement (services/period_statements.go) is
-// built from the same account.
+// recognised (see accrualLegsFor), attributed by the debit leg of the same
+// journal entry — the class-specific management-fee expense account the
+// accrual charged to raise that credit. The chart also carries a 4800
+// group, one mirror income account per class, which would be the more
+// direct read if anything ever posted to it — nothing does, there is no
+// step that sweeps 2320 into it — so reading "48"-prefixed income the way
+// the trial balance reads any other income account would silently report
+// every period's true fee income as zero. 2320 is where the money
+// genuinely lands, which is why the firm's own SIBK Statement
+// (services/period_statements.go) is built from the same account.
 //
 // Errors are swallowed to zero: a ledger that cannot be read yet must not
-// block a report being drafted, only leave the figure blank until it can.
-func sibkFeeIncomeForPeriod(periodEnd time.Time) float64 {
+// block a report being drafted, only leave the figures blank until it can.
+func sibkFeeIncomeByCMALineForPeriod(periodEnd time.Time) map[string]float64 {
+	lines := map[string]float64{
+		"Fixed Deposit income": 0, "Private Financing": 0, "Rental Income": 0, "Fund Management Fees": 0,
+	}
+
+	from := time.Date(periodEnd.Year(), periodEnd.Month(), 1, 0, 0, 0, 0, time.UTC).Format(dateLayout)
+	var credits []models.JournalEntry
+	if err := DB.Where("account_code = ? AND side = ? AND entry_date >= ? AND entry_date <= ?",
+		AccFeePayableSIBK, models.SideCredit, from, periodEnd.Format(dateLayout)).
+		Find(&credits).Error; err != nil {
+		return lines
+	}
+	if len(credits) == 0 {
+		return lines
+	}
+
+	entryNos := make([]string, 0, len(credits))
+	for _, credit := range credits {
+		entryNos = append(entryNos, credit.EntryNo)
+	}
+	var debits []models.JournalEntry
+	if err := DB.Where("entry_no IN ? AND side = ?", entryNos, models.SideDebit).
+		Find(&debits).Error; err != nil {
+		return lines
+	}
+	debitAccountByEntryNo := make(map[string]string, len(debits))
+	for _, debit := range debits {
+		debitAccountByEntryNo[debit.EntryNo] = debit.AccountCode
+	}
+
+	for _, credit := range credits {
+		label, known := cmaLineForManagementFeeAccount[debitAccountByEntryNo[credit.EntryNo]]
+		if !known {
+			label = "Fund Management Fees"
+		}
+		lines[label] = round2(lines[label] + credit.Amount)
+	}
+	return lines
+}
+
+// sibkOtherIncomeForPeriod is SIBK's own income that does not belong to any
+// asset class's management fee — an ad-hoc client fee captured through the
+// accounting module's own Fee transaction type, a bill raised on a client
+// not tied to a mandate, or the accrual of an asset class the chart has no
+// class-specific income line for. All three post to Other Income (4220) —
+// see postingRules' Fee entry, billing.go's own default, and
+// investmentIncomeAccount's fallback — which is exactly what the CMA
+// template's "Other Income" line means.
+func sibkOtherIncomeForPeriod(periodEnd time.Time) float64 {
 	from := time.Date(periodEnd.Year(), periodEnd.Month(), 1, 0, 0, 0, 0, time.UTC).Format(dateLayout)
 	var total float64
 	if err := DB.Model(&models.JournalEntry{}).
 		Where("account_code = ? AND side = ? AND entry_date >= ? AND entry_date <= ?",
-			AccFeePayableSIBK, models.SideCredit, from, periodEnd.Format(dateLayout)).
+			AccFeeIncome, models.SideCredit, from, periodEnd.Format(dateLayout)).
 		Select("COALESCE(SUM(amount), 0)").Scan(&total).Error; err != nil {
 		return 0
 	}

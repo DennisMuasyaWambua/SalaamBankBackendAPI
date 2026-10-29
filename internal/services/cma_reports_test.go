@@ -12,10 +12,10 @@ import (
 	"gorm.io/gorm/logger"
 )
 
-// systemSourcedCMALines reads two real accounts — 2320 and 1190 — so it is
-// exercised against a real database, with a fixture built the same way the
-// ledger itself is: posted journal entries, through CreateTransaction and
-// PostTransaction, rather than rows inserted straight into the table.
+// The system-sourced CMA lines read real posted accounts, so they are
+// exercised here against a real database, with fixtures built the same way
+// the ledger itself is: posted journal entries, through CreateTransaction
+// and PostTransaction, rather than rows inserted straight into the table.
 //
 //	CMA_DSN="host=... dbname=... sslmode=disable" go test ./internal/services/ -run CMAReport
 func connectForCMATest(t *testing.T) {
@@ -55,23 +55,37 @@ func cleanupJournal(txns ...*models.Transaction) {
 	}
 }
 
-func TestCMAReportSystemLinesReadRealPostings(t *testing.T) {
+// Every class with its own CMA line reads its own figure, a class without
+// one (sukuk, here) falls to the template's general "Fund Management Fees"
+// line, and nothing bleeds between lines that happen to share an account on
+// one side of their posting but not the other.
+func TestCMAReportAttributesFeeIncomeByAssetClass(t *testing.T) {
 	connectForCMATest(t)
 	maker := &models.User{ID: 6}
 	checker := &models.User{ID: 5}
 	periodEnd := time.Date(2026, 10, 15, 0, 0, 0, 0, time.UTC)
 	inPeriod := periodEnd.Format(dateLayout)
 
-	feeTxn := postJournal(t, maker, checker, inPeriod, AccFixedDepositManagementFee, AccFeePayableSIBK, 4000)
-	cashTxn := postJournal(t, maker, checker, inPeriod, AccCashHouse, AccFeeIncome, 2500)
-	defer cleanupJournal(feeTxn, cashTxn)
+	fixedDeposit := postJournal(t, maker, checker, inPeriod, AccFixedDepositManagementFee, AccFeePayableSIBK, 4000)
+	privateFinancing := postJournal(t, maker, checker, inPeriod, AccPrivateFinancingManagementFee, AccFeePayableSIBK, 1500)
+	rental := postJournal(t, maker, checker, inPeriod, AccRentalManagementFee, AccFeePayableSIBK, 800)
+	// Sukuk carries no CMA line of its own — must fall to the general one.
+	sukuk := postJournal(t, maker, checker, inPeriod, AccSukukManagementFee, AccFeePayableSIBK, 300)
+	defer cleanupJournal(fixedDeposit, privateFinancing, rental, sukuk)
 
 	lines := systemSourcedCMALines(periodEnd)
-	if lines["Fund Management Fees"] != 4000 {
-		t.Errorf("Fund Management Fees = %.2f, want 4000.00", lines["Fund Management Fees"])
-	}
-	if lines["Company Bank Account"] != 2500 {
-		t.Errorf("Company Bank Account = %.2f, want 2500.00", lines["Company Bank Account"])
+	for _, check := range []struct {
+		label string
+		want  float64
+	}{
+		{"Fixed Deposit income", 4000},
+		{"Private Financing", 1500},
+		{"Rental Income", 800},
+		{"Fund Management Fees", 300},
+	} {
+		if lines[check.label] != check.want {
+			t.Errorf("%s = %.2f, want %.2f", check.label, lines[check.label], check.want)
+		}
 	}
 
 	// Posted the day after the period end must not count.
@@ -79,19 +93,51 @@ func TestCMAReportSystemLinesReadRealPostings(t *testing.T) {
 		AccFixedDepositManagementFee, AccFeePayableSIBK, 999)
 	defer cleanupJournal(after)
 	lines = systemSourcedCMALines(periodEnd)
-	if lines["Fund Management Fees"] != 4000 {
-		t.Errorf("a posting after period end leaked in: Fund Management Fees = %.2f, want 4000.00",
-			lines["Fund Management Fees"])
+	if lines["Fixed Deposit income"] != 4000 {
+		t.Errorf("a posting after period end leaked in: Fixed Deposit income = %.2f, want 4000.00",
+			lines["Fixed Deposit income"])
+	}
+}
+
+// Other Income and Company Bank Account each read their own account and do
+// not pick up one another's postings.
+func TestCMAReportOtherIncomeAndHouseCashAreIndependent(t *testing.T) {
+	connectForCMATest(t)
+	maker := &models.User{ID: 6}
+	checker := &models.User{ID: 5}
+	periodEnd := time.Date(2026, 10, 18, 0, 0, 0, 0, time.UTC)
+	inPeriod := periodEnd.Format(dateLayout)
+
+	// Other Income: an ad-hoc fee, landing in client cash, not SIBK's house
+	// account — must not move Company Bank Account.
+	fee := postJournal(t, maker, checker, inPeriod, AccCashBOAUSD, AccFeeIncome, 650)
+	// Company Bank Account: cash moving into SIBK's own house account
+	// against a payable, not against Other Income — must not move it.
+	houseCash := postJournal(t, maker, checker, inPeriod, AccCashHouse, AccPayables, 900)
+	defer cleanupJournal(fee, houseCash)
+
+	lines := systemSourcedCMALines(periodEnd)
+	if lines["Other Income"] != 650 {
+		t.Errorf("Other Income = %.2f, want 650.00", lines["Other Income"])
+	}
+	if lines["Company Bank Account"] != 900 {
+		t.Errorf("Company Bank Account = %.2f, want 900.00", lines["Company Bank Account"])
 	}
 
 	// The house cash balance is cumulative since inception, not just the
-	// period's own flow, so a second, earlier credit still counts.
-	earlier := postJournal(t, maker, checker, "2026-01-05", AccCashHouse, AccFeeIncome, 1000)
-	defer cleanupJournal(earlier)
+	// period's own flow, so an earlier credit still counts; Other Income,
+	// an income-statement line, is the period's own flow only.
+	earlierCash := postJournal(t, maker, checker, "2026-01-05", AccCashHouse, AccPayables, 100)
+	earlierFee := postJournal(t, maker, checker, "2026-01-05", AccCashBOAUSD, AccFeeIncome, 100)
+	defer cleanupJournal(earlierCash, earlierFee)
 	lines = systemSourcedCMALines(periodEnd)
-	if lines["Company Bank Account"] != 3500 {
-		t.Errorf("Company Bank Account = %.2f, want 3500.00 (2500 + an earlier 1000 carried into the balance)",
+	if lines["Company Bank Account"] != 1000 {
+		t.Errorf("Company Bank Account = %.2f, want 1000.00 (900 + an earlier 100 carried into the balance)",
 			lines["Company Bank Account"])
+	}
+	if lines["Other Income"] != 650 {
+		t.Errorf("Other Income = %.2f, want 650.00 unchanged — an earlier period's fee must not count",
+			lines["Other Income"])
 	}
 }
 
@@ -116,15 +162,15 @@ func TestCMAReportUpdateDiscardsAnOverrideOfASystemLine(t *testing.T) {
 
 	var feeLine models.CMAReportLine
 	for _, line := range report.Lines {
-		if line.Label == "Fund Management Fees" {
+		if line.Label == "Fixed Deposit income" {
 			feeLine = line
 		}
 	}
 	if feeLine.Amount != 7000 {
-		t.Fatalf("seeded Fund Management Fees = %.2f, want 7000.00", feeLine.Amount)
+		t.Fatalf("seeded Fixed Deposit income = %.2f, want 7000.00", feeLine.Amount)
 	}
 	if feeLine.Source != models.CMALineSourceSystem {
-		t.Errorf("seeded Fund Management Fees source = %q, want %q", feeLine.Source, models.CMALineSourceSystem)
+		t.Errorf("seeded Fixed Deposit income source = %q, want %q", feeLine.Source, models.CMALineSourceSystem)
 	}
 
 	// Submit every line back with the system one's amount tampered with, and
@@ -132,7 +178,7 @@ func TestCMAReportUpdateDiscardsAnOverrideOfASystemLine(t *testing.T) {
 	submitted := make([]CMAReportLineInput, 0, len(report.Lines))
 	for _, line := range report.Lines {
 		amount := line.Amount
-		if line.Label == "Fund Management Fees" {
+		if line.Label == "Fixed Deposit income" {
 			amount = 999999 // what a preparer typing over it would try
 		}
 		if line.Label == "Employee Cost" {
@@ -149,21 +195,21 @@ func TestCMAReportUpdateDiscardsAnOverrideOfASystemLine(t *testing.T) {
 	var gotFee, gotManual *models.CMAReportLine
 	for i := range updated.Lines {
 		switch updated.Lines[i].Label {
-		case "Fund Management Fees":
+		case "Fixed Deposit income":
 			gotFee = &updated.Lines[i]
 		case "Employee Cost":
 			gotManual = &updated.Lines[i]
 		}
 	}
 	if gotFee == nil {
-		t.Fatal("Fund Management Fees is missing after the update")
+		t.Fatal("Fixed Deposit income is missing after the update")
 	}
 	if gotFee.Amount != 7000 {
-		t.Errorf("Fund Management Fees after update = %.2f, want 7000.00 (the override must be discarded)",
+		t.Errorf("Fixed Deposit income after update = %.2f, want 7000.00 (the override must be discarded)",
 			gotFee.Amount)
 	}
 	if gotFee.Source != models.CMALineSourceSystem {
-		t.Errorf("Fund Management Fees source after update = %q, want %q", gotFee.Source, models.CMALineSourceSystem)
+		t.Errorf("Fixed Deposit income source after update = %q, want %q", gotFee.Source, models.CMALineSourceSystem)
 	}
 	if gotManual == nil || gotManual.Amount != 123.45 {
 		t.Errorf("Employee Cost did not take the submitted amount: %+v", gotManual)
@@ -190,7 +236,7 @@ func TestCMAReportUpdateRestoresADroppedSystemLine(t *testing.T) {
 
 	submitted := make([]CMAReportLineInput, 0, len(report.Lines))
 	for _, line := range report.Lines {
-		if line.Label == "Fund Management Fees" {
+		if line.Label == "Fixed Deposit income" {
 			continue // dropped
 		}
 		submitted = append(submitted, CMAReportLineInput{Section: line.Section, Label: line.Label, Amount: line.Amount})
@@ -203,14 +249,14 @@ func TestCMAReportUpdateRestoresADroppedSystemLine(t *testing.T) {
 
 	found := false
 	for _, line := range updated.Lines {
-		if line.Label == "Fund Management Fees" {
+		if line.Label == "Fixed Deposit income" {
 			found = true
 			if line.Amount != 5500 {
-				t.Errorf("restored Fund Management Fees = %.2f, want 5500.00", line.Amount)
+				t.Errorf("restored Fixed Deposit income = %.2f, want 5500.00", line.Amount)
 			}
 		}
 	}
 	if !found {
-		t.Error("Fund Management Fees did not come back after being dropped from the submitted form")
+		t.Error("Fixed Deposit income did not come back after being dropped from the submitted form")
 	}
 }
