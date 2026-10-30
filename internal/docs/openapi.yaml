@@ -5608,12 +5608,29 @@ components:
     StatementRow:
       type: object
       properties:
-        code: { type: string }
+        code:
+          type: string
+          description: Set when the line is backed by a single account.
+        codes:
+          type: array
+          items: { type: string }
+          description: Set instead of code when the line aggregates several accounts.
         name: { type: string }
+        amount: { type: number, format: double }
+
+    ClientProfitShare:
+      type: object
+      properties:
+        client_id: { type: string }
+        client_name: { type: string }
         amount: { type: number, format: double }
 
     ProfitAndLoss:
       type: object
+      description: |
+        The firm's own income statement layout: income by asset class, the
+        deductions a period's profit accrual carves off, and PROFIT TO
+        CLIENTS split per client.
       properties:
         from: { type: string, format: date }
         to: { type: string, format: date }
@@ -5621,35 +5638,67 @@ components:
         income:
           type: array
           items: { $ref: "#/components/schemas/StatementRow" }
-        expenses:
+        total_income: { type: number, format: double }
+        deductions:
           type: array
           items: { $ref: "#/components/schemas/StatementRow" }
-        total_income: { type: number, format: double }
-        total_expense: { type: number, format: double }
-        net_profit: { type: number, format: double }
+          description: Withholding tax, final tax, custody fees, and the SIBK financial services charge.
+        total_deductions: { type: number, format: double }
+        net_income_attributable_to_clients: { type: number, format: double }
+        direct_expenses:
+          type: array
+          items: { $ref: "#/components/schemas/StatementRow" }
+          description: Expenses borne directly by clients (property transfer, taxes, write-offs).
+        total_direct_expenses: { type: number, format: double }
+        profit_to_clients: { type: number, format: double }
+        client_shares:
+          type: array
+          items: { $ref: "#/components/schemas/ClientProfitShare" }
+          description: Approximate per-client split of profit_to_clients, from posted PROFIT transactions in the period.
 
     BalanceSheet:
       type: object
+      description: |
+        The firm's own layout: assets by type, netted against what is owed
+        outright to reach the assets under management, then how that AUM is
+        funded by client money.
       properties:
         as_at: { type: string, format: date }
         currency: { type: string }
         assets:
           type: array
           items: { $ref: "#/components/schemas/StatementRow" }
+        total_assets: { type: number, format: double }
         liabilities:
           type: array
           items: { $ref: "#/components/schemas/StatementRow" }
-        equity:
+        total_liabilities: { type: number, format: double }
+        net_assets_aum:
+          type: number
+          format: double
+          description: total_assets less total_liabilities.
+        funded_by:
           type: array
           items: { $ref: "#/components/schemas/StatementRow" }
-          description: |
-            Includes a "Profit for the period" line with no account code, which
-            is what makes the two sides agree before a year-end close.
-        total_assets: { type: number, format: double }
-        total_liabilities: { type: number, format: double }
-        total_equity: { type: number, format: double }
-        total_liabilities_equity: { type: number, format: double }
-        balanced: { type: boolean }
+          description: Capital contributed/withdrawn and profit credited/paid out, cumulative since inception.
+        client_funds: { type: number, format: double }
+        other_equity:
+          type: array
+          items: { $ref: "#/components/schemas/StatementRow" }
+          description: Normally empty; non-zero only if a hand-written journal reached the Client Profits or Fund Equity groups.
+        total_other_equity: { type: number, format: double }
+        client_funds_ledger:
+          type: number
+          format: double
+          description: The Client Trust Funds group (2100) as actually posted.
+        balanced:
+          type: boolean
+          description: net_assets_aum equals client_funds_ledger plus total_other_equity.
+        difference:
+          type: number
+          format: double
+          description: client_funds_ledger less client_funds — a control check, normally zero.
+        difference_matched: { type: boolean }
 
     AccountingControl:
       type: object

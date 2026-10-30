@@ -6,6 +6,7 @@ package services
 
 import (
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -646,11 +647,18 @@ func BuildGeneralLedger(accountCode, from, to string) ([]GeneralLedgerRow, error
 	}
 
 	// Narrowing by account still has to return both legs of a matching entry,
-	// so the filter selects entry numbers rather than rows.
+	// so the filter selects entry numbers rather than rows. A curated
+	// statement line can aggregate several accounts (e.g. "Deposits" is 1210
+	// and 1220 together), so the caller may pass a comma-separated list.
 	if code := strings.TrimSpace(accountCode); code != "" {
+		codes := strings.Split(code, ",")
+		for i, value := range codes {
+			codes[i] = strings.TrimSpace(value)
+		}
+
 		var entryNos []string
 		if err := DB.Model(&models.JournalEntry{}).
-			Where("account_code = ?", code).
+			Where("account_code IN ?", codes).
 			Distinct().Pluck("entry_no", &entryNos).Error; err != nil {
 			return nil, err
 		}
@@ -836,77 +844,275 @@ func BuildTrialBalance(from, to string) (*TrialBalance, error) {
 	return trialBalance, nil
 }
 
+// StatementRow is one line of a financial statement. Codes carries every GL
+// account the line aggregates when there is more than one (e.g. "Deposits" is
+// 1210 and 1220 together); Code is set too, to whichever of them is first,
+// so a single-account line can still be addressed the old way.
 type StatementRow struct {
-	Code   string  `json:"code"`
-	Name   string  `json:"name"`
-	Amount float64 `json:"amount"`
+	Code   string   `json:"code,omitempty"`
+	Codes  []string `json:"codes,omitempty"`
+	Name   string   `json:"name"`
+	Amount float64  `json:"amount"`
+}
+
+// namedRow is a line backed by one or more GL accounts, signed so a positive
+// figure always reads as "more of this line" — income and liability-side
+// amounts are negated from their natural (credit) balance.
+func namedRow(name string, net map[string]float64, negate bool, codes ...string) StatementRow {
+	amount := sumCodes(net, codes...)
+	if negate {
+		amount = -amount
+	}
+	row := StatementRow{Name: name, Amount: round2(amount)}
+	if len(codes) == 1 {
+		row.Code = codes[0]
+	} else {
+		row.Codes = codes
+	}
+	return row
+}
+
+// netByAccountCode indexes a set of balances by account code, for the lookups
+// the curated statements below do repeatedly.
+func netByAccountCode(balances []accountBalance) map[string]float64 {
+	net := make(map[string]float64, len(balances))
+	for _, balance := range balances {
+		net[balance.account.Code] = balance.net
+	}
+	return net
+}
+
+func sumCodes(net map[string]float64, codes ...string) float64 {
+	var total float64
+	for _, code := range codes {
+		total += net[code]
+	}
+	return total
+}
+
+func codeInScope(code string, scope []string) bool {
+	if scope == nil {
+		return true
+	}
+	return slices.Contains(scope, code)
+}
+
+// sweepRemaining is what keeps a curated statement honest: every non-zero
+// account of accountType, optionally narrowed to scope, that a named line
+// above hasn't already claimed (consumed), surfaces here as its own row
+// instead of silently disappearing because it has no dedicated line in the
+// template this report follows.
+func sweepRemaining(balances []accountBalance, accountType string, scope []string, consumed map[string]bool) []StatementRow {
+	rows := []StatementRow{}
+	for _, balance := range balances {
+		if balance.account.Type != accountType || balance.net == 0 {
+			continue
+		}
+		if consumed[balance.account.Code] || !codeInScope(balance.account.Code, scope) {
+			continue
+		}
+		amount := balance.net
+		if accountType == models.AccountIncome || accountType == models.AccountLiability || accountType == models.AccountEquity {
+			amount = -amount
+		}
+		rows = append(rows, StatementRow{Code: balance.account.Code, Name: balance.account.Name, Amount: round2(amount)})
+	}
+	return rows
+}
+
+func sumRows(rows []StatementRow) float64 {
+	var total float64
+	for _, row := range rows {
+		total += row.Amount
+	}
+	return round2(total)
+}
+
+// ClientProfitShare is one client's share of PROFIT TO CLIENTS for the
+// period — the "of which" line of the firm's own P&L layout.
+type ClientProfitShare struct {
+	ClientID   string  `json:"client_id"`
+	ClientName string  `json:"client_name"`
+	Amount     float64 `json:"amount"`
+}
+
+// clientProfitShares sums posted PROFIT transactions per client over the
+// period. It approximates ProfitToClients rather than splitting it exactly:
+// direct expenses (property transfer taxes, write-offs) are booked at firm
+// level, not against a specific client's PROFIT postings.
+func clientProfitShares(from, to string) ([]ClientProfitShare, error) {
+	transactions, err := postedTransactions(TransactionFilters{Type: models.TxnTypeProfit, From: from, To: to})
+	if err != nil {
+		return nil, err
+	}
+	names, err := clientNameLookup()
+	if err != nil {
+		return nil, err
+	}
+
+	totals := make(map[string]float64)
+	order := make([]string, 0, len(transactions))
+	for _, transaction := range transactions {
+		if transaction.ClientID == nil {
+			continue
+		}
+		id := *transaction.ClientID
+		if _, seen := totals[id]; !seen {
+			order = append(order, id)
+		}
+		totals[id] += transaction.BaseAmount
+	}
+
+	shares := make([]ClientProfitShare, 0, len(order))
+	for _, id := range order {
+		shares = append(shares, ClientProfitShare{ClientID: id, ClientName: names[id], Amount: round2(totals[id])})
+	}
+	sort.SliceStable(shares, func(i, j int) bool { return shares[i].Amount > shares[j].Amount })
+	return shares, nil
+}
+
+// sibkManagementFeeAccounts are the manager's profit-share, one per asset
+// class — together the "Financial Services Charge (SIBK)" the P&L carves
+// off a period's income before anything is left for the client.
+var sibkManagementFeeAccounts = []string{
+	AccFixedDepositManagementFee, AccPrivateFinancingManagementFee,
+	AccRentalManagementFee, AccSukukManagementFee, AccSpecialFundManagementFee,
 }
 
 type ProfitAndLoss struct {
-	From         string         `json:"from"`
-	To           string         `json:"to"`
-	Currency     string         `json:"currency"`
-	Income       []StatementRow `json:"income"`
-	Expenses     []StatementRow `json:"expenses"`
-	TotalIncome  float64        `json:"total_income"`
-	TotalExpense float64        `json:"total_expense"`
-	NetProfit    float64        `json:"net_profit"`
+	From     string `json:"from"`
+	To       string `json:"to"`
+	Currency string `json:"currency"`
+
+	Income      []StatementRow `json:"income"`
+	TotalIncome float64        `json:"total_income"`
+
+	Deductions      []StatementRow `json:"deductions"`
+	TotalDeductions float64        `json:"total_deductions"`
+
+	NetIncomeAttributableToClients float64 `json:"net_income_attributable_to_clients"`
+
+	DirectExpenses      []StatementRow `json:"direct_expenses"`
+	TotalDirectExpenses float64        `json:"total_direct_expenses"`
+
+	ProfitToClients float64             `json:"profit_to_clients"`
+	ClientShares    []ClientProfitShare `json:"client_shares"`
 }
 
-// BuildProfitAndLoss reports income as credits less debits and expenses the
-// other way round, so both read positive.
+// BuildProfitAndLoss curates the income statement into the firm's own
+// layout: income by asset class, the deductions a period's profit accrual
+// carves off before anything is left for the client, and a per-client split
+// of what that leaves. Every named line is backed by one or more accounts in
+// the chart; sweepRemaining guarantees a posting to an account outside the
+// named lines still surfaces rather than silently disappearing.
 func BuildProfitAndLoss(from, to string) (*ProfitAndLoss, error) {
 	balances, err := accountBalances(from, to)
 	if err != nil {
 		return nil, err
 	}
+	net := netByAccountCode(balances)
 
-	report := &ProfitAndLoss{
-		From: from, To: to, Currency: baseCurrency,
-		Income: []StatementRow{}, Expenses: []StatementRow{},
+	report := &ProfitAndLoss{From: from, To: to, Currency: baseCurrency}
+
+	income := []StatementRow{
+		namedRow("Income — Investment Property", net, true, AccRentalIncome),
+		namedRow("Income — Deposits", net, true, AccFixedDepositIncome),
+		namedRow("Income — Sukuk Bonds", net, true, AccSukukIncome),
+		namedRow("Income — Special Funds", net, true, AccSpecialFundIncome),
+		namedRow("Income — Private Financing", net, true, AccPrivateFinancingIncome),
+		{
+			Name: "Income — FX gain / (loss)", Codes: []string{AccFXGain, AccFXLoss},
+			Amount: round2(-net[AccFXGain] - net[AccFXLoss]),
+		},
 	}
-
-	for _, balance := range balances {
-		switch balance.account.Type {
-		case models.AccountIncome:
-			amount := -balance.net
-			if amount == 0 {
-				continue
-			}
-			report.Income = append(report.Income, StatementRow{balance.account.Code, balance.account.Name, amount})
-			report.TotalIncome += amount
-		case models.AccountExpense:
-			amount := balance.net
-			if amount == 0 {
-				continue
-			}
-			report.Expenses = append(report.Expenses, StatementRow{balance.account.Code, balance.account.Name, amount})
-			report.TotalExpense += amount
-		}
+	incomeConsumed := map[string]bool{
+		AccRentalIncome: true, AccFixedDepositIncome: true, AccSukukIncome: true,
+		AccSpecialFundIncome: true, AccPrivateFinancingIncome: true,
+		AccFXGain: true, AccFXLoss: true,
 	}
+	income = append(income, sweepRemaining(balances, models.AccountIncome, nil, incomeConsumed)...)
+	report.Income = income
+	report.TotalIncome = sumRows(income)
 
-	report.TotalIncome = round2(report.TotalIncome)
-	report.TotalExpense = round2(report.TotalExpense)
-	report.NetProfit = round2(report.TotalIncome - report.TotalExpense)
+	deductions := []StatementRow{
+		namedRow("Less: withholding tax at source", net, false, AccWithholdingTaxAtSource),
+		namedRow("Less: final withholding tax", net, false, AccWithholdingTaxFinal),
+		namedRow("Less: custody fees", net, false, AccCustodyFeeExpense),
+		namedRow("Less: Financial Services Charge (SIBK)", net, false, sibkManagementFeeAccounts...),
+	}
+	deductionsConsumed := map[string]bool{
+		AccFXLoss: true, AccWithholdingTaxAtSource: true,
+		AccWithholdingTaxFinal: true, AccCustodyFeeExpense: true,
+	}
+	for _, code := range sibkManagementFeeAccounts {
+		deductionsConsumed[code] = true
+	}
+	report.Deductions = deductions
+	report.TotalDeductions = sumRows(deductions)
+
+	report.NetIncomeAttributableToClients = round2(report.TotalIncome - report.TotalDeductions)
+
+	direct := sweepRemaining(balances, models.AccountExpense, nil, deductionsConsumed)
+	report.DirectExpenses = direct
+	report.TotalDirectExpenses = sumRows(direct)
+
+	report.ProfitToClients = round2(report.NetIncomeAttributableToClients - report.TotalDirectExpenses)
+
+	shares, err := clientProfitShares(from, to)
+	if err != nil {
+		return nil, err
+	}
+	report.ClientShares = shares
+
 	return report, nil
 }
 
 type BalanceSheet struct {
-	AsAt                   string         `json:"as_at"`
-	Currency               string         `json:"currency"`
-	Assets                 []StatementRow `json:"assets"`
-	Liabilities            []StatementRow `json:"liabilities"`
-	Equity                 []StatementRow `json:"equity"`
-	TotalAssets            float64        `json:"total_assets"`
-	TotalLiabilities       float64        `json:"total_liabilities"`
-	TotalEquity            float64        `json:"total_equity"`
-	TotalLiabilitiesEquity float64        `json:"total_liabilities_equity"`
-	Balanced               bool           `json:"balanced"`
+	AsAt     string `json:"as_at"`
+	Currency string `json:"currency"`
+
+	Assets      []StatementRow `json:"assets"`
+	TotalAssets float64        `json:"total_assets"`
+
+	Liabilities      []StatementRow `json:"liabilities"`
+	TotalLiabilities float64        `json:"total_liabilities"`
+
+	// NetAssetsAUM is what the fund actually holds, net of what it owes
+	// outright (the Liabilities above) — before setting that against the
+	// client money it represents.
+	NetAssetsAUM float64 `json:"net_assets_aum"`
+
+	// FundedBy is how NetAssetsAUM breaks down as client money: what clients
+	// have put in and taken out, and what profit has been credited and paid
+	// out. ClientFunds is its total.
+	FundedBy    []StatementRow `json:"funded_by"`
+	ClientFunds float64        `json:"client_funds"`
+
+	// OtherEquity is whatever sits in the Client Profits (2200) or Fund
+	// Equity (3100) groups outside the movements FundedBy already accounts
+	// for — normally empty, since nothing the app posts writes to either
+	// group; a non-zero row here is a hand-written journal.
+	OtherEquity      []StatementRow `json:"other_equity"`
+	TotalOtherEquity float64        `json:"total_other_equity"`
+
+	// Balanced is the real double-entry identity: assets equal liabilities
+	// plus equity. ClientFundsLedger is the Client Trust Funds group (2100)
+	// as actually posted — the liability side of that identity.
+	ClientFundsLedger float64 `json:"client_funds_ledger"`
+	Balanced          bool    `json:"balanced"`
+
+	// Difference is the template's own control line: ClientFundsLedger less
+	// the bottom-up ClientFunds total above. Both are sums over the same
+	// transactions grouped differently, so this is normally zero; non-zero
+	// only if a hand-written journal reached 2100 outside the RECEIPT /
+	// PROFIT / WITHDRAWAL / FEE categories FundedBy sums.
+	Difference        float64 `json:"difference"`
+	DifferenceMatched bool    `json:"difference_matched"`
 }
 
-// BuildBalanceSheet states the position as at a date. The period's result is
-// carried into equity as its own line, which is what makes the two sides agree
-// before any year-end close has been run.
+// BuildBalanceSheet states the position as at a date, in the firm's own
+// layout: assets by type, netted against what is owed outright to reach the
+// assets under management, then how that AUM is funded by client money.
 func BuildBalanceSheet(asAt string) (*BalanceSheet, error) {
 	if strings.TrimSpace(asAt) == "" {
 		asAt = time.Now().Format(dateLayout)
@@ -916,46 +1122,126 @@ func BuildBalanceSheet(asAt string) (*BalanceSheet, error) {
 	if err != nil {
 		return nil, err
 	}
-	profitAndLoss, err := BuildProfitAndLoss("", asAt)
+	net := netByAccountCode(balances)
+
+	sheet := &BalanceSheet{AsAt: asAt, Currency: baseCurrency}
+
+	cashCodes, err := childAccountCodes(AccCashBankGroup)
 	if err != nil {
 		return nil, err
 	}
-
-	sheet := &BalanceSheet{
-		AsAt: asAt, Currency: baseCurrency,
-		Assets: []StatementRow{}, Liabilities: []StatementRow{}, Equity: []StatementRow{},
+	assets := []StatementRow{
+		namedRow("Cash at bank", net, false, cashCodes...),
+		namedRow("Investment property (cost)", net, false, AccProperty),
+		namedRow("Deposits (fixed and Wakala)", net, false, AccFixedDepositsBOA, AccFixedDeposits),
+		namedRow("Sukuk bonds", net, false, AccSukuk),
+		namedRow("Special funds", net, false, AccSpecialFunds),
+		namedRow("Private financing", net, false, AccPrivateFinancing),
+		namedRow("Accrued profit receivable", net, false, AccAccruedIncome),
 	}
-
-	for _, balance := range balances {
-		if balance.net == 0 {
-			continue
-		}
-		switch balance.account.Type {
-		case models.AccountAsset:
-			sheet.Assets = append(sheet.Assets, StatementRow{balance.account.Code, balance.account.Name, balance.net})
-			sheet.TotalAssets += balance.net
-		case models.AccountLiability:
-			amount := -balance.net
-			sheet.Liabilities = append(sheet.Liabilities, StatementRow{balance.account.Code, balance.account.Name, amount})
-			sheet.TotalLiabilities += amount
-		case models.AccountEquity:
-			amount := -balance.net
-			sheet.Equity = append(sheet.Equity, StatementRow{balance.account.Code, balance.account.Name, amount})
-			sheet.TotalEquity += amount
-		}
+	assetsConsumed := map[string]bool{
+		AccProperty: true, AccFixedDepositsBOA: true, AccFixedDeposits: true,
+		AccSukuk: true, AccSpecialFunds: true, AccPrivateFinancing: true, AccAccruedIncome: true,
 	}
+	for _, code := range cashCodes {
+		assetsConsumed[code] = true
+	}
+	assets = append(assets, sweepRemaining(balances, models.AccountAsset, nil, assetsConsumed)...)
+	sheet.Assets = assets
+	sheet.TotalAssets = sumRows(assets)
 
-	sheet.Equity = append(sheet.Equity, StatementRow{
-		Code: "", Name: "Profit for the period", Amount: profitAndLoss.NetProfit,
-	})
-	sheet.TotalEquity += profitAndLoss.NetProfit
+	payablesCodes := []string{AccFeePayableSIBK, AccCustodyFeePayable, AccFinalWHTPayable}
+	liabilities := []StatementRow{
+		namedRow("Payables — FSC, custody fees & final tax", net, true, payablesCodes...),
+	}
+	liabilitiesConsumed := map[string]bool{}
+	for _, code := range payablesCodes {
+		liabilitiesConsumed[code] = true
+	}
+	payablesGroup, err := childAccountCodes("2300")
+	if err != nil {
+		return nil, err
+	}
+	liabilities = append(liabilities, sweepRemaining(balances, models.AccountLiability, payablesGroup, liabilitiesConsumed)...)
+	sheet.Liabilities = liabilities
+	sheet.TotalLiabilities = sumRows(liabilities)
 
-	sheet.TotalAssets = round2(sheet.TotalAssets)
-	sheet.TotalLiabilities = round2(sheet.TotalLiabilities)
-	sheet.TotalEquity = round2(sheet.TotalEquity)
-	sheet.TotalLiabilitiesEquity = round2(sheet.TotalLiabilities + sheet.TotalEquity)
-	sheet.Balanced = math.Abs(sheet.TotalAssets-sheet.TotalLiabilitiesEquity) < reconciliationTolerance
+	sheet.NetAssetsAUM = round2(sheet.TotalAssets - sheet.TotalLiabilities)
+
+	fundedBy, clientFunds, err := fundedByClients(asAt)
+	if err != nil {
+		return nil, err
+	}
+	sheet.FundedBy = fundedBy
+	sheet.ClientFunds = clientFunds
+
+	clientProfitsGroup, err := childAccountCodes("2200")
+	if err != nil {
+		return nil, err
+	}
+	fundEquityGroup, err := childAccountCodes("3100")
+	if err != nil {
+		return nil, err
+	}
+	otherEquity := append(
+		sweepRemaining(balances, models.AccountLiability, clientProfitsGroup, map[string]bool{}),
+		sweepRemaining(balances, models.AccountEquity, fundEquityGroup, map[string]bool{})...,
+	)
+	sheet.OtherEquity = otherEquity
+	sheet.TotalOtherEquity = sumRows(otherEquity)
+
+	clientFundsChildren, err := childAccountCodes(AccClientTrustFundsGroup)
+	if err != nil {
+		return nil, err
+	}
+	sheet.ClientFundsLedger = round2(-sumCodes(net, clientFundsChildren...))
+
+	sheet.Balanced = math.Abs(sheet.NetAssetsAUM-(sheet.ClientFundsLedger+sheet.TotalOtherEquity)) < reconciliationTolerance
+	sheet.Difference = round2(sheet.ClientFundsLedger - sheet.ClientFunds)
+	sheet.DifferenceMatched = math.Abs(sheet.Difference) < reconciliationTolerance
+
 	return sheet, nil
+}
+
+// fundedByClients is the cumulative, since-inception movement of client
+// money up to asAt: what has been put in and taken out, and what profit has
+// been credited and paid out. Capital withdrawn and profit paid out are not
+// tagged apart on a withdrawal today, so profit paid out is approximated as
+// withdrawals capped at cumulative profit credited, with the remainder read
+// as capital withdrawn.
+func fundedByClients(asAt string) ([]StatementRow, float64, error) {
+	transactions, err := postedTransactions(TransactionFilters{To: asAt})
+	if err != nil {
+		return nil, 0, err
+	}
+
+	var capitalContributed, totalWithdrawn, cumulativeProfit, feesCharged float64
+	for _, transaction := range transactions {
+		switch transaction.TxnType {
+		case models.TxnTypeReceipt:
+			capitalContributed += transaction.BaseAmount
+		case models.TxnTypeWithdrawal:
+			totalWithdrawn += transaction.BaseAmount
+		case models.TxnTypeProfit:
+			cumulativeProfit += transaction.BaseAmount
+		case models.TxnTypeFee:
+			feesCharged += transaction.BaseAmount
+		}
+	}
+
+	profitPaidOut := math.Min(totalWithdrawn, cumulativeProfit)
+	capitalWithdrawn := totalWithdrawn - profitPaidOut
+
+	rows := []StatementRow{
+		{Name: "Capital contributed", Amount: round2(capitalContributed)},
+		{Name: "Capital withdrawn / returned", Amount: round2(-capitalWithdrawn)},
+		{Name: "Cumulative profit credited", Amount: round2(cumulativeProfit)},
+		{Name: "Profit paid out", Amount: round2(-profitPaidOut)},
+	}
+	if feesCharged != 0 {
+		rows = append(rows, StatementRow{Name: "Management fees charged to clients", Amount: round2(-feesCharged)})
+	}
+	return rows, sumRows(rows), nil
 }
 
 /* ---- Accounting reconciliation ---- */

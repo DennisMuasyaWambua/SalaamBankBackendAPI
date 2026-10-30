@@ -64,8 +64,9 @@ const (
 	AccOtherInvestments = "1390"
 
 	// Receivables & Other Assets (1300 group).
-	AccReceivables   = "1320"
-	AccAccruedIncome = "1310"
+	AccReceivables    = "1320"
+	AccAccruedIncome  = "1310"
+	AccRentReceivable = "1330"
 
 	// Client Trust Funds (2100 group) — one account per client;
 	// clientFundsAccount provisions and resolves them.
@@ -95,6 +96,8 @@ const (
 	// No generic "fee income" line exists in the firm's chart — billing flows
 	// not tied to a specific asset class default to Other Income.
 	AccFeeIncome = "4220"
+	// Other Income (4200 group): the other half of the FX result below.
+	AccFXGain = "4210"
 
 	// Fund Management Costs (5100 group) — the manager's profit-share, one
 	// line per asset class; see managementFeeAccount.
@@ -119,6 +122,11 @@ const (
 	// own line rather than Other Expenses, so an irrecoverable facility is
 	// never lost among general costs on the income statement.
 	AccPrivateFinancingWriteOff = "5340"
+	AccBankCharges              = "5330"
+	// The expense half of the FX result; AccFXGain is its income-side
+	// counterpart. The P&L nets the two into a single "FX gain / (loss)" line
+	// rather than showing a gain and a loss separately.
+	AccFXLoss = "5320"
 )
 
 // baseCurrency is the reporting currency. Every journal entry is written in it;
