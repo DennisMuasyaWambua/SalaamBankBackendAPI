@@ -184,3 +184,54 @@ func TestBalanceSheetIdentityHoldsAcrossGroupings(t *testing.T) {
 		t.Fatalf("difference = %.2f, want 100", difference)
 	}
 }
+
+func clientPtr(id string) *string { return &id }
+
+// The "of which" line of the P&L: name every client who was credited profit
+// in the period, and how much — summed across however many PROFIT postings
+// they had, largest client first. A posting with no client (a house
+// journal) is left out rather than shown under a blank name.
+func TestShareProfitByClientNamesEachClientAndTheirAmount(t *testing.T) {
+	transactions := []models.Transaction{
+		{ClientID: clientPtr("rayan"), BaseAmount: 500},
+		{ClientID: clientPtr("taaj"), BaseAmount: 1200},
+		{ClientID: clientPtr("rayan"), BaseAmount: 300}, // a second posting for the same client
+		{ClientID: nil, BaseAmount: 999},                // a house journal — no client to credit
+	}
+	names := map[string]string{"rayan": "Rayan", "taaj": "Taaj"}
+
+	shares := shareProfitByClient(transactions, names)
+
+	if len(shares) != 2 {
+		t.Fatalf("shares = %+v, want exactly 2 clients (the house journal excluded)", shares)
+	}
+	if shares[0].ClientID != "taaj" || shares[0].ClientName != "Taaj" || shares[0].Amount != 1200 {
+		t.Errorf("largest share = %+v, want Taaj at 1200", shares[0])
+	}
+	if shares[1].ClientID != "rayan" || shares[1].ClientName != "Rayan" || shares[1].Amount != 800 {
+		t.Errorf("second share = %+v, want Rayan at 500+300=800", shares[1])
+	}
+}
+
+func TestShareProfitByClientNamesAnUnknownClientRatherThanDropIt(t *testing.T) {
+	transactions := []models.Transaction{{ClientID: clientPtr("ghost"), BaseAmount: 50}}
+	shares := shareProfitByClient(transactions, map[string]string{})
+	if len(shares) != 1 || shares[0].ClientName != "" {
+		t.Fatalf("shares = %+v, want one row for the unresolved client, name blank rather than dropped", shares)
+	}
+}
+
+// cumulativeIncomeLessExpense is what makes the balance sheet identity hold
+// even when income has been recognised (a rental invoice raised, say) before
+// it has been credited to any client: that income sits nowhere else on the
+// sheet until it is.
+func TestCumulativeIncomeLessExpenseCoversUnallocatedIncome(t *testing.T) {
+	balances := []accountBalance{
+		balance(AccRentalIncome, "Rental Income", models.AccountIncome, -46018.13), // an invoice raised, not yet a client's PROFIT
+		balance(AccPropertyExpenses, "Property expense", models.AccountExpense, 1000),
+		balance(AccProperty, "Investment Property", models.AccountAsset, 2297322.34), // ignored — not income/expense
+	}
+	if got := round2(cumulativeIncomeLessExpense(balances)); got != 45018.13 {
+		t.Fatalf("cumulative income less expense = %.2f, want 45018.13", got)
+	}
+}

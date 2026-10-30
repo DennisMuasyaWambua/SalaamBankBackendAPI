@@ -43,6 +43,9 @@ func TestAccountingReportsAgainstDB(t *testing.T) {
 	t.Logf("income=%.2f deductions=%.2f net=%.2f direct=%.2f profit to clients=%.2f, %d client shares",
 		pl.TotalIncome, pl.TotalDeductions, pl.NetIncomeAttributableToClients,
 		pl.TotalDirectExpenses, pl.ProfitToClients, len(pl.ClientShares))
+	for _, share := range pl.ClientShares {
+		t.Logf("  of which %s (%s): %.2f", share.ClientName, share.ClientID, share.Amount)
+	}
 
 	if got := round2(pl.TotalIncome - pl.TotalDeductions); got != pl.NetIncomeAttributableToClients {
 		t.Errorf("net income attributable to clients = %.2f, want total income less deductions = %.2f",

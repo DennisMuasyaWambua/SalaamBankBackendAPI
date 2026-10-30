@@ -928,6 +928,22 @@ func sumRows(rows []StatementRow) float64 {
 	return round2(total)
 }
 
+// cumulativeIncomeLessExpense is every Income account's balance less every
+// Expense account's balance, since inception. Until a journal is closed,
+// income and expense accounts are themselves part of the balance-sheet
+// identity (assets = liabilities + equity + (income − expense)); this is
+// what fundedByClients' RECEIPT/PROFIT/WITHDRAWAL/FEE sums cannot see,
+// because it is not yet any client's PROFIT.
+func cumulativeIncomeLessExpense(balances []accountBalance) float64 {
+	var total float64
+	for _, balance := range balances {
+		if balance.account.Type == models.AccountIncome || balance.account.Type == models.AccountExpense {
+			total -= balance.net
+		}
+	}
+	return total
+}
+
 // ClientProfitShare is one client's share of PROFIT TO CLIENTS for the
 // period — the "of which" line of the firm's own P&L layout.
 type ClientProfitShare struct {
@@ -949,7 +965,14 @@ func clientProfitShares(from, to string) ([]ClientProfitShare, error) {
 	if err != nil {
 		return nil, err
 	}
+	return shareProfitByClient(transactions, names), nil
+}
 
+// shareProfitByClient sums a set of PROFIT transactions per client and sorts
+// the result largest first — the "of which" line of the P&L. A transaction
+// with no client (a house journal has none) is skipped rather than shown
+// under a blank name.
+func shareProfitByClient(transactions []models.Transaction, names map[string]string) []ClientProfitShare {
 	totals := make(map[string]float64)
 	order := make([]string, 0, len(transactions))
 	for _, transaction := range transactions {
@@ -968,7 +991,7 @@ func clientProfitShares(from, to string) ([]ClientProfitShare, error) {
 		shares = append(shares, ClientProfitShare{ClientID: id, ClientName: names[id], Amount: round2(totals[id])})
 	}
 	sort.SliceStable(shares, func(i, j int) bool { return shares[i].Amount > shares[j].Amount })
-	return shares, nil
+	return shares
 }
 
 // sibkManagementFeeAccounts are the manager's profit-share, one per asset
@@ -1187,6 +1210,18 @@ func BuildBalanceSheet(asAt string) (*BalanceSheet, error) {
 		sweepRemaining(balances, models.AccountLiability, clientProfitsGroup, map[string]bool{}),
 		sweepRemaining(balances, models.AccountEquity, fundEquityGroup, map[string]bool{})...,
 	)
+	// Income is only client money once it has actually been credited to a
+	// client via a PROFIT transaction (that is what raises the Client Trust
+	// Funds liability). Income the firm has recognised but not yet allocated
+	// that way — a rental invoice just raised, say — sits nowhere else on the
+	// balance sheet, so without this line the two sides would disagree by
+	// exactly that amount. It is temporary: a real closing entry would move
+	// it into Retained Earnings (3110) or a client's PROFIT credit instead.
+	if undistributed := round2(cumulativeIncomeLessExpense(balances)); undistributed != 0 {
+		otherEquity = append(otherEquity, StatementRow{
+			Name: "Income recognised, not yet credited to a client", Amount: undistributed,
+		})
+	}
 	sheet.OtherEquity = otherEquity
 	sheet.TotalOtherEquity = sumRows(otherEquity)
 
