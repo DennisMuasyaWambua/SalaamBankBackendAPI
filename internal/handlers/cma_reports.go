@@ -104,7 +104,7 @@ func ExportCMAReportHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-	w.Header().Set("Content-Disposition", `attachment; filename="CMA Financials `+view.PeriodEnd+`.xlsx"`)
+	w.Header().Set("Content-Disposition", `attachment; filename="CMA Financials `+CMAReportDate(view.PeriodEnd, cmaFileDateLayout)+`.xlsx"`)
 	if err := book.Write(w); err != nil {
 		writeError(w, err)
 	}

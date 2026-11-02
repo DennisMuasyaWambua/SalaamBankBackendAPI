@@ -1,6 +1,8 @@
 package handlers
 
 import (
+	"time"
+
 	"fundmanagementbackend/internal/models"
 	"fundmanagementbackend/internal/services"
 
@@ -138,6 +140,27 @@ func labelUnion(current, prior *services.CMAReportView, section string) []string
 	return order
 }
 
+// cmaDateLayout is how every date on the return prints: day/month/two-digit
+// year and the clock time, rather than the ISO timestamp a date column reads
+// back as out of Postgres ("2026-10-31T00:00:00Z").
+const cmaDateLayout = "02/01/06 15:04"
+
+// cmaFileDateLayout is the same date for the download's filename, where a
+// slash cannot appear.
+const cmaFileDateLayout = "02-01-06"
+
+// CMAReportDate renders a stored period end for display. Anything that will
+// not parse is passed through untouched rather than blanked — a date on a
+// regulatory return is never silently dropped.
+func CMAReportDate(stored, layout string) string {
+	for _, parse := range []string{time.RFC3339, "2006-01-02T15:04:05", "2006-01-02 15:04:05", "2006-01-02"} {
+		if when, err := time.Parse(parse, stored); err == nil {
+			return when.Format(layout)
+		}
+	}
+	return stored
+}
+
 func amountFor(view *services.CMAReportView, section, label string) *float64 {
 	if view == nil {
 		return nil
@@ -173,10 +196,10 @@ func BuildCMAReportWorkbook(view *services.CMAReportView) (*excelize.File, error
 	w.set(cmaLabelCol, "FINANCIAL STATEMENTS & OTHER DISCLOSURES", styles.title)
 	w.row += 2
 
-	currentDate, priorDate := view.PeriodEnd, ""
+	currentDate, priorDate := CMAReportDate(view.PeriodEnd, cmaDateLayout), ""
 	var priorView *services.CMAReportView
 	if view.Prior != nil {
-		priorDate = view.Prior.PeriodEnd
+		priorDate = CMAReportDate(view.Prior.PeriodEnd, cmaDateLayout)
 		priorView = &services.CMAReportView{CMAReport: *view.Prior}
 		if view.PriorFigures != nil {
 			priorView.Figures = *view.PriorFigures

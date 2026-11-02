@@ -295,7 +295,27 @@ func sibkHouseCashAsAt(periodEnd time.Time) float64 {
 	return round2(debit - credit)
 }
 
+// Whoever opens a period in the system, the return is prepared and signed
+// off by the Finance Manager: the sign-off block the regulator reads carries
+// his name, not whichever operator happened to press the button. Stamped on
+// read as well as at creation, so periods already on file state it too.
+const (
+	CMAPreparedByName  = "Nicholas"
+	CMAPreparedByTitle = "Finance Manager"
+)
+
+// stampCMAPreparer names the Finance Manager as preparer on a report being
+// handed out. PreparedByUserID is left alone — that is who actually opened
+// the draft, and it is what ApproveCMAReport blocks self-approval on.
+func stampCMAPreparer(report *models.CMAReport) {
+	report.PreparedByName = CMAPreparedByName
+	report.PreparedByTitle = CMAPreparedByTitle
+}
+
 // CreateCMAReportInput is what starts a new period's return.
+//
+// PreparedByTitle is accepted and ignored: the preparer is the Finance
+// Manager by definition — see CMAPreparedByName.
 type CreateCMAReportInput struct {
 	PeriodEnd       string `json:"period_end"`
 	PreparedByTitle string `json:"prepared_by_title"`
@@ -338,11 +358,6 @@ func CreateCMAReport(actor *models.User, input CreateCMAReportInput) (*models.CM
 	// closed at. Neither is the preparer's to assert. See systemShareCapital.
 	shareCapital := systemShareCapital()
 
-	title := strings.TrimSpace(input.PreparedByTitle)
-	if title == "" {
-		title = "Finance Manager"
-	}
-
 	report := models.CMAReport{
 		ID:                      uuid.NewString(),
 		PeriodEnd:               periodEnd.Format(dateLayout),
@@ -350,8 +365,8 @@ func CreateCMAReport(actor *models.User, input CreateCMAReportInput) (*models.CM
 		ShareCapital:            round2(shareCapital),
 		OpeningRetainedEarnings: round2(openingRetained),
 		PreparedByUserID:        actor.ID,
-		PreparedByName:          actor.Name,
-		PreparedByTitle:         title,
+		PreparedByName:          CMAPreparedByName,
+		PreparedByTitle:         CMAPreparedByTitle,
 		Status:                  models.CMAReportDraft,
 	}
 
@@ -392,6 +407,9 @@ func ListCMAReports() ([]models.CMAReport, error) {
 	if err := DB.Order("period_end DESC").Find(&reports).Error; err != nil {
 		return nil, err
 	}
+	for i := range reports {
+		stampCMAPreparer(&reports[i])
+	}
 	return reports, nil
 }
 
@@ -421,6 +439,7 @@ func loadCMAReport(id string) (*models.CMAReport, error) {
 		}
 		return nil, err
 	}
+	stampCMAPreparer(&report)
 	return &report, nil
 }
 
