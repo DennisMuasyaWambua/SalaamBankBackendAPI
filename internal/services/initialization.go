@@ -36,73 +36,119 @@ func ConnectToDatabase() {
 	slog.Info("Successfully connected to the database")
 }
 
+// migrationOrder is every table this system owns, in the order it is
+// migrated. The order is the dependency order: a model is listed after
+// whatever it references.
+//
+// Applied one model at a time by SynchronizeDatabase rather than handed to
+// AutoMigrate as a batch — see the note there for why that matters.
+var migrationOrder = []any{
+	&models.User{},
+	&models.Role{},
+	&models.PasswordResetToken{},
+	&models.ClientProfile{},
+	&models.Permission{},
+	&models.ClientIndividualDetail{},
+	&models.ClientCorporateDetail{},
+	&models.CorporateBeneficialOwner{},
+	&models.ClientBankAccount{},
+	&models.KycDocumentChecklist{},
+	&models.KycAlert{},
+	&models.KycException{},
+	&models.ClientConsent{},
+	&models.ClientInvestmentObjective{},
+	// Risk appetite, the two risk assessments, and the funds module.
+	&models.RiskAppetiteVersion{},
+	&models.RiskAppetiteLimit{},
+	&models.RiskAppetiteMeasurement{},
+	&models.ScreeningRecord{},
+	&models.ScreeningSubject{},
+	&models.ScreeningEvidence{},
+	&models.FinancialRiskAssessment{},
+	&models.AmlRiskFactor{},
+	&models.AmlRiskFactorRule{},
+	&models.ClientAmlProfile{},
+	&models.ClientAmlAnswer{},
+	&models.AmlRiskAssessment{},
+	&models.AmlRiskAssessmentRating{},
+	&models.AssetClass{},
+	&models.IPSDocument{},
+	&models.IPSAllocationRule{},
+	&models.Fund{},
+	&models.FundClient{},
+	&models.FundAssetClass{},
+	&models.FundValuation{},
+	&models.FundHolding{},
+	&models.PortfolioAssignment{},
+	&models.PortfolioAllocationVersion{},
+	&models.PortfolioAllocation{},
+	&models.Custodian{},
+	&models.Portfolio{},
+	&models.CustodianCashStatement{},
+	&models.CustodianCashStatementLine{},
+	&models.IPSMandate{},
+	&models.Document{},
+	&models.Property{},
+	&models.Tenant{},
+	&models.Lease{},
+	&models.PropertyValuation{},
+	&models.Order{},
+	&models.ApprovalRequest{},
+	&models.LedgerAccount{},
+	&models.Transaction{},
+	&models.JournalEntry{},
+	&models.Invoice{},
+	&models.Bill{},
+	&models.Notification{},
+	&models.AuditLog{},
+	&models.ExchangeRate{},
+	&models.CMAReport{},
+	&models.CMAReportLine{},
+	&models.Complaint{},
+	&models.ComplaintUpdate{},
+	&models.ConflictOfInterest{},
+	&models.Issuer{},
+	&models.Security{},
+	&models.HolidayCalendar{},
+	&models.HolidayDate{},
+	&models.SettlementRule{},
+	// The client-portfolio ledger. Its chart first, then the entries, then
+	// the staging the entries are approved through.
+	&models.LedgerAccountDef{},
+	&models.LedgerTransaction{},
+	&models.TransactionLine{},
+	&models.TransactionDraft{},
+	&models.TransactionDraftVersion{},
+	&models.APIIdempotencyKey{},
+}
+
 func SynchronizeDatabase() {
-	// Synchronize the database schema with the models
-	err := DB.AutoMigrate(
-		&models.User{},
-		&models.Role{},
-		&models.PasswordResetToken{},
-		&models.ClientProfile{},
-		&models.Permission{},
-		&models.ClientIndividualDetail{},
-		&models.ClientCorporateDetail{},
-		&models.CorporateBeneficialOwner{},
-		&models.ClientBankAccount{},
-		&models.KycDocumentChecklist{},
-		&models.KycAlert{},
-		&models.KycException{},
-		&models.ClientConsent{},
-		&models.ClientInvestmentObjective{},
-		// Risk appetite, the two risk assessments, and the funds module.
-		&models.RiskAppetiteVersion{},
-		&models.RiskAppetiteLimit{},
-		&models.RiskAppetiteMeasurement{},
-		&models.ScreeningRecord{},
-		&models.ScreeningSubject{},
-		&models.ScreeningEvidence{},
-		&models.FinancialRiskAssessment{},
-		&models.AmlRiskFactor{},
-		&models.AmlRiskFactorRule{},
-		&models.ClientAmlProfile{},
-		&models.ClientAmlAnswer{},
-		&models.AmlRiskAssessment{},
-		&models.AmlRiskAssessmentRating{},
-		&models.AssetClass{},
-		&models.IPSDocument{},
-		&models.IPSAllocationRule{},
-		&models.Fund{},
-		&models.FundClient{},
-		&models.FundAssetClass{},
-		&models.FundValuation{},
-		&models.FundHolding{},
-		&models.PortfolioAssignment{},
-		&models.PortfolioAllocationVersion{},
-		&models.PortfolioAllocation{},
-		&models.Custodian{},
-		&models.Portfolio{},
-		&models.CustodianCashStatement{},
-		&models.CustodianCashStatementLine{},
-		&models.IPSMandate{},
-		&models.Document{},
-		&models.Property{},
-		&models.Tenant{},
-		&models.Lease{},
-		&models.PropertyValuation{},
-		&models.Order{},
-		&models.ApprovalRequest{},
-		&models.LedgerAccount{},
-		&models.Transaction{},
-		&models.JournalEntry{},
-		&models.Invoice{},
-		&models.Bill{},
-		&models.Notification{},
-		&models.AuditLog{},
-		&models.ExchangeRate{},
-		&models.CMAReport{},
-		&models.CMAReportLine{},
-	)
-	if err != nil {
-		slog.Error("Failed to synchronize database", "error", err)
+	// One model at a time, in the order declared above, rather than a single
+	// AutoMigrate call over the whole list.
+	//
+	// GORM reorders a batch by the dependencies it can infer, and on an empty
+	// database that reordering puts a table before one it references:
+	// AutoMigrate(everything...) fails with `relation "portfolios" does not
+	// exist`, and because the first error aborts the entire call, nothing at
+	// all is created — a brand-new deployment could not be migrated. Applied
+	// in the declared order each model migrates cleanly, bringing its own
+	// relations with it, which is also more predictable than a sort this
+	// codebase does not control.
+	//
+	// For a database that already holds the tables nothing changes: each call
+	// adds whatever columns and indexes are missing, and the order is
+	// immaterial. A failure is logged against the model that caused it and
+	// the rest still run, so one bad table no longer hides the other sixty.
+	failed := 0
+	for _, model := range migrationOrder {
+		if err := DB.AutoMigrate(model); err != nil {
+			failed++
+			slog.Error("Failed to synchronize a table",
+				"model", fmt.Sprintf("%T", model), "error", err)
+		}
+	}
+	if failed > 0 {
+		slog.Error("Some tables could not be synchronized", "tables", failed)
 	}
 	tidyClientIdentifiers()
 	MigrateLegacyOnboardingStages()
@@ -113,6 +159,14 @@ func SynchronizeDatabase() {
 	backfillClientNumbers()
 	ensureOrderNumberSequence()
 	backfillOrderNumbers()
+	ensureGovernanceSequences()
+	EnsureBusinessCalendarSeeded()
+	EnsureSettlementRulesSeeded()
+	EnsureClientChartSeeded()
+	// Everything the models cannot declare: the balance trigger, the
+	// immutability guards and the partial unique indexes. Applied after
+	// AutoMigrate, because it depends on the tables being there.
+	ensureLedgerSchema()
 	backfillPropertyReferences()
 	slog.Info("Migrations applied successfully!")
 }
@@ -205,6 +259,18 @@ func ensureOrderNumberSequence() {
 	}
 }
 
+// ensureGovernanceSequences does the same for the complaints and conflicts
+// registers. Separate sequences, because the two registers are numbered
+// independently and a shared one would leave gaps in both.
+func ensureGovernanceSequences() {
+	for _, sequence := range []string{"complaint_reference_seq", "conflict_reference_seq"} {
+		if err := DB.Exec(`CREATE SEQUENCE IF NOT EXISTS ` + sequence + ` START 1`).Error; err != nil {
+			slog.Error("Failed to create a governance reference sequence",
+				"sequence", sequence, "error", err)
+		}
+	}
+}
+
 // nextOrderNumber draws the next value and formats it the way every order
 // is shown on the blotter: "ODR000001".
 func nextOrderNumber(tx *gorm.DB) (string, error) {
@@ -213,6 +279,19 @@ func nextOrderNumber(tx *gorm.DB) (string, error) {
 		return "", err
 	}
 	return fmt.Sprintf("ODR%06d", next), nil
+}
+
+// nextGovernanceReference draws the next value of a register's own sequence
+// and formats it the way the register reads it out: "CMP000001", "COI000001".
+// A sequence rather than a count, for the same reason order numbers use one —
+// two desks logging at the same moment can never be handed the same
+// reference, and a sequence does not go backwards when an entry is withdrawn.
+func nextGovernanceReference(tx *gorm.DB, sequence, prefix string) (string, error) {
+	var next int64
+	if err := tx.Raw(`SELECT nextval(?)`, sequence).Scan(&next).Error; err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%s%06d", prefix, next), nil
 }
 
 // backfillOrderNumbers gives every order that predates this field a number,

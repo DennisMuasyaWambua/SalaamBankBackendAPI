@@ -1022,14 +1022,28 @@ type PropertyValuation struct {
 // AuditLog is the append-only record behind the audit trail screen. Nothing
 // updates or deletes a row here.
 type AuditLog struct {
-	ID        string    `gorm:"type:char(36);primaryKey" json:"id"`
-	UserID    *int64    `gorm:"index" json:"user_id"`
-	UserName  string    `gorm:"size:255" json:"user_name"`
-	Module    string    `gorm:"size:50;index" json:"module"`
-	Action    string    `gorm:"size:150" json:"action"`
-	Reference string    `gorm:"size:120" json:"reference"`
-	Detail    string    `gorm:"type:text" json:"detail"`
-	Source    string    `gorm:"size:50" json:"source"`
+	ID        string `gorm:"type:char(36);primaryKey" json:"id"`
+	UserID    *int64 `gorm:"index" json:"user_id"`
+	UserName  string `gorm:"size:255" json:"user_name"`
+	Module    string `gorm:"size:50;index" json:"module"`
+	Action    string `gorm:"size:150" json:"action"`
+	Reference string `gorm:"size:120" json:"reference"`
+	Detail    string `gorm:"type:text" json:"detail"`
+	Source    string `gorm:"size:50" json:"source"`
+
+	// What changed, and what it changed from and to — Conduct of Business
+	// reg 33, and docs/GAP_ANALYSIS.md §4, which flagged that Detail alone
+	// cannot answer "what was it before".
+	//
+	// Nullable, and written only by RecordAuditChange: every entry already on
+	// file reads NULL here, and the forty-odd callers of RecordAudit keep
+	// working unchanged. JSON rather than text so a value of any shape — a
+	// number, a date, a whole nested record — round-trips without each caller
+	// inventing a format.
+	FieldName string  `gorm:"size:80" json:"field_name,omitempty"`
+	OldValue  *string `gorm:"type:jsonb" json:"old_value,omitempty"`
+	NewValue  *string `gorm:"type:jsonb" json:"new_value,omitempty"`
+
 	CreatedAt time.Time `gorm:"index" json:"created_at"`
 }
 

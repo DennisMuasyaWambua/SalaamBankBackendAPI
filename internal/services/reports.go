@@ -94,7 +94,7 @@ func buildClientsReport(stamp string) (*Report, error) {
 			client.OnboardingStatus,
 			client.RiskTolerance,
 			strconv.FormatInt(client.PortfolioCount, 10),
-			money(client.AUM),
+			plainAmount(client.AUM),
 			fmt.Sprintf("%d/%d", client.DocumentsVerified, client.DocumentsTotal),
 		})
 	}
@@ -125,8 +125,8 @@ func buildPortfoliosReport(stamp string) (*Report, error) {
 			portfolio.MandateType,
 			portfolio.Custodian,
 			portfolio.ManagerName,
-			money(portfolio.AUM),
-			money(portfolio.CashBalance),
+			plainAmount(portfolio.AUM),
+			plainAmount(portfolio.CashBalance),
 		})
 	}
 
@@ -159,7 +159,7 @@ func buildOrdersReport(stamp string) (*Report, error) {
 			order.InstrumentID,
 			order.AssetClass,
 			order.Side,
-			money(order.Amount),
+			plainAmount(order.Amount),
 			strconv.FormatFloat(order.PriceRate, 'f', -1, 64),
 			order.Status,
 			stage,
@@ -225,10 +225,10 @@ func buildCashReport(stamp string) (*Report, error) {
 		rows = append(rows, []string{
 			portfolio.Name,
 			portfolio.ClientName,
-			money(portfolio.AUM),
-			money(portfolio.CashBalance),
-			money(outstanding),
-			money(portfolio.CashBalance - outstanding),
+			plainAmount(portfolio.AUM),
+			plainAmount(portfolio.CashBalance),
+			plainAmount(outstanding),
+			plainAmount(portfolio.CashBalance - outstanding),
 		})
 	}
 
@@ -262,7 +262,7 @@ func buildMaturityReport(stamp string) (*Report, error) {
 			order.InstrumentID,
 			order.AssetClass,
 			portfolioNames[order.PortfolioID],
-			money(order.Amount),
+			plainAmount(order.Amount),
 			dateOrBlank(order.MaturityDate),
 			maturityBucket(order.MaturityDate),
 		})
@@ -321,9 +321,9 @@ func buildManagementReport(stamp string) (*Report, error) {
 	}
 
 	rows := [][]string{
-		{"Total AUM (KES)", money(summary.TotalAUM)},
-		{"Invested (KES)", money(summary.InvestedAmount)},
-		{"Cash (KES)", money(summary.CashBalance)},
+		{"Total AUM (KES)", plainAmount(summary.TotalAUM)},
+		{"Invested (KES)", plainAmount(summary.InvestedAmount)},
+		{"Cash (KES)", plainAmount(summary.CashBalance)},
 		{"Clients", strconv.FormatInt(summary.ClientCount, 10)},
 		{"Active clients", strconv.FormatInt(summary.ActiveClients, 10)},
 		{"Clients pending KYC", strconv.FormatInt(summary.PendingKYC, 10)},
@@ -332,7 +332,7 @@ func buildManagementReport(stamp string) (*Report, error) {
 		{"Pending approvals", strconv.FormatInt(summary.PendingApprovals, 10)},
 	}
 	for _, slice := range summary.Allocation {
-		rows = append(rows, []string{"Allocation — " + slice.AssetClass + " (KES)", money(slice.Amount)})
+		rows = append(rows, []string{"Allocation — " + slice.AssetClass + " (KES)", plainAmount(slice.Amount)})
 	}
 
 	return &Report{
@@ -355,15 +355,15 @@ func buildClientFundsReport(stamp string) (*Report, error) {
 	for _, row := range ledger.Rows {
 		rows = append(rows, []string{
 			row.Date, row.ClientName, row.PortfolioName, row.TxnType, row.Reference, row.Currency,
-			money(row.Receipts), money(row.Investments), money(row.Profit),
-			money(row.Fees), money(row.Withdrawals), money(row.Transfers), money(row.Closing),
+			plainAmount(row.Receipts), plainAmount(row.Investments), plainAmount(row.Profit),
+			plainAmount(row.Fees), plainAmount(row.Withdrawals), plainAmount(row.Transfers), plainAmount(row.Closing),
 		})
 	}
 	rows = append(rows, []string{
 		"", "", "", "TOTAL", "", baseCurrency,
-		money(ledger.Totals.Receipts), money(ledger.Totals.Investments), money(ledger.Totals.Profit),
-		money(ledger.Totals.Fees), money(ledger.Totals.Withdrawals), money(ledger.Totals.Transfers),
-		money(ledger.Totals.Closing),
+		plainAmount(ledger.Totals.Receipts), plainAmount(ledger.Totals.Investments), plainAmount(ledger.Totals.Profit),
+		plainAmount(ledger.Totals.Fees), plainAmount(ledger.Totals.Withdrawals), plainAmount(ledger.Totals.Transfers),
+		plainAmount(ledger.Totals.Closing),
 	})
 
 	return &Report{
@@ -389,7 +389,7 @@ func buildGeneralLedgerReport(stamp string) (*Report, error) {
 			entry.EntryDate, entry.EntryNo, entry.Narrative,
 			entry.DebitAccount + " · " + entry.DebitName,
 			entry.CreditAccount + " · " + entry.CreditName,
-			money(entry.Amount), entry.Currency, entry.Status,
+			plainAmount(entry.Amount), entry.Currency, entry.Status,
 		})
 	}
 
@@ -410,11 +410,11 @@ func buildTrialBalanceReport(stamp string) (*Report, error) {
 	rows := make([][]string, 0, len(trialBalance.Rows)+1)
 	for _, row := range trialBalance.Rows {
 		rows = append(rows, []string{
-			row.Code, row.Name, row.Type, money(row.Debit), money(row.Credit),
+			row.Code, row.Name, row.Type, plainAmount(row.Debit), plainAmount(row.Credit),
 		})
 	}
 	rows = append(rows, []string{
-		"", "Total", "", money(trialBalance.TotalDebit), money(trialBalance.TotalCredit),
+		"", "Total", "", plainAmount(trialBalance.TotalDebit), plainAmount(trialBalance.TotalCredit),
 	})
 
 	return &Report{
@@ -481,7 +481,15 @@ func maturityBucket(value *string) string {
 	}
 }
 
-func money(value float64) string {
+// plainAmount renders a float64 figure to two decimals, unadorned, for an
+// audit line or a narration — as against search.go's formatAmount, which
+// prefixes a currency and blanks a zero.
+//
+// Renamed from money: a package-level identifier is visible in every file of
+// the package whether that file imports anything or not, so a function
+// called money made it impossible to import internal/money — the decimal
+// package the Phase 3 ledger is built on — under its own name.
+func plainAmount(value float64) string {
 	return strconv.FormatFloat(value, 'f', 2, 64)
 }
 

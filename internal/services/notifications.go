@@ -93,6 +93,50 @@ func NotifyRole(input NotifyInput) {
 	}
 }
 
+// NotifyUser tells one named person rather than a whole desk — the shape a
+// register needs, where work is owned by somebody rather than waiting on a
+// role. Same best-effort contract as NotifyRole.
+func NotifyUser(userID int64, input NotifyInput) {
+	if userID == 0 {
+		return
+	}
+
+	var user models.User
+	if err := DB.Where("id = ? AND suspended_at IS NULL", userID).First(&user).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			slog.Warn("Notification raised for a user who cannot receive it",
+				"user", userID, "kind", input.Kind)
+			return
+		}
+		slog.Error("Could not find who to notify", "user", userID, "error", err)
+		return
+	}
+
+	now := time.Now()
+	row := models.Notification{
+		ID:         uuid.NewString(),
+		UserID:     user.ID,
+		Role:       input.Role,
+		Kind:       input.Kind,
+		Title:      input.Title,
+		Message:    input.Message,
+		Link:       input.Link,
+		ClientID:   input.ClientID,
+		ClientName: input.ClientName,
+		CreatedAt:  now,
+	}
+	if input.Actor != nil {
+		row.ActorID = &input.Actor.ID
+		row.ActorName = input.Actor.Name
+	}
+	if sendNotificationEmails([]models.User{user}, input) {
+		row.EmailedAt = &now
+	}
+	if err := DB.Create(&row).Error; err != nil {
+		slog.Error("Could not write notification", "user", userID, "error", err)
+	}
+}
+
 // sendNotificationEmails mails every recipient who has an address, and
 // reports whether the mail actually left the building.
 func sendNotificationEmails(recipients []models.User, input NotifyInput) bool {

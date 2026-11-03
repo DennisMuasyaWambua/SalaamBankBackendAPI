@@ -1146,7 +1146,7 @@ func CreateTransaction(actor *models.User, input CreateTransactionInput) (*model
 
 	RecordAudit(actor, AuditModuleAccounting, "Captured "+strings.ToLower(txnType)+" transaction",
 		transaction.Reference,
-		fmt.Sprintf("%s %s awaiting posting", transaction.Currency, money(transaction.Amount)))
+		fmt.Sprintf("%s %s awaiting posting", transaction.Currency, plainAmount(transaction.Amount)))
 
 	return &transaction, nil
 }
@@ -1244,8 +1244,8 @@ func UpdateTransaction(actor *models.User, transactionID string, input CreateTra
 
 	RecordAudit(actor, AuditModuleAccounting, "Edited pending transaction", updated.Reference,
 		fmt.Sprintf("Was %s %s Dr %s / Cr %s; now %s %s Dr %s / Cr %s",
-			existing.Currency, money(existing.Amount), existing.DebitAccount, existing.CreditAccount,
-			updated.Currency, money(updated.Amount), updated.DebitAccount, updated.CreditAccount))
+			existing.Currency, plainAmount(existing.Amount), existing.DebitAccount, existing.CreditAccount,
+			updated.Currency, plainAmount(updated.Amount), updated.DebitAccount, updated.CreditAccount))
 
 	return &updated, nil
 }
@@ -1279,7 +1279,7 @@ func DeleteTransaction(actor *models.User, transactionID string) error {
 
 	RecordAudit(actor, AuditModuleAccounting, "Deleted pending transaction", transaction.Reference,
 		fmt.Sprintf("%s %s Dr %s / Cr %s, discarded before posting",
-			transaction.Currency, money(transaction.Amount),
+			transaction.Currency, plainAmount(transaction.Amount),
 			transaction.DebitAccount, transaction.CreditAccount))
 
 	return nil
@@ -1496,7 +1496,7 @@ func PostTransaction(actor *models.User, transactionID string) (*models.Transact
 
 	RecordAudit(actor, AuditModuleAccounting, "Posted journal entry", transaction.Reference,
 		fmt.Sprintf("Dr %s / Cr %s %s %s",
-			transaction.DebitAccount, transaction.CreditAccount, baseCurrency, money(transaction.BaseAmount)))
+			transaction.DebitAccount, transaction.CreditAccount, baseCurrency, plainAmount(transaction.BaseAmount)))
 
 	return transaction, nil
 }

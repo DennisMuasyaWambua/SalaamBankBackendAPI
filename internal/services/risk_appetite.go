@@ -56,6 +56,17 @@ const (
 	// being typed onto each return by whoever happens to prepare it. Read by
 	// ComputeCMAReportFigures as Paid Up Capital.
 	LimitCMAShareCapital = "CMA_SHARE_CAPITAL"
+
+	// Conduct of Business reg 16 and reg 12 timing. The regulation states
+	// three months and 24 hours today; both have been restated before, and a
+	// register whose clock was a constant in Go would need a release to
+	// follow a change in the rules. The conflicts review interval is the
+	// firm's own policy rather than a regulation, which is all the more
+	// reason for the Board to hold it.
+	LimitComplaintUpdateDays     = "COMPLAINT_UPDATE_INTERVAL_DAYS"
+	LimitComplaintEscalationDays = "COMPLAINT_ESCALATION_DAYS"
+	LimitComplaintNotifyHours    = "COMPLAINT_CMA_NOTIFY_HOURS"
+	LimitConflictReviewDays      = "CONFLICT_REVIEW_INTERVAL_DAYS"
 )
 
 // limitDefaults is the register as the current Risk Appetite Statement sets
@@ -86,6 +97,10 @@ var limitDefaults = []models.RiskAppetiteLimit{
 	// 4.5 Compliance / regulatory — Zero tolerance
 	{Category: models.RiskCategoryCompliance, Code: "REGULATORY_BREACHES_MAX", Name: "Regulatory breaches", Operator: models.LimitOperatorEQ, Value: f(0), Unit: "COUNT", AppetiteLevel: "Zero tolerance", OwnerRole: "LEGAL", Frequency: "MONTHLY", SourceClause: "4.5", GuardMin: f(0), GuardMax: f(0)},
 	{Category: models.RiskCategoryCompliance, Code: "SHARIAH_BREACHES_MAX", Name: "Shariah breaches", Operator: models.LimitOperatorEQ, Value: f(0), Unit: "COUNT", AppetiteLevel: "Zero tolerance", OwnerRole: "LEGAL", Frequency: "MONTHLY", SourceClause: "4.5", GuardMin: f(0), GuardMax: f(0)},
+	{Category: models.RiskCategoryCompliance, Code: LimitComplaintUpdateDays, Name: "Complainant update interval", Operator: models.LimitOperatorLTE, Value: f(90), Unit: "DAYS", Basis: "since the last update sent", AppetiteLevel: "Zero tolerance", OwnerRole: "LEGAL", Frequency: "MONTHLY", SourceClause: "CoB reg 16", GuardMin: f(7), GuardMax: f(180), UsedBy: "Complaints register"},
+	{Category: models.RiskCategoryCompliance, Code: LimitComplaintEscalationDays, Name: "Complaint age before the CMA is told", Operator: models.LimitOperatorLTE, Value: f(90), Unit: "DAYS", Basis: "since receipt, unresolved", AppetiteLevel: "Zero tolerance", OwnerRole: "LEGAL", Frequency: "MONTHLY", SourceClause: "CoB reg 16", GuardMin: f(30), GuardMax: f(180), UsedBy: "Complaints register"},
+	{Category: models.RiskCategoryCompliance, Code: LimitComplaintNotifyHours, Name: "Hours to report an unresolved complaint", Operator: models.LimitOperatorLTE, Value: f(24), Unit: "HOURS", AppetiteLevel: "Zero tolerance", OwnerRole: "LEGAL", Frequency: "MONTHLY", SourceClause: "CoB reg 16", GuardMin: f(4), GuardMax: f(72), UsedBy: "Complaints register"},
+	{Category: models.RiskCategoryCompliance, Code: LimitConflictReviewDays, Name: "Conflict of interest review interval", Operator: models.LimitOperatorLTE, Value: f(180), Unit: "DAYS", Basis: "since the entry was last reviewed", AppetiteLevel: "Low", OwnerRole: "LEGAL", Frequency: "QUARTERLY", SourceClause: "CoB reg 12", GuardMin: f(30), GuardMax: f(365), UsedBy: "Conflicts of interest register"},
 	// The statement leaves this figure blank; it is seeded unset so the Board
 	// can put a number to it, and is not monitored until they do.
 	{Category: models.RiskCategoryCompliance, Code: "FINDINGS_OVER_60D_MAX", Name: "Outstanding compliance findings over 60 days", Operator: models.LimitOperatorLTE, Unit: "PERCENT", Basis: "of total findings", AppetiteLevel: "Very Low", OwnerRole: "LEGAL", Frequency: "QUARTERLY", SourceClause: "4.5", GuardMin: f(0), GuardMax: f(50), Notes: "Left blank in the statement — to be set by the Board."},
@@ -212,7 +227,10 @@ func EnsureCMALimitsBackfilled() {
 		return
 	}
 	codes := []string{LimitCMAMinCapital, LimitCMAMinShareholdersFunds,
-		LimitCMAMinLiquidCapitalFloor, LimitCMALiquidCapitalPct, LimitCMAShareCapital}
+		LimitCMAMinLiquidCapitalFloor, LimitCMALiquidCapitalPct, LimitCMAShareCapital,
+		// The governance registers' own clocks, added with them.
+		LimitComplaintUpdateDays, LimitComplaintEscalationDays,
+		LimitComplaintNotifyHours, LimitConflictReviewDays}
 	missing := make([]models.RiskAppetiteLimit, 0, len(codes))
 	for _, code := range codes {
 		var existing models.RiskAppetiteLimit

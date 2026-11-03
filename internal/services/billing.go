@@ -157,7 +157,7 @@ func CreateInvoice(actor *models.User, input CreateInvoiceInput) (*models.Invoic
 	}
 
 	RecordAudit(actor, AuditModuleAccounting, "Raised invoice", invoice.Number,
-		customer+" "+invoice.Currency+" "+money(invoice.Amount))
+		customer+" "+invoice.Currency+" "+plainAmount(invoice.Amount))
 	return &invoice, nil
 }
 
@@ -193,7 +193,7 @@ func ReceiveInvoicePayment(actor *models.User, invoiceID string, input PaymentIn
 	}
 
 	RecordAudit(actor, AuditModuleAccounting, "Received invoice payment", invoice.Number,
-		invoice.Currency+" "+money(amount))
+		invoice.Currency+" "+plainAmount(amount))
 	return &invoice, nil
 }
 
@@ -269,7 +269,7 @@ func CreateBill(actor *models.User, input CreateBillInput) (*models.Bill, error)
 	}
 
 	RecordAudit(actor, AuditModuleAccounting, "Entered bill", bill.Number,
-		supplier+" "+bill.Currency+" "+money(bill.Amount))
+		supplier+" "+bill.Currency+" "+plainAmount(bill.Amount))
 	return &bill, nil
 }
 
@@ -304,7 +304,7 @@ func PayBill(actor *models.User, billID string, input PaymentInput) (*models.Bil
 	}
 
 	RecordAudit(actor, AuditModuleAccounting, "Paid bill", bill.Number,
-		bill.Currency+" "+money(amount))
+		bill.Currency+" "+plainAmount(amount))
 	return &bill, nil
 }
 

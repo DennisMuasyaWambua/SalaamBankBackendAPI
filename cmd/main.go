@@ -125,6 +125,7 @@ func main() {
 	// KYC monitoring: score every client's file daily and alert the account
 	// officer to documents missing, expiring or expired.
 	services.StartKycMonitor(24 * time.Hour)
+	services.StartGovernanceMonitor(24 * time.Hour)
 	// The chart of accounts is no longer pre-seeded: each deployment defines
 	// its own ledger accounts through the Chart of Accounts screen. The posting
 	// engine still addresses accounts by code, so nothing posts until the codes

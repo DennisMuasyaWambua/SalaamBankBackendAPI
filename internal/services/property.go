@@ -520,8 +520,8 @@ func CreateProperty(actor *models.User, input CreatePropertyInput) (*models.Prop
 	}
 
 	RecordAudit(actor, AuditModuleProperty, "Added property", property.Reference+" "+property.Name,
-		property.Type+" at "+property.Location+", acquired at "+money(property.AcquisitionValue)+
-			", valued at "+money(property.CurrentValue))
+		property.Type+" at "+property.Location+", acquired at "+plainAmount(property.AcquisitionValue)+
+			", valued at "+plainAmount(property.CurrentValue))
 	return &property, nil
 }
 
@@ -917,7 +917,7 @@ func CreateLease(actor *models.User, input CreateLeaseInput) (*LeaseRow, error) 
 	}
 
 	RecordAudit(actor, AuditModuleProperty, "Added lease", property.Name,
-		tenant.Name+" "+start+" to "+end+", "+money(lease.AnnualRent)+" a year "+strings.ToLower(frequency))
+		tenant.Name+" "+start+" to "+end+", "+plainAmount(lease.AnnualRent)+" a year "+strings.ToLower(frequency))
 
 	row := decorateLease(lease, property.Name, tenant.Name, time.Now())
 	// A lease exceeding the property's vacant area is still saved — the
@@ -1101,7 +1101,7 @@ func AddLeaseRateChange(actor *models.User, leaseID string, input LeaseRateChang
 		return nil, err
 	}
 	RecordAudit(actor, AuditModuleProperty, "Changed lease rent rate", lease.ID,
-		fmt.Sprintf("%s/sqft from %s", money(input.RatePerSqft), month))
+		fmt.Sprintf("%s/sqft from %s", plainAmount(input.RatePerSqft), month))
 	return loadLeaseRow(leaseID)
 }
 
@@ -1487,7 +1487,7 @@ func RecordValuation(actor *models.User, input CreateValuationInput) (*Valuation
 	}
 
 	RecordAudit(actor, AuditModuleProperty, "Recorded valuation", property.Name,
-		money(valuation.PreviousValue)+" to "+money(valuation.CurrentValue)+" by "+valuation.Valuer)
+		plainAmount(valuation.PreviousValue)+" to "+plainAmount(valuation.CurrentValue)+" by "+valuation.Valuer)
 	row := decorateValuation(valuation, property.Name)
 	return &row, nil
 }

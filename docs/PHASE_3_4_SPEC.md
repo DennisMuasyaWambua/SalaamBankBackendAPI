@@ -1291,6 +1291,7 @@ Rounding policy, applied without exception:
 | Percentage measures | 4 | `RoundBank` |
 | Accrual series | 2 | cumulative method (§4.6) — the series, not the day, is rounded |
 | Cost relief on disposal | 2 | proportional to cost, never `avg_cost × qty` |
+| Any fraction of an amount | 8 | multiply first, divide last (`ProRate`); never round the fraction before applying it |
 
 ### 4.2 Posting engine
 
@@ -1480,20 +1481,25 @@ divergence raises a `POSITIONS_DIVERGENT` hard gate on day close.
 ### 4.6 Accruals
 
 ```go
-func YearFraction(convention string, from, to time.Time) decimal.Decimal {
+// YearFraction returns the day count as a numerator over a denominator
+// rather than as a decimal, so the division can be deferred until after the
+// principal has been applied — see the note in AccrueProfit.
+type Fraction struct{ Numerator, Denominator money.Numeric }
+
+func YearFraction(convention string, from, to time.Time) Fraction {
     switch convention {
     case "ACT_365":
-        return days(from, to).Div(decimal.NewFromInt(365))
+        return Fraction{days(from, to), money.NumericFromInt(365)}
     case "ACT_360":
-        return days(from, to).Div(decimal.NewFromInt(360))
+        return Fraction{days(from, to), money.NumericFromInt(360)}
     case "D30_360":
         d1, d2 := from.Day(), to.Day()
         if d1 > 30 { d1 = 30 }
         if d2 == 31 && d1 >= 30 { d2 = 30 }
         n := 360*(to.Year()-from.Year()) + 30*(int(to.Month())-int(from.Month())) + (d2 - d1)
-        return decimal.NewFromInt(int64(n)).Div(decimal.NewFromInt(360))
+        return Fraction{money.NumericFromInt(int64(n)), money.NumericFromInt(360)}
     }
-    return decimal.Zero
+    return Fraction{}
 }
 
 // AccrueProfit posts the DIFFERENCE between the rounded cumulative accrual and
@@ -1505,8 +1511,22 @@ func AccrueProfit(asOf time.Time, state *models.AccrualState, sec models.Securit
     rate := sec.ProfitRatePct.Div(decimal.NewFromInt(100))
     frac := YearFraction(state.DayCountConvention, state.PeriodStart, asOf)
 
-    cumulative := base.Mul(rate).Mul(frac).RoundBank(2)
-    delta := cumulative.Sub(state.CumulativePosted)
+    // Multiply first, divide last. Working the fraction out as a decimal and
+    // then scaling by it rounds the fraction to the calculation scale before
+    // it meets the principal, and the principal multiplies those lost digits
+    // back up into cents: 6,250,000 x (31/365) comes out 2 cents high that
+    // way. money.Amount.ProRate makes the safe form the easy one, and
+    // internal/money pins all three forms against each other in
+    // TestCumulativeAccrualSeriesHasNoResidual.
+    cumulative, err := base.Scale(rate).ProRate(frac.Numerator, frac.Denominator)
+    if err != nil {
+        return money.Amount{}, err
+    }
+    cumulative = cumulative.Money()
+    delta, err := cumulative.Sub(state.CumulativePosted)
+    if err != nil {
+        return money.Amount{}, err
+    }
     if delta.IsZero() {
         return money.Zero(state.Currency), nil
     }

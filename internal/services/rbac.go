@@ -99,6 +99,51 @@ const (
 	PermCMAReportsRead    = "cma_reports:read"
 	PermCMAReportsWrite   = "cma_reports:write"
 	PermCMAReportsApprove = "cma_reports:approve"
+
+	// The two governance registers, Conduct of Business regs 16 and 12.
+	//
+	// Logging a complaint is open to any desk that might take one — a
+	// complaint refused at the front door because the person taking the call
+	// lacked a permission is the worst possible failure here. Closing one is
+	// not: it is a judgement about the firm's own conduct, so it sits with
+	// compliance and legal, and the service additionally refuses a closure by
+	// the complaint's own owner.
+	PermComplaintsRead     = "complaints:read"
+	PermComplaintsWrite    = "complaints:write"
+	PermComplaintsClose    = "complaints:close"
+	PermComplaintsEscalate = "complaints:escalate"
+
+	// Anyone may declare a conflict they have spotted — most are spotted by
+	// the person in them. Reviewing the register is held apart, and the
+	// service refuses a review by whoever identified the entry or by the
+	// person it concerns.
+	PermConflictsRead   = "conflicts:read"
+	PermConflictsWrite  = "conflicts:write"
+	PermConflictsReview = "conflicts:review"
+
+	// The security master and the business calendar. Reading is wide — every
+	// desk needs to know what an instrument is — and adding one is the
+	// portfolio and finance desks' work. Approving an instrument into the
+	// tradeable universe is held apart from both, and the service refuses an
+	// approval by whoever added it.
+	PermSecuritiesRead    = "securities:read"
+	PermSecuritiesWrite   = "securities:write"
+	PermSecuritiesApprove = "securities:approve"
+	// The working week and the settlement cycles. A reference-data change
+	// that moves every settlement date in the book, so writing it sits with
+	// operations and finance rather than with whoever captures a trade.
+	PermCalendarRead  = "calendar:read"
+	PermCalendarWrite = "calendar:write"
+
+	// The client-portfolio ledger. The split mirrors the accounting module's,
+	// and for the same reason: whoever captures an entry is not the person
+	// who commits it to the book. The service refuses a posting by the
+	// capturing user on top of the permission the route checks, so holding
+	// both grants still does not let one person post unaided.
+	PermLedgerRead    = "ledger:read"
+	PermLedgerWrite   = "ledger:write"
+	PermLedgerPost    = "ledger:post"
+	PermLedgerReverse = "ledger:reverse"
 )
 
 // AllPermissions is the catalogue seeded into the permissions table.
@@ -158,6 +203,22 @@ var AllPermissions = []string{
 	PermCMAReportsRead,
 	PermCMAReportsWrite,
 	PermCMAReportsApprove,
+	PermComplaintsRead,
+	PermComplaintsWrite,
+	PermComplaintsClose,
+	PermComplaintsEscalate,
+	PermConflictsRead,
+	PermConflictsWrite,
+	PermConflictsReview,
+	PermSecuritiesRead,
+	PermSecuritiesWrite,
+	PermSecuritiesApprove,
+	PermCalendarRead,
+	PermCalendarWrite,
+	PermLedgerRead,
+	PermLedgerWrite,
+	PermLedgerPost,
+	PermLedgerReverse,
 }
 
 const (
@@ -193,6 +254,10 @@ var RolePermissions = map[string][]string{
 		PermRiskAppetitePublish, PermIPSRead, PermIPSWrite, PermIPSPublish,
 		PermFundsRead, PermPortfoliosActivate, PermPortfoliosPartialApprove,
 		PermCMAReportsRead, PermCMAReportsApprove,
+		PermComplaintsRead, PermComplaintsWrite, PermComplaintsClose, PermComplaintsEscalate,
+		PermConflictsRead, PermConflictsWrite, PermConflictsReview,
+		PermSecuritiesRead, PermSecuritiesApprove, PermCalendarRead,
+		PermLedgerRead, PermLedgerPost, PermLedgerReverse,
 	},
 
 	RoleDirector: {
@@ -201,6 +266,9 @@ var RolePermissions = map[string][]string{
 		PermReportsGenerate, PermAuditRead, PermAccountingRead,
 		PermComplianceRiskRead, PermFinancialRiskRead, PermAmlRiskRead,
 		PermRiskAppetiteRead, PermIPSRead, PermFundsRead, PermCMAReportsRead,
+		PermComplaintsRead, PermConflictsRead,
+		PermSecuritiesRead, PermCalendarRead,
+		PermLedgerRead,
 	},
 
 	// Accounting mirrors the order blotter's split: the accountant captures a
@@ -220,6 +288,9 @@ var RolePermissions = map[string][]string{
 		PermPortfoliosActivate, PermPortfoliosAllocate, PermPortfoliosAssign,
 		PermPortfoliosPartialApprove, PermPortfoliosLegacyImport,
 		PermCMAReportsRead, PermCMAReportsWrite,
+		PermComplaintsRead, PermComplaintsWrite, PermConflictsRead, PermConflictsWrite,
+		PermSecuritiesRead, PermSecuritiesWrite, PermCalendarRead, PermCalendarWrite,
+		PermLedgerRead, PermLedgerWrite, PermLedgerPost, PermLedgerReverse,
 	},
 
 	// The risk and compliance desk. It runs the customer AML/CFT/CPF
@@ -234,6 +305,10 @@ var RolePermissions = map[string][]string{
 		PermAmlRiskRead, PermAmlRiskAssess, PermAmlRiskReview,
 		PermOnboardingRiskDecide,
 		PermRiskAppetiteRead, PermIPSRead, PermFundsRead,
+		PermComplaintsRead, PermComplaintsWrite, PermConflictsRead, PermConflictsWrite,
+		PermConflictsReview,
+		PermSecuritiesRead, PermSecuritiesApprove, PermCalendarRead,
+		PermLedgerRead,
 	},
 
 	// The senior risk desk owns the model the risk officer judges by: the
@@ -246,6 +321,9 @@ var RolePermissions = map[string][]string{
 		PermComplianceRiskRead, PermFinancialRiskRead,
 		PermAmlRiskRead, PermAmlRiskConfigure,
 		PermRiskAppetiteRead, PermIPSRead, PermFundsRead, PermAuditRead,
+		PermComplaintsRead, PermConflictsRead, PermConflictsReview,
+		PermSecuritiesRead, PermCalendarRead,
+		PermLedgerRead,
 	},
 
 	// Legal approves the onboarding itself: the decision the process puts
@@ -256,6 +334,10 @@ var RolePermissions = map[string][]string{
 		PermDashboardRead, PermClientsRead, PermComplianceRead, PermAuditRead,
 		PermShariahReview, PermComplianceRiskRead, PermFinancialRiskRead, PermAmlRiskRead,
 		PermOnboardingApprove, PermRiskAppetiteRead, PermIPSRead,
+		PermComplaintsRead, PermComplaintsWrite, PermComplaintsClose, PermComplaintsEscalate,
+		PermConflictsRead, PermConflictsWrite, PermConflictsReview,
+		PermSecuritiesRead, PermCalendarRead,
+		PermLedgerRead,
 	},
 
 	RoleAccount: {
@@ -265,6 +347,9 @@ var RolePermissions = map[string][]string{
 		PermFinancialRiskRead, PermFinancialRiskAssess, PermComplianceRiskRead, PermAmlRiskRead,
 		PermRiskAppetiteRead, PermIPSRead, PermFundsRead, PermFundsHoldingsWrite,
 		PermCMAReportsRead, PermCMAReportsWrite,
+		PermComplaintsRead, PermComplaintsWrite, PermConflictsRead, PermConflictsWrite,
+		PermSecuritiesRead, PermSecuritiesWrite, PermCalendarRead,
+		PermLedgerRead, PermLedgerWrite,
 	},
 
 	// Builds portfolios and their allocations, and runs the funds they sit in.
@@ -275,11 +360,15 @@ var RolePermissions = map[string][]string{
 		PermKycExceptionRequest, PermRiskAppetiteRead, PermIPSRead, PermIPSWrite,
 		PermFundsRead, PermFundsWrite, PermFundsAssignClients, PermFundsHoldingsWrite,
 		PermPortfoliosLegacyImport,
+		PermComplaintsRead, PermComplaintsWrite, PermConflictsRead, PermConflictsWrite,
+		PermSecuritiesRead, PermSecuritiesWrite, PermCalendarRead,
+		PermLedgerRead, PermLedgerWrite,
 	},
 
 	// Sees only the portfolios they are allocated to.
 	RolePortfolioUser: {
 		PermDashboardRead, PermPortfoliosRead, PermIPSRead, PermFundsRead,
+		PermSecuritiesRead,
 	},
 
 	// Captures client files and legacy portfolios; decides nothing.
@@ -287,6 +376,8 @@ var RolePermissions = map[string][]string{
 		PermDashboardRead, PermClientsRead, PermClientsWrite,
 		PermPortfoliosRead, PermComplianceRiskRead, PermFinancialRiskRead,
 		PermKycExceptionRequest, PermAmlRiskRead, PermPortfoliosLegacyImport, PermFundsRead,
+		PermComplaintsRead, PermComplaintsWrite, PermConflictsRead, PermConflictsWrite,
+		PermSecuritiesRead,
 	},
 
 	// New sign-ups land here with no domain access until an administrator
@@ -327,7 +418,10 @@ func IsFixedRole(name string) bool {
 // approves. The risk desk needs onboarding:risk_decide to make its decision
 // at all, and the new senior risk desk needs aml_risk:configure to calibrate
 // the model that decision is made on.
-var defaultsRevision = time.Date(2026, 10, 26, 0, 0, 0, 0, time.UTC)
+// Dated a day ahead deliberately: a deployment that already booted earlier
+// today carries today's date on its roles, and Before() would then skip the
+// append. The field is a revision marker, not a calendar fact.
+var defaultsRevision = time.Date(2026, 11, 4, 0, 0, 0, 0, time.UTC)
 
 // appendMissingDefaults gives a role the defaults it does not already hold.
 // Appending rather than replacing is the whole point: the role's other grants

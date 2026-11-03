@@ -36,6 +36,9 @@ func RegisterRoutes(r *chi.Mux) {
 		registerFXRoutes(r)
 		registerSearchRoutes(r)
 		registerAuditRoutes(r)
+		registerGovernanceRoutes(r)
+		registerMarketDataRoutes(r)
+		registerLedgerRoutes(r)
 		registerAdminRoutes(r)
 		registerSignRoutes(r) // <--- Added DocuSeal signing routes
 	})
@@ -189,6 +192,184 @@ func registerSearchRoutes(r chi.Router) {
 	r.Route("/search", func(r chi.Router) {
 		r.Use(auth.Authenticate)
 		r.Get("/", handlers.SearchHandler)
+	})
+}
+
+// registerLedgerRoutes wires the client-portfolio ledger — Phase 3 of
+// docs/PHASE_3_4_SPEC.md.
+//
+// The permission split is the accounting module's: a desk captures a draft,
+// a different desk commits it to the book. Holding both grants is not enough
+// on its own — the service refuses a posting by whoever captured the draft,
+// so one person cannot move client money through the ledger unaided.
+//
+// Nothing here writes to the ledger directly. The only path in is approving
+// a draft, which is what lets the posted tables be insert-only.
+func registerLedgerRoutes(r chi.Router) {
+	r.Route("/ledger", func(r chi.Router) {
+		r.Use(auth.Authenticate)
+
+		read := auth.RequirePermission(services.PermLedgerRead)
+		write := auth.RequirePermission(services.PermLedgerWrite)
+		post := auth.RequirePermission(services.PermLedgerPost)
+		reverse := auth.RequirePermission(services.PermLedgerReverse)
+
+		r.With(read).Get("/accounts", handlers.ClientChartHandler)
+
+		r.Route("/drafts", func(r chi.Router) {
+			r.With(read).Get("/", handlers.ListLedgerDraftsHandler)
+			r.With(write).Post("/", handlers.CaptureLedgerDraftHandler)
+			r.With(read).Get("/{draftID}", handlers.GetLedgerDraftHandler)
+			// Amending, submitting and withdrawing are the maker's own; the
+			// service refuses each of them from anyone else.
+			r.With(write).Patch("/{draftID}", handlers.AmendLedgerDraftHandler)
+			r.With(write).Post("/{draftID}/submit", handlers.SubmitLedgerDraftHandler)
+			r.With(write).Post("/{draftID}/withdraw", handlers.WithdrawLedgerDraftHandler)
+			// The only way an entry reaches the ledger.
+			r.With(post).Post("/{draftID}/approve", handlers.ApproveLedgerDraftHandler)
+			r.With(post).Post("/{draftID}/reject", handlers.RejectLedgerDraftHandler)
+		})
+
+		r.Route("/transactions", func(r chi.Router) {
+			r.With(read).Get("/", handlers.ListLedgerTransactionsHandler)
+			r.With(read).Get("/{transactionID}", handlers.GetLedgerTransactionHandler)
+			// A posted entry is never edited. The only thing that can be done
+			// to one is back it out with its exact contra.
+			r.With(reverse).Post("/{transactionID}/reverse",
+				handlers.ReverseLedgerTransactionHandler)
+		})
+
+		// Derived, never stored: holdings and cash are sums over the lines,
+		// so they cannot disagree with the entries behind them.
+		r.With(read).Get("/portfolios/{portfolioID}/positions", handlers.LedgerPositionsHandler)
+		r.With(read).Get("/portfolios/{portfolioID}/cash", handlers.LedgerCashHandler)
+	})
+}
+
+// registerMarketDataRoutes wires the security master, the issuer register and
+// the business calendar — Phase 1 of docs/PHASE_3_4_SPEC.md.
+//
+// The split that matters: a desk that wants to trade an instrument may add it
+// to the master, and a different desk admits it to the tradeable universe.
+// The service refuses an approval by whoever added the instrument, on top of
+// the permission the route checks here.
+func registerMarketDataRoutes(r chi.Router) {
+	r.Route("/issuers", func(r chi.Router) {
+		r.Use(auth.Authenticate)
+
+		read := auth.RequirePermission(services.PermSecuritiesRead)
+		write := auth.RequirePermission(services.PermSecuritiesWrite)
+
+		r.With(read).Get("/", handlers.ListIssuersHandler)
+		r.With(write).Post("/", handlers.CreateIssuerHandler)
+		r.With(write).Patch("/{issuerID}", handlers.UpdateIssuerHandler)
+	})
+
+	r.Route("/securities", func(r chi.Router) {
+		r.Use(auth.Authenticate)
+
+		read := auth.RequirePermission(services.PermSecuritiesRead)
+		write := auth.RequirePermission(services.PermSecuritiesWrite)
+		approve := auth.RequirePermission(services.PermSecuritiesApprove)
+
+		r.With(read).Get("/", handlers.ListSecuritiesHandler)
+		r.With(write).Post("/", handlers.CreateSecurityHandler)
+		r.With(read).Get("/{securityID}", handlers.GetSecurityHandler)
+		// Amending the terms of an approved instrument returns it for
+		// approval — the approval on file was given for the old terms.
+		r.With(write).Patch("/{securityID}", handlers.UpdateSecurityHandler)
+		r.With(approve).Post("/{securityID}/approve", handlers.ApproveSecurityHandler)
+		r.With(approve).Post("/{securityID}/suspend", handlers.SuspendSecurityHandler)
+		r.With(approve).Post("/{securityID}/retire", handlers.RetireSecurityHandler)
+		// The Shariah screen is the Shariah desk's own gate, not the
+		// universe approver's, so it is held under shariah:review.
+		r.With(auth.RequirePermission(services.PermShariahReview)).
+			Post("/{securityID}/shariah", handlers.SetShariahStatusHandler)
+	})
+
+	r.Route("/calendars", func(r chi.Router) {
+		r.Use(auth.Authenticate)
+
+		read := auth.RequirePermission(services.PermCalendarRead)
+		write := auth.RequirePermission(services.PermCalendarWrite)
+
+		r.With(read).Get("/{code}", handlers.GetBusinessCalendarHandler)
+		r.With(write).Post("/{code}/holidays", handlers.AddHolidayHandler)
+		r.With(write).Delete("/{code}/holidays/{date}", handlers.RemoveHolidayHandler)
+	})
+
+	r.Route("/settlement-rules", func(r chi.Router) {
+		r.Use(auth.Authenticate)
+		r.With(auth.RequirePermission(services.PermCalendarWrite)).
+			Post("/", handlers.SetSettlementRuleHandler)
+	})
+
+	// Worked out for the order screen as the operator types, so no client
+	// reimplements a business-day walk. Read-only, and needs only a signed-in
+	// caller who can see the calendar.
+	r.Route("/settlement-date", func(r chi.Router) {
+		r.Use(auth.Authenticate)
+		r.With(auth.RequirePermission(services.PermCalendarRead)).
+			Get("/", handlers.SettlementDateHandler)
+	})
+}
+
+// registerGovernanceRoutes wires the two registers the CMA requires a market
+// intermediary to keep: complaints (Conduct of Business reg 16) and conflicts
+// of interest (reg 12).
+//
+// The split of permissions is the point of the wiring. Logging a complaint is
+// open to every desk that could take one, because a complaint turned away at
+// the front door for want of a permission is the worst outcome available.
+// Closing one, and reporting one to the regulator, are not: those sit with
+// compliance and legal, and the service refuses a closure by the complaint's
+// own owner on top of the permission the route checks.
+func registerGovernanceRoutes(r chi.Router) {
+	r.Route("/complaints", func(r chi.Router) {
+		r.Use(auth.Authenticate)
+
+		read := auth.RequirePermission(services.PermComplaintsRead)
+		write := auth.RequirePermission(services.PermComplaintsWrite)
+		signoff := auth.RequirePermission(services.PermComplaintsClose)
+		escalate := auth.RequirePermission(services.PermComplaintsEscalate)
+
+		r.With(read).Get("/", handlers.ListComplaintsHandler)
+		r.With(read).Get("/overview", handlers.ComplaintsOverviewHandler)
+		r.With(write).Post("/", handlers.LogComplaintHandler)
+		// The reg 16 clock, re-read on demand rather than waiting for the
+		// daily pass. Whoever has to act on an escalation may run it.
+		r.With(escalate).Post("/sweep", handlers.RunComplaintSweepHandler)
+
+		r.With(read).Get("/{complaintID}", handlers.GetComplaintHandler)
+		r.With(write).Post("/{complaintID}/updates", handlers.AddComplaintUpdateHandler)
+		r.With(write).Post("/{complaintID}/status", handlers.SetComplaintStatusHandler)
+		r.With(write).Post("/{complaintID}/resolve", handlers.ResolveComplaintHandler)
+		r.With(write).Post("/{complaintID}/owner", handlers.ReassignComplaintHandler)
+		r.With(signoff).Post("/{complaintID}/close", handlers.CloseComplaintHandler)
+		r.With(signoff).Post("/{complaintID}/reopen", handlers.ReopenComplaintHandler)
+		r.With(escalate).Post("/{complaintID}/escalate", handlers.EscalateComplaintHandler)
+	})
+
+	r.Route("/conflicts", func(r chi.Router) {
+		r.Use(auth.Authenticate)
+
+		read := auth.RequirePermission(services.PermConflictsRead)
+		write := auth.RequirePermission(services.PermConflictsWrite)
+		review := auth.RequirePermission(services.PermConflictsReview)
+
+		r.With(read).Get("/", handlers.ListConflictsHandler)
+		r.With(read).Get("/overview", handlers.ConflictsOverviewHandler)
+		// Anyone who can declare a conflict may record one: most conflicts are
+		// spotted by the person who is in them.
+		r.With(write).Post("/", handlers.RecordConflictHandler)
+
+		r.With(read).Get("/{conflictID}", handlers.GetConflictHandler)
+		r.With(write).Post("/{conflictID}/mitigate", handlers.MitigateConflictHandler)
+		r.With(write).Post("/{conflictID}/disclose", handlers.DiscloseConflictHandler)
+		// Reviewing and retiring an entry is a second pair of eyes, never the
+		// pair that raised it — see services.ReviewConflict.
+		r.With(review).Post("/{conflictID}/review", handlers.ReviewConflictHandler)
+		r.With(review).Post("/{conflictID}/close", handlers.CloseConflictHandler)
 	})
 }
 
