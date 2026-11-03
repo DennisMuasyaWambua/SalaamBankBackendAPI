@@ -40,6 +40,7 @@ func RegisterRoutes(r *chi.Mux) {
 		registerMarketDataRoutes(r)
 		registerLedgerRoutes(r)
 		registerClientCashFlowRoutes(r)
+		registerCashAccountRoutes(r)
 		registerAdminRoutes(r)
 		registerSignRoutes(r) // <--- Added DocuSeal signing routes
 	})
@@ -264,6 +265,34 @@ func registerLedgerRoutes(r chi.Router) {
 		// posting a client position is a posting whoever asked for it.
 		r.With(post).Post("/backfill", handlers.BackfillLedgerHandler)
 		r.With(post).Post("/accept-legacy-balances", handlers.AcceptLegacyBalancesHandler)
+	})
+}
+
+// registerCashAccountRoutes wires the register of bank accounts client money
+// moves through — Conduct of Business regs 28 to 30.
+//
+// Reading the register is held with reading the ledger, because a cash flow
+// has to be able to name an account from it. Reading an account number in
+// full is separate and narrow: it is the control that stands in for
+// encryption at rest here, and every read of one is audited.
+func registerCashAccountRoutes(r chi.Router) {
+	r.Route("/portfolios/{portfolioID}/cash-accounts", func(r chi.Router) {
+		r.Use(auth.Authenticate)
+		r.With(auth.RequirePermission(services.PermCashAccountsRead)).
+			Get("/", handlers.ListPortfolioCashAccountsHandler)
+		r.With(auth.RequirePermission(services.PermCashAccountsWrite)).
+			Post("/", handlers.CreatePortfolioCashAccountHandler)
+	})
+
+	r.Route("/cash-accounts", func(r chi.Router) {
+		r.Use(auth.Authenticate)
+		// The account number is not amendable: a number typed wrong is a
+		// different account, closed and replaced, so the movements that named
+		// the wrong one still point at what they were told at the time.
+		r.With(auth.RequirePermission(services.PermCashAccountsWrite)).
+			Patch("/{accountID}", handlers.UpdatePortfolioCashAccountHandler)
+		r.With(auth.RequirePermission(services.PermCashAccountsReveal)).
+			Get("/{accountID}/number", handlers.RevealCashAccountNumberHandler)
 	})
 }
 

@@ -123,6 +123,7 @@ var migrationOrder = []any{
 	&models.PositionSnapshot{},
 	&models.PositionDivergence{},
 	&models.ClientCashFlow{},
+	&models.PortfolioCashAccount{},
 }
 
 func SynchronizeDatabase() {

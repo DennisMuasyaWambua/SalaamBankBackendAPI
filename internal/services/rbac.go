@@ -144,6 +144,14 @@ const (
 	PermLedgerWrite   = "ledger:write"
 	PermLedgerPost    = "ledger:post"
 	PermLedgerReverse = "ledger:reverse"
+
+	// The register of bank accounts client money moves through (Conduct of
+	// Business regs 28 to 30). Reading the register is wide, because a cash
+	// flow has to name an account from it; reading an account number in full
+	// is its own grant, held narrowly, and every such read is audited.
+	PermCashAccountsRead   = "cash_accounts:read"
+	PermCashAccountsWrite  = "cash_accounts:write"
+	PermCashAccountsReveal = "cash_accounts:reveal"
 )
 
 // AllPermissions is the catalogue seeded into the permissions table.
@@ -216,9 +224,13 @@ var AllPermissions = []string{
 	PermCalendarRead,
 	PermCalendarWrite,
 	PermLedgerRead,
+	PermCashAccountsRead,
 	PermLedgerWrite,
 	PermLedgerPost,
 	PermLedgerReverse,
+	PermCashAccountsRead,
+	PermCashAccountsWrite,
+	PermCashAccountsReveal,
 }
 
 const (
@@ -258,6 +270,7 @@ var RolePermissions = map[string][]string{
 		PermConflictsRead, PermConflictsWrite, PermConflictsReview,
 		PermSecuritiesRead, PermSecuritiesApprove, PermCalendarRead,
 		PermLedgerRead, PermLedgerPost, PermLedgerReverse,
+		PermCashAccountsRead, PermCashAccountsWrite, PermCashAccountsReveal,
 	},
 
 	RoleDirector: {
@@ -269,6 +282,7 @@ var RolePermissions = map[string][]string{
 		PermComplaintsRead, PermConflictsRead,
 		PermSecuritiesRead, PermCalendarRead,
 		PermLedgerRead,
+		PermCashAccountsRead,
 	},
 
 	// Accounting mirrors the order blotter's split: the accountant captures a
@@ -291,6 +305,7 @@ var RolePermissions = map[string][]string{
 		PermComplaintsRead, PermComplaintsWrite, PermConflictsRead, PermConflictsWrite,
 		PermSecuritiesRead, PermSecuritiesWrite, PermCalendarRead, PermCalendarWrite,
 		PermLedgerRead, PermLedgerWrite, PermLedgerPost, PermLedgerReverse,
+		PermCashAccountsRead, PermCashAccountsWrite, PermCashAccountsReveal,
 	},
 
 	// The risk and compliance desk. It runs the customer AML/CFT/CPF
@@ -309,6 +324,7 @@ var RolePermissions = map[string][]string{
 		PermConflictsReview,
 		PermSecuritiesRead, PermSecuritiesApprove, PermCalendarRead,
 		PermLedgerRead,
+		PermCashAccountsRead,
 	},
 
 	// The senior risk desk owns the model the risk officer judges by: the
@@ -324,6 +340,7 @@ var RolePermissions = map[string][]string{
 		PermComplaintsRead, PermConflictsRead, PermConflictsReview,
 		PermSecuritiesRead, PermCalendarRead,
 		PermLedgerRead,
+		PermCashAccountsRead,
 	},
 
 	// Legal approves the onboarding itself: the decision the process puts
@@ -338,6 +355,7 @@ var RolePermissions = map[string][]string{
 		PermConflictsRead, PermConflictsWrite, PermConflictsReview,
 		PermSecuritiesRead, PermCalendarRead,
 		PermLedgerRead,
+		PermCashAccountsRead,
 	},
 
 	RoleAccount: {
@@ -350,6 +368,7 @@ var RolePermissions = map[string][]string{
 		PermComplaintsRead, PermComplaintsWrite, PermConflictsRead, PermConflictsWrite,
 		PermSecuritiesRead, PermSecuritiesWrite, PermCalendarRead,
 		PermLedgerRead, PermLedgerWrite,
+		PermCashAccountsRead, PermCashAccountsWrite,
 	},
 
 	// Builds portfolios and their allocations, and runs the funds they sit in.
@@ -363,6 +382,7 @@ var RolePermissions = map[string][]string{
 		PermComplaintsRead, PermComplaintsWrite, PermConflictsRead, PermConflictsWrite,
 		PermSecuritiesRead, PermSecuritiesWrite, PermCalendarRead,
 		PermLedgerRead, PermLedgerWrite,
+		PermCashAccountsRead, PermCashAccountsWrite,
 	},
 
 	// Sees only the portfolios they are allocated to.
@@ -421,7 +441,7 @@ func IsFixedRole(name string) bool {
 // Dated a day ahead deliberately: a deployment that already booted earlier
 // today carries today's date on its roles, and Before() would then skip the
 // append. The field is a revision marker, not a calendar fact.
-var defaultsRevision = time.Date(2026, 11, 4, 0, 0, 0, 0, time.UTC)
+var defaultsRevision = time.Date(2026, 11, 5, 0, 0, 0, 0, time.UTC)
 
 // appendMissingDefaults gives a role the defaults it does not already hold.
 // Appending rather than replacing is the whole point: the role's other grants

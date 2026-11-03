@@ -56,6 +56,9 @@ type CashFlowView struct {
 	models.ClientCashFlow
 	PortfolioName string `json:"portfolio_name,omitempty"`
 	ClientName    string `json:"client_name,omitempty"`
+	// The trust account the money moved through, named rather than only
+	// referenced: this is what evidences regs 28 to 30 on the screen.
+	CashAccountLabel string `json:"cash_account_label,omitempty"`
 	// Resolved through the draft rather than stored, so the two cannot drift.
 	DraftState        string `json:"draft_state,omitempty"`
 	LedgerReference   string `json:"ledger_reference,omitempty"`
@@ -117,6 +120,17 @@ func RecordClientCashFlow(actor *models.User, input RecordCashFlowInput) (*CashF
 			"A source of funds recorded as OTHER needs supporting evidence on file")
 	}
 
+	// Regs 28 to 30: client money moves through a segregated trust account,
+	// and the movement names which one. Required now that the register
+	// exists — resolveTrustAccount falls back to the portfolio's primary
+	// account for the currency, so the ordinary case needs nothing typed,
+	// but a portfolio with no trust account on file is refused rather than
+	// having its money recorded against nothing.
+	account, err := resolveTrustAccount(portfolio.ID, currency, valueDate, input.CashAccountID)
+	if err != nil {
+		return nil, err
+	}
+
 	// The AML position at the time. Read and recorded, not used to refuse the
 	// movement — see the note on the outcome constants.
 	outcome, riskLevel, assessmentID, amlNote := assessCashFlowAML(portfolio, direction)
@@ -129,7 +143,7 @@ func RecordClientCashFlow(actor *models.User, input RecordCashFlowInput) (*CashF
 		Currency:                 currency,
 		Amount:                   amount,
 		ValueDate:                valueDate,
-		CashAccountID:            trimmedPointer(&input.CashAccountID),
+		CashAccountID:            &account.ID,
 		BankReference:            strings.TrimSpace(input.BankReference),
 		SourceOfFundsCategory:    category,
 		SourceOfFundsDescription: description,
@@ -163,7 +177,8 @@ func RecordClientCashFlow(actor *models.User, input RecordCashFlowInput) (*CashF
 			Amount:    amount.StringFixed(money.PresentScale),
 			ValueDate: valueDate, Narration: narration,
 		},
-		MakerComment: fmt.Sprintf("Source of funds: %s. %s", titleWord(category), description),
+		MakerComment: fmt.Sprintf("Source of funds: %s. %s Through %s ending %s.",
+			titleWord(category), description, account.BankName, account.Last4),
 	})
 	if err != nil {
 		return nil, err
@@ -192,9 +207,9 @@ func RecordClientCashFlow(actor *models.User, input RecordCashFlowInput) (*CashF
 	}
 
 	RecordAudit(actor, AuditModuleAccounting, "Recorded a client cash flow", flow.Reference,
-		fmt.Sprintf("%s %s %s on %s, source %s, AML %s",
+		fmt.Sprintf("%s %s %s on %s through %s ending %s, source %s, AML %s",
 			direction, currency, amount.StringFixed(money.PresentScale),
-			valueDate, category, outcome))
+			valueDate, account.BankName, account.Last4, category, outcome))
 	if outcome == models.CashFlowAMLEscalated {
 		NotifyRole(NotifyInput{
 			Role:  RoleRisk,
@@ -325,6 +340,13 @@ func describeCashFlow(flow models.ClientCashFlow) (*CashFlowView, error) {
 	if flow.ClientID != nil {
 		if profile, err := getClientProfile(*flow.ClientID); err == nil {
 			view.ClientName = clientDisplayName(*profile)
+		}
+	}
+
+	if flow.CashAccountID != nil {
+		if account, err := getCashAccount(*flow.CashAccountID); err == nil {
+			view.CashAccountLabel = fmt.Sprintf("%s %s ending %s",
+				account.BankName, account.Currency, account.Last4)
 		}
 	}
 

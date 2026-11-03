@@ -66,11 +66,14 @@ type ClientCashFlow struct {
 	Amount    money.Numeric `gorm:"not null" json:"amount"`
 	ValueDate string        `gorm:"type:date;not null;index" json:"value_date"`
 
-	// The trust account the money moved through. Nullable for now: the
-	// accounts register is not built yet, so a cash flow records which
-	// account it believes it used where one is known and carries nothing
-	// where it is not. It becomes required once portfolio_cash_accounts
-	// exists — see the note in services/client_cash_flows.go.
+	// The segregated trust account the money moved through — Conduct of
+	// Business regs 28 to 30. Required: resolveTrustAccount refuses a
+	// movement that cannot name one, so a cash flow without it could only
+	// come from before the register existed.
+	//
+	// Still a pointer rather than a bare string, because a row written
+	// before the register did carries NULL and must stay readable. Nothing
+	// new can be written without it.
 	CashAccountID *string `gorm:"type:char(36);index" json:"cash_account_id"`
 	BankReference string  `gorm:"size:80" json:"bank_reference"`
 

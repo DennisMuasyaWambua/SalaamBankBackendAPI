@@ -513,3 +513,79 @@ func RecordClientCashFlowHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusCreated, flow)
 }
+
+/* ---- Portfolio cash accounts ------------------------------------------- */
+
+// ListPortfolioCashAccountsHandler GET /api/portfolios/{portfolioID}/cash-accounts
+func ListPortfolioCashAccountsHandler(w http.ResponseWriter, r *http.Request) {
+	accounts, err := services.ListPortfolioCashAccounts(chi.URLParam(r, "portfolioID"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, accounts)
+}
+
+// CreatePortfolioCashAccountHandler POST /api/portfolios/{portfolioID}/cash-accounts
+func CreatePortfolioCashAccountHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	var input services.CashAccountInput
+	if err := decode(r, &input); err != nil {
+		writeError(w, err)
+		return
+	}
+	input.PortfolioID = chi.URLParam(r, "portfolioID")
+
+	account, err := services.CreatePortfolioCashAccount(actor, input)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, account)
+}
+
+// UpdatePortfolioCashAccountHandler PATCH /api/cash-accounts/{accountID}
+func UpdatePortfolioCashAccountHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	var input services.UpdateCashAccountInput
+	if err := decode(r, &input); err != nil {
+		writeError(w, err)
+		return
+	}
+
+	account, err := services.UpdatePortfolioCashAccount(actor, chi.URLParam(r, "accountID"), input)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, account)
+}
+
+// RevealCashAccountNumberHandler GET /api/cash-accounts/{accountID}/number
+//
+// The only way to the full account number. Its own permission, and every read
+// is written to the audit trail against the person who made it.
+func RevealCashAccountNumberHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	number, err := services.RevealCashAccountNumber(actor, chi.URLParam(r, "accountID"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"account_number": number})
+}

@@ -56,6 +56,43 @@ func TestClientCashFlowDB(t *testing.T) {
 		t.Fatalf("seed portfolio: %v", err)
 	}
 
+	t.Run("a cash flow is refused before the trust account exists", func(t *testing.T) {
+		// Regs 28 to 30: client money moves through a segregated trust
+		// account, and until the register has one there is nothing to name.
+		_, err := RecordClientCashFlow(maker, RecordCashFlowInput{
+			PortfolioID: portfolio.ID, Direction: models.CashFlowDeposit,
+			Currency: "KES", Amount: "1000.00", ValueDate: "2026-11-02",
+			SourceOfFundsCategory:    models.CashFlowSourceBusiness,
+			SourceOfFundsDescription: "Proceeds of the quarterly trading surplus",
+		})
+		if err == nil {
+			t.Fatal("a deposit with no trust account on the register should be refused")
+		}
+		if !strings.Contains(err.Error(), "trust account") {
+			t.Errorf("error = %v, want the trust-account message", err)
+		}
+	})
+
+	// The register entry every movement below names.
+	trustAccount, err := CreatePortfolioCashAccount(maker, CashAccountInput{
+		PortfolioID: portfolio.ID, Currency: "KES",
+		AccountKind: models.CashAccountTrust,
+		BankName:    "Salaam Bank", AccountName: "SIBK Client Trust",
+		AccountNumber: "0123456789012", OpenedOn: "2026-01-01",
+	})
+	if err != nil {
+		t.Fatalf("seed trust account: %v", err)
+	}
+	if trustAccount.Last4 != "9012" {
+		t.Errorf("last4 = %q, want 9012", trustAccount.Last4)
+	}
+	if !trustAccount.IsPrimary {
+		t.Error("the first account for a currency should be the primary one")
+	}
+	if !trustAccount.IsSegregatedTrust {
+		t.Error("a trust account is segregated by definition")
+	}
+
 	deposit := func(amount, category, description string) RecordCashFlowInput {
 		return RecordCashFlowInput{
 			PortfolioID: portfolio.ID, Direction: models.CashFlowDeposit,
@@ -193,6 +230,108 @@ func TestClientCashFlowDB(t *testing.T) {
 		// Money leaving carries no source of funds to assess.
 		if flow.AMLOutcome != models.CashFlowAMLCleared {
 			t.Errorf("AML outcome = %s, want CLEARED for a withdrawal", flow.AMLOutcome)
+		}
+	})
+
+	t.Run("the movement names the trust account it went through", func(t *testing.T) {
+		flows, err := ListClientCashFlows(CashFlowFilters{PortfolioID: portfolio.ID})
+		if err != nil {
+			t.Fatalf("list: %v", err)
+		}
+		for _, flow := range flows {
+			if flow.CashAccountID == nil {
+				t.Errorf("%s names no trust account", flow.Reference)
+				continue
+			}
+			if *flow.CashAccountID != trustAccount.ID {
+				t.Errorf("%s names a different account", flow.Reference)
+			}
+			// The label is the evidence a reader sees, and it never carries
+			// the full number.
+			if !strings.Contains(flow.CashAccountLabel, "9012") {
+				t.Errorf("label = %q, want the last four digits", flow.CashAccountLabel)
+			}
+			if strings.Contains(flow.CashAccountLabel, "0123456789012") {
+				t.Errorf("label %q leaks the full account number", flow.CashAccountLabel)
+			}
+		}
+	})
+
+	t.Run("an account in the wrong currency is refused", func(t *testing.T) {
+		dollars, err := CreatePortfolioCashAccount(maker, CashAccountInput{
+			PortfolioID: portfolio.ID, Currency: "USD",
+			AccountKind: models.CashAccountTrust,
+			BankName:    "Salaam Bank", AccountName: "SIBK Client Trust USD",
+			AccountNumber: "9988776655443", OpenedOn: "2026-01-01",
+		})
+		if err != nil {
+			t.Fatalf("seed USD account: %v", err)
+		}
+
+		_, err = RecordClientCashFlow(maker, RecordCashFlowInput{
+			PortfolioID: portfolio.ID, Direction: models.CashFlowDeposit,
+			Currency: "KES", Amount: "1000.00", ValueDate: "2026-11-02",
+			CashAccountID:            dollars.ID,
+			SourceOfFundsCategory:    models.CashFlowSourceBusiness,
+			SourceOfFundsDescription: "Proceeds of the quarterly trading surplus",
+		})
+		if err == nil {
+			t.Fatal("shillings through a dollar account should be refused")
+		}
+		if !strings.Contains(err.Error(), "USD") {
+			t.Errorf("error = %v, want the currency mismatch named", err)
+		}
+	})
+
+	t.Run("an account closed before the value date is refused", func(t *testing.T) {
+		closed, err := CreatePortfolioCashAccount(maker, CashAccountInput{
+			PortfolioID: portfolio.ID, Currency: "KES",
+			AccountKind: models.CashAccountTrust,
+			BankName:    "Old Bank", AccountName: "SIBK Client Trust (old)",
+			AccountNumber: "5555444433332", OpenedOn: "2026-01-01",
+		})
+		if err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+		closing := "2026-06-30"
+		if _, err := UpdatePortfolioCashAccount(maker, closed.ID,
+			UpdateCashAccountInput{ClosedOn: &closing}); err != nil {
+			t.Fatalf("close: %v", err)
+		}
+
+		_, err = RecordClientCashFlow(maker, RecordCashFlowInput{
+			PortfolioID: portfolio.ID, Direction: models.CashFlowDeposit,
+			Currency: "KES", Amount: "1000.00", ValueDate: "2026-11-02",
+			CashAccountID:            closed.ID,
+			SourceOfFundsCategory:    models.CashFlowSourceBusiness,
+			SourceOfFundsDescription: "Proceeds of the quarterly trading surplus",
+		})
+		if err == nil {
+			t.Fatal("money through an account closed in June should be refused in November")
+		}
+		if !strings.Contains(err.Error(), "not open") {
+			t.Errorf("error = %v, want the not-open message", err)
+		}
+	})
+
+	t.Run("reading the number in full is audited", func(t *testing.T) {
+		var before int64
+		DB.Model(&models.AuditLog{}).
+			Where("action = ?", "Read a cash account number in full").Count(&before)
+
+		number, err := RevealCashAccountNumber(maker, trustAccount.ID)
+		if err != nil {
+			t.Fatalf("reveal: %v", err)
+		}
+		if number != "0123456789012" {
+			t.Errorf("number = %q, want the full number", number)
+		}
+
+		var after int64
+		DB.Model(&models.AuditLog{}).
+			Where("action = ?", "Read a cash account number in full").Count(&after)
+		if after != before+1 {
+			t.Error("reading an account number in full should write an audit entry")
 		}
 	})
 
