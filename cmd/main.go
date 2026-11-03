@@ -126,6 +126,10 @@ func main() {
 	// officer to documents missing, expiring or expired.
 	services.StartKycMonitor(24 * time.Hour)
 	services.StartGovernanceMonitor(24 * time.Hour)
+	// Rebuilds the position cache and then proves it against the ledger.
+	// Hourly rather than daily: a late capture dated to yesterday changes a
+	// figure the cache already holds, and the verification is what notices.
+	services.StartPositionMonitor(time.Hour)
 	// The chart of accounts is no longer pre-seeded: each deployment defines
 	// its own ledger accounts through the Chart of Accounts screen. The posting
 	// engine still addresses accounts by code, so nothing posts until the codes

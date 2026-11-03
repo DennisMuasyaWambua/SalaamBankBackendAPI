@@ -39,6 +39,7 @@ func RegisterRoutes(r *chi.Mux) {
 		registerGovernanceRoutes(r)
 		registerMarketDataRoutes(r)
 		registerLedgerRoutes(r)
+		registerClientCashFlowRoutes(r)
 		registerAdminRoutes(r)
 		registerSignRoutes(r) // <--- Added DocuSeal signing routes
 	})
@@ -243,6 +244,45 @@ func registerLedgerRoutes(r chi.Router) {
 		// so they cannot disagree with the entries behind them.
 		r.With(read).Get("/portfolios/{portfolioID}/positions", handlers.LedgerPositionsHandler)
 		r.With(read).Get("/portfolios/{portfolioID}/cash", handlers.LedgerCashHandler)
+		r.With(read).Get("/trial-balance", handlers.LedgerTrialBalanceHandler)
+
+		// The cache, and the control that proves it. Rebuilding is a read of
+		// the ledger and a write of a cache that can be thrown away, so it
+		// needs no posting right — but it is not a public read either.
+		r.Route("/positions", func(r chi.Router) {
+			r.With(write).Post("/rebuild", handlers.RebuildPositionsHandler)
+			r.With(read).Post("/verify", handlers.VerifyPositionsHandler)
+			r.With(read).Get("/divergences", handlers.PositionDivergencesHandler)
+		})
+
+		// The cutover gate. Read-only by design: a comparison must not be
+		// able to be the thing that broke what it was measuring.
+		r.With(read).Get("/parity", handlers.LedgerParityHandler)
+
+		// The migration. Both of these report rather than write unless the
+		// body says commit, and committing needs a named second signature —
+		// posting a client position is a posting whoever asked for it.
+		r.With(post).Post("/backfill", handlers.BackfillLedgerHandler)
+		r.With(post).Post("/accept-legacy-balances", handlers.AcceptLegacyBalancesHandler)
+	})
+}
+
+// registerClientCashFlowRoutes wires money in and out of client portfolios,
+// with the source of funds Conduct of Business reg 26 requires captured
+// against each movement.
+//
+// Recording a cash flow raises a ledger draft, so it needs the right to
+// capture an entry; it does not post one, which still takes a checker.
+func registerClientCashFlowRoutes(r chi.Router) {
+	r.Route("/client-cash-flows", func(r chi.Router) {
+		r.Use(auth.Authenticate)
+
+		read := auth.RequirePermission(services.PermLedgerRead)
+		write := auth.RequirePermission(services.PermLedgerWrite)
+
+		r.With(read).Get("/", handlers.ListClientCashFlowsHandler)
+		r.With(write).Post("/", handlers.RecordClientCashFlowHandler)
+		r.With(read).Get("/{cashFlowID}", handlers.GetClientCashFlowHandler)
 	})
 }
 

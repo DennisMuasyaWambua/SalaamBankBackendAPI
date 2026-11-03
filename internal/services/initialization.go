@@ -120,6 +120,9 @@ var migrationOrder = []any{
 	&models.TransactionDraft{},
 	&models.TransactionDraftVersion{},
 	&models.APIIdempotencyKey{},
+	&models.PositionSnapshot{},
+	&models.PositionDivergence{},
+	&models.ClientCashFlow{},
 }
 
 func SynchronizeDatabase() {

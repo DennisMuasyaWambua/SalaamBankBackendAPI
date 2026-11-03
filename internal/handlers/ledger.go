@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"fundmanagementbackend/internal/models"
 	"fundmanagementbackend/internal/services"
 
 	"github.com/go-chi/chi/v5"
@@ -237,10 +238,17 @@ func ReverseLedgerTransactionHandler(w http.ResponseWriter, r *http.Request) {
 
 /* ---- Derived ----------------------------------------------------------- */
 
-// LedgerPositionsHandler GET /api/ledger/portfolios/{portfolioID}/positions?as_of=
+// LedgerPositionsHandler GET /api/ledger/portfolios/{portfolioID}/positions?as_of=&basis=
+//
+// basis is TRADE_DATE (what is held) or SETTLEMENT_DATE (what has moved).
+// Trade date is the default for positions, because that is what a holding is.
 func LedgerPositionsHandler(w http.ResponseWriter, r *http.Request) {
-	asOf := asOfOrToday(r)
-	positions, err := services.PortfolioHoldings(chi.URLParam(r, "portfolioID"), asOf)
+	basis := strings.TrimSpace(r.URL.Query().Get("basis"))
+	if basis == "" {
+		basis = services.BasisTradeDate
+	}
+	positions, err := services.DerivePositions(
+		chi.URLParam(r, "portfolioID"), asOfOrToday(r), basis)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -248,15 +256,189 @@ func LedgerPositionsHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, positions)
 }
 
-// LedgerCashHandler GET /api/ledger/portfolios/{portfolioID}/cash?as_of=
+// LedgerCashHandler GET /api/ledger/portfolios/{portfolioID}/cash?as_of=&basis=
+//
+// Settlement date is the default for cash: that is the date money actually
+// moves, and it is the figure a withdrawal is checked against.
 func LedgerCashHandler(w http.ResponseWriter, r *http.Request) {
-	asOf := asOfOrToday(r)
-	cash, err := services.PortfolioCash(chi.URLParam(r, "portfolioID"), asOf)
+	cash, err := services.DeriveCash(chi.URLParam(r, "portfolioID"),
+		asOfOrToday(r), r.URL.Query().Get("basis"))
 	if err != nil {
 		writeError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, cash)
+}
+
+// LedgerTrialBalanceHandler GET /api/ledger/trial-balance?portfolio_id=&as_of=
+//
+// The proof the ledger holds together: the one figure that has to be zero
+// whatever has been posted. Offered per portfolio and across the whole book,
+// because a client statement has to balance on its own as well.
+func LedgerTrialBalanceHandler(w http.ResponseWriter, r *http.Request) {
+	balance, err := services.DeriveTrialBalance(
+		r.URL.Query().Get("portfolio_id"), asOfOrToday(r))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, balance)
+}
+
+// RebuildPositionsHandler POST /api/ledger/positions/rebuild
+func RebuildPositionsHandler(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		AsOf  string `json:"as_of"`
+		Basis string `json:"basis"`
+	}
+	if err := decode(r, &input); err != nil {
+		writeError(w, err)
+		return
+	}
+	if strings.TrimSpace(input.AsOf) == "" {
+		input.AsOf = time.Now().Format("2006-01-02")
+	}
+
+	result, err := services.RebuildPositions(input.AsOf, input.Basis)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+// VerifyPositionsHandler POST /api/ledger/positions/verify
+//
+// The control the day close gates on: re-derives every cached row from the
+// ledger and records each disagreement.
+func VerifyPositionsHandler(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		AsOf  string `json:"as_of"`
+		Basis string `json:"basis"`
+	}
+	if err := decode(r, &input); err != nil {
+		writeError(w, err)
+		return
+	}
+	if strings.TrimSpace(input.AsOf) == "" {
+		input.AsOf = time.Now().Format("2006-01-02")
+	}
+
+	result, err := services.VerifyMaterialisation(input.AsOf, input.Basis)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+// PositionDivergencesHandler GET /api/ledger/positions/divergences?as_of=
+func PositionDivergencesHandler(w http.ResponseWriter, r *http.Request) {
+	divergences, err := services.OpenPositionDivergences(r.URL.Query().Get("as_of"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, divergences)
+}
+
+// BackfillLedgerHandler POST /api/ledger/backfill
+//
+// Reports what it would do unless the body says commit. Needs a named
+// checker: a migration that puts client positions on the books is not
+// something one person authorises.
+func BackfillLedgerHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	var input struct {
+		Commit        bool     `json:"commit"`
+		CheckerUserID int64    `json:"checker_user_id"`
+		PortfolioIDs  []string `json:"portfolio_ids"`
+	}
+	if err := decode(r, &input); err != nil {
+		writeError(w, err)
+		return
+	}
+
+	// A dry run changes nothing, so it does not need a second signature —
+	// which is what makes it safe to look before committing.
+	var checker *models.User
+	if input.Commit {
+		if checker, err = services.LedgerChecker(input.CheckerUserID, actor); err != nil {
+			writeError(w, err)
+			return
+		}
+	} else {
+		checker = &models.User{ID: -1, Name: "dry run"}
+	}
+
+	report, err := services.BackfillLedgerFromOrders(actor, checker,
+		services.BackfillOptions{Commit: input.Commit, PortfolioIDs: input.PortfolioIDs})
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, report)
+}
+
+// AcceptLegacyBalancesHandler POST /api/ledger/accept-legacy-balances
+//
+// Deliberately separate from the backfill, and deliberately narrow: it
+// asserts the stored cash figures are right, which makes the parity report
+// clean by construction and therefore ends its usefulness as evidence for
+// those portfolios. Named portfolios only.
+func AcceptLegacyBalancesHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	var input struct {
+		Commit        bool     `json:"commit"`
+		CheckerUserID int64    `json:"checker_user_id"`
+		AsOf          string   `json:"as_of"`
+		PortfolioIDs  []string `json:"portfolio_ids"`
+	}
+	if err := decode(r, &input); err != nil {
+		writeError(w, err)
+		return
+	}
+
+	var checker *models.User
+	if input.Commit {
+		if checker, err = services.LedgerChecker(input.CheckerUserID, actor); err != nil {
+			writeError(w, err)
+			return
+		}
+	} else {
+		checker = &models.User{ID: -1, Name: "dry run"}
+	}
+
+	report, err := services.AcceptLegacyOpeningBalances(actor, checker,
+		input.AsOf, input.PortfolioIDs, input.Commit)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, report)
+}
+
+// LedgerParityHandler GET /api/ledger/parity?as_of=
+//
+// The cutover gate: every portfolio read across the stored balance, what its
+// orders imply, and what the ledger derives. Read-only.
+func LedgerParityHandler(w http.ResponseWriter, r *http.Request) {
+	report, err := services.CompareDerivedToLegacy(r.URL.Query().Get("as_of"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, report)
 }
 
 // ClientChartHandler GET /api/ledger/accounts
@@ -274,4 +456,60 @@ func asOfOrToday(r *http.Request) string {
 		return stated
 	}
 	return time.Now().Format("2006-01-02")
+}
+
+/* ---- Client cash flows ------------------------------------------------- */
+
+// ListClientCashFlowsHandler GET /api/client-cash-flows
+func ListClientCashFlowsHandler(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	flows, err := services.ListClientCashFlows(services.CashFlowFilters{
+		PortfolioID: query.Get("portfolio_id"),
+		ClientID:    query.Get("client_id"),
+		Direction:   query.Get("direction"),
+		AMLOutcome:  query.Get("aml_outcome"),
+		From:        query.Get("from"),
+		To:          query.Get("to"),
+	})
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, flows)
+}
+
+// GetClientCashFlowHandler GET /api/client-cash-flows/{cashFlowID}
+func GetClientCashFlowHandler(w http.ResponseWriter, r *http.Request) {
+	flow, err := services.GetClientCashFlow(chi.URLParam(r, "cashFlowID"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, flow)
+}
+
+// RecordClientCashFlowHandler POST /api/client-cash-flows
+//
+// Writes the compliance record Conduct of Business reg 26 requires and
+// raises the ledger entry for the money, which then goes to a checker like
+// any other posting.
+func RecordClientCashFlowHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	var input services.RecordCashFlowInput
+	if err := decode(r, &input); err != nil {
+		writeError(w, err)
+		return
+	}
+
+	flow, err := services.RecordClientCashFlow(actor, input)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, flow)
 }

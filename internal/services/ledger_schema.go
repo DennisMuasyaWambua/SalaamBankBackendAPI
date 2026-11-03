@@ -42,6 +42,8 @@ func ledgerSchemaStatements() []schemaStatement {
 			`CREATE SEQUENCE IF NOT EXISTS ledger_reference_seq START 1`},
 		{"ledger draft reference sequence",
 			`CREATE SEQUENCE IF NOT EXISTS ledger_draft_reference_seq START 1`},
+		{"cash flow reference sequence",
+			`CREATE SEQUENCE IF NOT EXISTS cash_flow_reference_seq START 1`},
 
 		// I1: every posted transaction balances in base currency.
 		//

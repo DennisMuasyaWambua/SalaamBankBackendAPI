@@ -40,6 +40,7 @@ const (
 	AccClientWithdrawals         = "C3020"
 	AccClientAccumulatedIncome   = "C3030"
 	AccClientRevaluationReserve  = "C3040"
+	AccClientLegacyCarryOver     = "C3090"
 	AccClientProfitIncome        = "C4010"
 	AccClientDividendIncome      = "C4020"
 	AccClientRealisedGain        = "C4030"
@@ -70,6 +71,15 @@ var clientChart = []models.LedgerAccountDef{
 	{Code: AccClientWithdrawals, Name: "Client Capital — Withdrawals", AccountType: models.AccountEquity, NormalBalance: "DR", AccountRole: models.RoleClientCapital, SortOrder: 220},
 	{Code: AccClientAccumulatedIncome, Name: "Accumulated Income", AccountType: models.AccountEquity, NormalBalance: "CR", AccountRole: models.RoleAccumulatedIncome, SortOrder: 230},
 	{Code: AccClientRevaluationReserve, Name: "Unrealised Revaluation Reserve", AccountType: models.AccountEquity, NormalBalance: "CR", AccountRole: models.RoleRevaluation, SortOrder: 240},
+	// Where the backfill puts the other side of a legacy position.
+	//
+	// A migrated holding has to balance against something, and the legacy
+	// records carry no transaction that paid for it — so the credit lands
+	// here rather than being smeared into client capital, where it would
+	// silently overstate what clients had contributed. The balance on this
+	// account is exactly how much of the migrated book the source records
+	// cannot account for, which is a number worth being able to read.
+	{Code: AccClientLegacyCarryOver, Name: "Legacy Carry-Over (migration suspense)", AccountType: models.AccountEquity, NormalBalance: "CR", AccountRole: models.RoleClientCapital, SortOrder: 290},
 
 	{Code: AccClientProfitIncome, Name: "Profit Income — Sukuk and Deposits", AccountType: models.AccountIncome, NormalBalance: "CR", AccountRole: models.RoleIncome, RequiresSecurity: true, SortOrder: 310},
 	{Code: AccClientDividendIncome, Name: "Dividend Income", AccountType: models.AccountIncome, NormalBalance: "CR", AccountRole: models.RoleIncome, RequiresSecurity: true, SortOrder: 320},
