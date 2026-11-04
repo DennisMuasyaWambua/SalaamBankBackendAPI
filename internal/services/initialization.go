@@ -124,6 +124,15 @@ var migrationOrder = []any{
 	&models.PositionDivergence{},
 	&models.ClientCashFlow{},
 	&models.PortfolioCashAccount{},
+	&models.AccrualState{},
+	&models.ExpectedIncomeItem{},
+	// The price master. After Security, which a price points at, and before
+	// nothing in particular — valuation reads it but owns no tables yet.
+	&models.Price{},
+	&models.PriceStalenessRule{},
+	&models.PriceOverrideRequest{},
+	&models.Benchmark{},
+	&models.BenchmarkLevel{},
 }
 
 func SynchronizeDatabase() {
@@ -171,6 +180,10 @@ func SynchronizeDatabase() {
 	// immutability guards and the partial unique indexes. Applied after
 	// AutoMigrate, because it depends on the tables being there.
 	ensureLedgerSchema()
+	// The same for the price master: one active price per security, date and
+	// type, and the separation on an override.
+	ensurePriceSchema()
+	EnsureStalenessRulesSeeded()
 	backfillPropertyReferences()
 	slog.Info("Migrations applied successfully!")
 }

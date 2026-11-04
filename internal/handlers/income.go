@@ -1,0 +1,100 @@
+package handlers
+
+// Accrued profit and the distributions that settle it — Sprint 4 of
+// docs/PHASE_3_4_SPEC.md.
+//
+// Both of these report rather than post unless the body says commit, and
+// committing needs a named second signature: recognising income is a posting
+// whoever asked for it.
+
+import (
+	"net/http"
+
+	"fundmanagementbackend/internal/models"
+	"fundmanagementbackend/internal/services"
+)
+
+// RunProfitAccrualHandler POST /api/ledger/accruals/run
+func RunProfitAccrualHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	var input struct {
+		services.AccrualRunInput
+		CheckerUserID int64 `json:"checker_user_id"`
+	}
+	if err := decode(r, &input); err != nil {
+		writeError(w, err)
+		return
+	}
+
+	// A dry run writes nothing, so it needs no second signature — which is
+	// what makes it safe to look before committing.
+	var checker *models.User
+	if input.Commit {
+		if checker, err = services.LedgerChecker(input.CheckerUserID, actor); err != nil {
+			writeError(w, err)
+			return
+		}
+	} else {
+		checker = &models.User{ID: -1, Name: "dry run"}
+	}
+
+	report, err := services.RunProfitAccrual(actor, checker, input.AccrualRunInput)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, report)
+}
+
+// ListAccrualStateHandler GET /api/ledger/accruals?portfolio_id=
+//
+// What is sitting on the accrued receivable and why: the running total per
+// period, so a balance on that account can always be accounted for.
+func ListAccrualStateHandler(w http.ResponseWriter, r *http.Request) {
+	states, err := services.ListAccrualState(r.URL.Query().Get("portfolio_id"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, states)
+}
+
+// DistributeProfitHandler POST /api/ledger/distributions
+//
+// The payment arriving. The amounts come from the advice rather than being
+// recomputed from the terms, and where the payment differs from what was
+// accrued the difference is posted to income rather than hidden.
+func DistributeProfitHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	var input struct {
+		services.DistributeProfitInput
+		CheckerUserID int64 `json:"checker_user_id"`
+	}
+	if err := decode(r, &input); err != nil {
+		writeError(w, err)
+		return
+	}
+
+	checker, err := services.LedgerChecker(input.CheckerUserID, actor)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	posted, err := services.DistributeProfit(actor, checker, input.DistributeProfitInput)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, posted)
+}

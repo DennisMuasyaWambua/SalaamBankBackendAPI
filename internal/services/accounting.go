@@ -1859,5 +1859,14 @@ func requiredDate(value string) (string, error) {
 }
 
 func round2(value float64) float64 {
-	return math.Round(value*100) / 100
+	rounded := math.Round(value*100) / 100
+	// Negating a zero leaves negative zero, which renders as "-0.00" and
+	// reads as an error on a statement — a reader seeing it on an account
+	// with no entries reasonably assumes something is broken. Every income
+	// row on the profit and loss is negated (income is a credit balance), so
+	// an untouched account hits this on every report.
+	if rounded == 0 {
+		return 0
+	}
+	return rounded
 }

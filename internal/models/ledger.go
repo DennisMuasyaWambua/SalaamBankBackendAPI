@@ -143,8 +143,14 @@ type LedgerTransaction struct {
 	Reversed                bool    `gorm:"not null;default:false;index" json:"reversed"`
 	ReversedByTransactionID *string `gorm:"type:char(36)" json:"reversed_by_transaction_id"`
 
-	SourceSystem   string  `gorm:"size:24;not null;default:'MANUAL'" json:"source_system"`
-	IdempotencyKey *string `gorm:"size:80" json:"idempotency_key,omitempty"`
+	SourceSystem string `gorm:"size:24;not null;default:'MANUAL'" json:"source_system"`
+	// Wide enough for a natural composite key rather than a hash: an accrual
+	// is keyed on the portfolio, the security and the date, which is two
+	// UUIDs and a date before the prefix — 92 characters, and the 80 the
+	// first draft allowed truncated it into a database error. Keeping the key
+	// readable is worth the column width: when a posting is refused as a
+	// duplicate, the key says which one it collided with.
+	IdempotencyKey *string `gorm:"size:160" json:"idempotency_key,omitempty"`
 
 	// Maker and checker. Both are on the header rather than only on the
 	// approval record, so the entry alone evidences the separation years
@@ -228,7 +234,7 @@ type TransactionDraft struct {
 
 	MakerComment   string  `gorm:"type:text" json:"maker_comment"`
 	CheckerComment string  `gorm:"type:text" json:"checker_comment"`
-	IdempotencyKey *string `gorm:"size:80" json:"idempotency_key,omitempty"`
+	IdempotencyKey *string `gorm:"size:160" json:"idempotency_key,omitempty"`
 
 	CreatedByUserID int64     `gorm:"not null;index" json:"created_by_user_id"`
 	CreatedByName   string    `gorm:"size:160" json:"created_by_name"`
@@ -264,7 +270,7 @@ const (
 // posting twice, and a timeout is the one failure where "did it happen" is
 // unanswerable without this.
 type APIIdempotencyKey struct {
-	Key            string `gorm:"size:80;primaryKey" json:"key"`
+	Key            string `gorm:"size:160;primaryKey" json:"key"`
 	Endpoint       string `gorm:"size:120;not null" json:"endpoint"`
 	ActorUserID    int64  `gorm:"not null" json:"actor_user_id"`
 	RequestSHA256  string `gorm:"size:64;not null" json:"request_sha256"`

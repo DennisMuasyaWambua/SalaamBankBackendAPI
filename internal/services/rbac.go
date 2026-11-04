@@ -152,6 +152,20 @@ const (
 	PermCashAccountsRead   = "cash_accounts:read"
 	PermCashAccountsWrite  = "cash_accounts:write"
 	PermCashAccountsReveal = "cash_accounts:reveal"
+
+	// The price master. Reading is wide, because a price is what every
+	// valuation and statement is read off. Loading a feed is operational
+	// work; setting a price by hand is not, and it is split into asking and
+	// agreeing so the figure a valuation turns on carries two names.
+	//
+	// prices:override_approve also gates the staleness windows. Widening a
+	// window is how a stale book stops looking stale, so it belongs with the
+	// grant that signs off a hand-typed price rather than with the one that
+	// loads the feed.
+	PermPricesRead            = "prices:read"
+	PermPricesWrite           = "prices:write"
+	PermPricesOverride        = "prices:override"
+	PermPricesOverrideApprove = "prices:override_approve"
 )
 
 // AllPermissions is the catalogue seeded into the permissions table.
@@ -231,6 +245,10 @@ var AllPermissions = []string{
 	PermCashAccountsRead,
 	PermCashAccountsWrite,
 	PermCashAccountsReveal,
+	PermPricesRead,
+	PermPricesWrite,
+	PermPricesOverride,
+	PermPricesOverrideApprove,
 }
 
 const (
@@ -271,6 +289,7 @@ var RolePermissions = map[string][]string{
 		PermSecuritiesRead, PermSecuritiesApprove, PermCalendarRead,
 		PermLedgerRead, PermLedgerPost, PermLedgerReverse,
 		PermCashAccountsRead, PermCashAccountsWrite, PermCashAccountsReveal,
+		PermPricesRead, PermPricesOverrideApprove,
 	},
 
 	RoleDirector: {
@@ -283,6 +302,7 @@ var RolePermissions = map[string][]string{
 		PermSecuritiesRead, PermCalendarRead,
 		PermLedgerRead,
 		PermCashAccountsRead,
+		PermPricesRead,
 	},
 
 	// Accounting mirrors the order blotter's split: the accountant captures a
@@ -306,6 +326,7 @@ var RolePermissions = map[string][]string{
 		PermSecuritiesRead, PermSecuritiesWrite, PermCalendarRead, PermCalendarWrite,
 		PermLedgerRead, PermLedgerWrite, PermLedgerPost, PermLedgerReverse,
 		PermCashAccountsRead, PermCashAccountsWrite, PermCashAccountsReveal,
+		PermPricesRead, PermPricesWrite, PermPricesOverride, PermPricesOverrideApprove,
 	},
 
 	// The risk and compliance desk. It runs the customer AML/CFT/CPF
@@ -325,6 +346,7 @@ var RolePermissions = map[string][]string{
 		PermSecuritiesRead, PermSecuritiesApprove, PermCalendarRead,
 		PermLedgerRead,
 		PermCashAccountsRead,
+		PermPricesRead, PermPricesOverrideApprove,
 	},
 
 	// The senior risk desk owns the model the risk officer judges by: the
@@ -341,6 +363,7 @@ var RolePermissions = map[string][]string{
 		PermSecuritiesRead, PermCalendarRead,
 		PermLedgerRead,
 		PermCashAccountsRead,
+		PermPricesRead,
 	},
 
 	// Legal approves the onboarding itself: the decision the process puts
@@ -356,6 +379,7 @@ var RolePermissions = map[string][]string{
 		PermSecuritiesRead, PermCalendarRead,
 		PermLedgerRead,
 		PermCashAccountsRead,
+		PermPricesRead,
 	},
 
 	RoleAccount: {
@@ -369,6 +393,7 @@ var RolePermissions = map[string][]string{
 		PermSecuritiesRead, PermSecuritiesWrite, PermCalendarRead,
 		PermLedgerRead, PermLedgerWrite,
 		PermCashAccountsRead, PermCashAccountsWrite,
+		PermPricesRead, PermPricesWrite, PermPricesOverride,
 	},
 
 	// Builds portfolios and their allocations, and runs the funds they sit in.
@@ -383,12 +408,13 @@ var RolePermissions = map[string][]string{
 		PermSecuritiesRead, PermSecuritiesWrite, PermCalendarRead,
 		PermLedgerRead, PermLedgerWrite,
 		PermCashAccountsRead, PermCashAccountsWrite,
+		PermPricesRead, PermPricesWrite, PermPricesOverride,
 	},
 
 	// Sees only the portfolios they are allocated to.
 	RolePortfolioUser: {
 		PermDashboardRead, PermPortfoliosRead, PermIPSRead, PermFundsRead,
-		PermSecuritiesRead,
+		PermSecuritiesRead, PermPricesRead,
 	},
 
 	// Captures client files and legacy portfolios; decides nothing.
@@ -438,10 +464,15 @@ func IsFixedRole(name string) bool {
 // approves. The risk desk needs onboarding:risk_decide to make its decision
 // at all, and the new senior risk desk needs aml_risk:configure to calibrate
 // the model that decision is made on.
+// 2026-11-06: the price master. Without this nobody but an administrator
+// could load a feed, and no valuation could be struck at all — the desks that
+// price the book need prices:read and prices:write, and the override needs
+// its two sides held by different people to be worth anything.
+//
 // Dated a day ahead deliberately: a deployment that already booted earlier
 // today carries today's date on its roles, and Before() would then skip the
 // append. The field is a revision marker, not a calendar fact.
-var defaultsRevision = time.Date(2026, 11, 5, 0, 0, 0, 0, time.UTC)
+var defaultsRevision = time.Date(2026, 11, 6, 0, 0, 0, 0, time.UTC)
 
 // appendMissingDefaults gives a role the defaults it does not already hold.
 // Appending rather than replacing is the whole point: the role's other grants

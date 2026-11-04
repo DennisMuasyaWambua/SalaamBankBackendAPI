@@ -2237,6 +2237,39 @@ a spreadsheet prepared by the business" demonstrated.
 | WE-5 suite | 1.0 |
 | FX integration with existing `exchange_rates` | 1.0 |
 
+**As built — three deviations from this specification, each deliberate.**
+
+*The feed adapters are parsers, not scrapers.* This document assumed an NSE
+and a CBK endpoint to poll. The sources the firm actually has are files: the
+NSE daily price list, CBK bond prices and the custodian's valuation statement
+all arrive as delimited text by download or email. `prices_feeds.go` therefore
+parses them — matching columns by name so an inserted column cannot shift a
+price, and rejecting a file whose price column is gone rather than loading
+whatever sat in that position. The FX service scrapes CBK because that
+endpoint was found and pinned to a table id, and it still needs a plausibility
+check on every figure because the table shape moves; guessing at an NSE
+endpoint would take on that fragility without the verification. A feed that
+quietly stops is worse than one somebody has to upload, and the staleness
+report makes an upload nobody did visible — which is what it is for.
+Registering a scraper later means adding a layout and calling `IngestPrices`.
+
+*A self-approved override returns 403, not the 409 `E_SEGREGATION_VIOLATION`
+specified.* Every other maker-checker gate in this system answers a maker
+approving their own work with 403 Forbidden; one endpoint answering 409 would
+make the status code mean something different here than everywhere else.
+
+*The staleness windows sit under `prices:override_approve`, not
+`prices:write`.* Widening a window is how a stale book stops looking stale, so
+it belongs with the grant that signs off a hand-typed price rather than with
+the one that loads the feed. The change is audited with its old and new values.
+
+Also built here rather than in Sprint 6: `RateAsAt` and `ConvertToBaseAsAt`
+(`fx_valuation.go`), the dated side of FX. `fx.go` answers "what is the rate
+now", which is the right question for a screen and the wrong one for a
+valuation — re-running last quarter at today's rate would move a figure
+already reported. Note that the valuation base is KES, not the accounting
+module's `baseCurrency` constant, which is USD for presentation only.
+
 ### Sprint 6 — Valuation (10 d)
 
 | Task | Days |

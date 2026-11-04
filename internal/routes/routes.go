@@ -183,6 +183,10 @@ func registerFXRoutes(r chi.Router) {
 	r.Route("/fx", func(r chi.Router) {
 		r.Use(auth.Authenticate)
 		r.Get("/rates", handlers.ExchangeRatesHandler)
+		// The dated rate a valuation reads. Same reasoning as the price
+		// master: a figure already reported must not move because the
+		// valuation was re-run.
+		r.Get("/rate", handlers.RateAsAtHandler)
 	})
 }
 
@@ -255,6 +259,15 @@ func registerLedgerRoutes(r chi.Router) {
 			r.With(read).Post("/verify", handlers.VerifyPositionsHandler)
 			r.With(read).Get("/divergences", handlers.PositionDivergencesHandler)
 		})
+
+		// Accrued profit, and the distributions that settle it. Running an
+		// accrual recognises income, so committing one is a posting and takes
+		// the posting right plus a second signature.
+		r.Route("/accruals", func(r chi.Router) {
+			r.With(read).Get("/", handlers.ListAccrualStateHandler)
+			r.With(post).Post("/run", handlers.RunProfitAccrualHandler)
+		})
+		r.With(post).Post("/distributions", handlers.DistributeProfitHandler)
 
 		// The cutover gate. Read-only by design: a comparison must not be
 		// able to be the thing that broke what it was measuring.
@@ -354,6 +367,14 @@ func registerMarketDataRoutes(r chi.Router) {
 		// universe approver's, so it is held under shariah:review.
 		r.With(auth.RequirePermission(services.PermShariahReview)).
 			Post("/{securityID}/shariah", handlers.SetShariahStatusHandler)
+
+		// An instrument's prices hang off the instrument, where whoever is
+		// looking at it would expect them. Gated on prices:read rather than
+		// securities:read: knowing what an instrument is and knowing what it
+		// is worth are different grants.
+		priceRead := auth.RequirePermission(services.PermPricesRead)
+		r.With(priceRead).Get("/{securityID}/prices", handlers.ListPricesHandler)
+		r.With(priceRead).Get("/{securityID}/price", handlers.PriceAsAtHandler)
 	})
 
 	r.Route("/calendars", func(r chi.Router) {
@@ -380,6 +401,58 @@ func registerMarketDataRoutes(r chi.Router) {
 		r.Use(auth.Authenticate)
 		r.With(auth.RequirePermission(services.PermCalendarRead)).
 			Get("/", handlers.SettlementDateHandler)
+	})
+
+	// The price master — Sprint 5. Three grants rather than the usual two,
+	// because setting a price by hand is not the same act as loading a feed:
+	// one desk asks and another agrees, and the service refuses the two being
+	// the same person on top of the permissions checked here.
+	//
+	// The staleness windows sit under the approver's grant. Widening a window
+	// is how a stale book stops looking stale, so it is held with the
+	// signing-off grant rather than with the one that loads prices.
+	r.Route("/prices", func(r chi.Router) {
+		r.Use(auth.Authenticate)
+
+		read := auth.RequirePermission(services.PermPricesRead)
+		write := auth.RequirePermission(services.PermPricesWrite)
+		override := auth.RequirePermission(services.PermPricesOverride)
+		approve := auth.RequirePermission(services.PermPricesOverrideApprove)
+
+		r.With(write).Post("/", handlers.IngestPricesHandler)
+		// A delimited file from the NSE, the CBK or the custodian. ?preview
+		// parses without storing, so a file can be checked before it lands.
+		r.With(write).Post("/feed", handlers.LoadPriceFeedHandler)
+		r.With(read).Get("/feed-layouts", handlers.ListPriceFeedLayoutsHandler)
+		// What the book cannot value. Read-only, and wide, because this is
+		// the report somebody has to look at before the day closes.
+		r.With(read).Get("/exceptions", handlers.PriceExceptionsHandler)
+
+		r.With(read).Get("/staleness-rules", handlers.ListStalenessRulesHandler)
+		r.With(approve).Put("/staleness-rules/{assetClass}", handlers.SetStalenessRuleHandler)
+
+		r.With(read).Get("/overrides", handlers.ListPriceOverridesHandler)
+		r.With(override).Post("/overrides", handlers.RequestPriceOverrideHandler)
+		r.With(approve).Post("/overrides/{requestID}/approve", handlers.ApprovePriceOverrideHandler)
+		r.With(approve).Post("/overrides/{requestID}/reject", handlers.RejectPriceOverrideHandler)
+	})
+
+	// Benchmarks. Captured now so the series exists when the performance
+	// reporting that compares against it is built — a level nobody recorded
+	// on the day cannot be recovered later.
+	r.Route("/benchmarks", func(r chi.Router) {
+		r.Use(auth.Authenticate)
+
+		read := auth.RequirePermission(services.PermPricesRead)
+		write := auth.RequirePermission(services.PermPricesWrite)
+
+		r.With(read).Get("/", handlers.ListBenchmarksHandler)
+		r.With(write).Post("/", handlers.CreateBenchmarkHandler)
+		// Retires the index and keeps its levels, the same as every other
+		// deactivation in this system.
+		r.With(write).Delete("/{benchmarkID}", handlers.DeactivateBenchmarkHandler)
+		r.With(read).Get("/{benchmarkID}/levels", handlers.ListBenchmarkLevelsHandler)
+		r.With(write).Post("/{benchmarkID}/levels", handlers.IngestBenchmarkLevelsHandler)
 	})
 }
 
