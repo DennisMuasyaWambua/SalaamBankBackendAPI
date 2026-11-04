@@ -64,7 +64,10 @@ var clientChart = []models.LedgerAccountDef{
 	{Code: AccClientDividendReceivable, Name: "Dividend Income Receivable", AccountType: models.AccountAsset, NormalBalance: "DR", AccountRole: models.RoleAccruedIncome, RequiresSecurity: true, SortOrder: 50},
 
 	{Code: AccClientUnsettledPurchases, Name: "Unsettled Purchases Payable", AccountType: models.AccountLiability, NormalBalance: "CR", AccountRole: models.RolePayableSettlement, SortOrder: 110},
-	{Code: AccClientFeePayable, Name: "Management Fee Payable", AccountType: models.AccountLiability, NormalBalance: "CR", AccountRole: models.RolePayableSettlement, SortOrder: 120},
+	// ACCRUED_EXPENSE rather than PAYABLE_SETTLEMENT: a fee earned and not
+	// yet invoiced is not money owed on an unsettled trade, and the cash
+	// derivation reads the settlement role.
+	{Code: AccClientFeePayable, Name: "Management Fee Payable", AccountType: models.AccountLiability, NormalBalance: "CR", AccountRole: models.RoleAccruedExpense, SortOrder: 120},
 	{Code: AccClientWithdrawalsPayable, Name: "Client Withdrawals Payable", AccountType: models.AccountLiability, NormalBalance: "CR", AccountRole: models.RolePayableSettlement, SortOrder: 140},
 
 	{Code: AccClientContributions, Name: "Client Capital — Contributions", AccountType: models.AccountEquity, NormalBalance: "CR", AccountRole: models.RoleClientCapital, SortOrder: 210},

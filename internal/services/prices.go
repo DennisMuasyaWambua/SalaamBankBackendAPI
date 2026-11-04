@@ -322,13 +322,13 @@ func PriceAsAt(securityID, asOf, priceType string) (*PriceView, error) {
 
 // PriceExceptionReport is what a valuation run would be unable to price.
 type PriceExceptionReport struct {
-	AsOf       string      `json:"as_of"`
-	RanAt      time.Time   `json:"ran_at"`
-	Holdings   int         `json:"holdings"`
-	Priced     int         `json:"priced"`
-	Stale      int         `json:"stale"`
-	Missing    int         `json:"missing"`
-	HardBlocks int         `json:"hard_blocks"`
+	AsOf       string           `json:"as_of"`
+	RanAt      time.Time        `json:"ran_at"`
+	Holdings   int              `json:"holdings"`
+	Priced     int              `json:"priced"`
+	Stale      int              `json:"stale"`
+	Missing    int              `json:"missing"`
+	HardBlocks int              `json:"hard_blocks"`
 	Exceptions []PriceException `json:"exceptions"`
 }
 
@@ -516,7 +516,7 @@ func RequestPriceOverride(actor *models.User, input RequestPriceOverrideInput) (
 		PriceDate: priceDate, PriceType: priceType,
 		ProposedPrice: proposed, Currency: security.Currency,
 		ReasonCode: reasonCode, Reason: reason, EvidenceDocumentID: evidence,
-		State: models.OverridePending,
+		State:             models.OverridePending,
 		RequestedByUserID: actor.ID, RequestedByName: actor.Name,
 	}
 	if existing, found, err := activePriceOn(DB, security.ID, priceDate, priceType); err == nil && found {
@@ -573,9 +573,9 @@ func ApprovePriceOverride(actor *models.User, requestID, note string) (*models.P
 		ID: uuid.NewString(), SecurityID: request.SecurityID,
 		PriceDate: normaliseDate(request.PriceDate), PriceType: request.PriceType,
 		Price: request.ProposedPrice, Currency: request.Currency,
-		Source: models.PriceSourceOverride,
-		SourceReference: "Override " + request.ID,
-		Status: models.PriceActive,
+		Source:            models.PriceSourceOverride,
+		SourceReference:   "Override " + request.ID,
+		Status:            models.PriceActive,
 		OverrideRequestID: &request.ID,
 		IngestedByUserID:  &actor.ID,
 		IngestedAt:        time.Now(),
@@ -602,13 +602,13 @@ func ApprovePriceOverride(actor *models.User, requestID, note string) (*models.P
 		}
 		return tx.Model(&models.PriceOverrideRequest{}).Where("id = ?", request.ID).
 			Updates(map[string]any{
-				"state":               models.OverrideApproved,
-				"resulting_price_id":  price.ID,
-				"decided_by_user_id":  actor.ID,
-				"decided_by_name":     actor.Name,
-				"decided_at":          now,
-				"decision_note":       strings.TrimSpace(note),
-				"updated_at":          now,
+				"state":              models.OverrideApproved,
+				"resulting_price_id": price.ID,
+				"decided_by_user_id": actor.ID,
+				"decided_by_name":    actor.Name,
+				"decided_at":         now,
+				"decision_note":      strings.TrimSpace(note),
+				"updated_at":         now,
 			}).Error
 	})
 	if err != nil {

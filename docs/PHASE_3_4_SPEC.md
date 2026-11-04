@@ -2281,6 +2281,51 @@ module's `baseCurrency` constant, which is USD for presentation only.
 | Unit price and `fund_unit_holders` integration | 1.0 |
 | WE-6, WE-7 suites | 1.0 |
 
+**As built — five deviations from this specification, each deliberate.**
+
+*Fee terms are scoped and effective-dated, not hung off a `mandate_version_id`.*
+This repository has no mandate-version table; its versioned mandate is
+`IPSDocument`. So `mandate_fee_terms` carries a scope (FIRM, FUND, PORTFOLIO)
+with `effective_from`/`effective_to`, resolved most-specific-first per day —
+the same shape the IPS, the asset-class universe and the risk-appetite limits
+already use. Effective dating is what the mandate version was for, and this
+gets it without inventing a table nothing else would read.
+
+*The revaluation journal is keyed on the valuation, not on `(portfolio, date)`.*
+The specified key `reval:<portfolio>:<date>` holds only while there is one
+valuation per date, and there is not: a corrected price supersedes a valuation
+and the correction must be able to post its own delta for the same date.
+Keying on the valuation gives idempotency where it is needed — one journal per
+valuation however many times a store is retried — while leaving a genuine
+correction postable. A true re-run never reaches the journal at all: the
+inputs hash matches and the engine stops.
+
+*C2020 Management Fee Payable moved from `PAYABLE_SETTLEMENT` to a new
+`ACCRUED_EXPENSE` role.* Found while building the NAV: the cash derivation
+reads `PAYABLE_SETTLEMENT` as money owed on an unsettled trade, so a fee
+accrual landing there would both understate what a portfolio can spend and be
+taken off NAV twice — once as an unsettled payable and again as accrued fees.
+No fee had ever been accrued, so the account moved with no entries behind it;
+`backfillFeePayableRole` catches up a deployment seeded before the change.
+
+*The models are named `PortfolioValuation` / `PortfolioValuationLine`, and the
+services `RunPortfolioValuation` / `FinalisePortfolioValuation`.* Three
+different things in this book are called a valuation — the firm's control
+totals in `reconciliation.go`, a property revaluation in `property.go`, and
+the pooled fund's in `funds.go` — and all three already owned the short names.
+The prefix is what stops a call site reaching the wrong one.
+
+*Percent-of-par reads the position's quantity as the nominal held, not the
+security's `face_value`.* The skeleton in §4.8 multiplies `p.FaceValue`, but a
+derived position carries no face value and the ledger already holds the
+nominal as the quantity — which is how both WE-6 (250,000 nominal) and WE-7
+(50,000,000 face) are actually stated. `marketValueOf` therefore computes
+`quantity × price ÷ 100`, dividing last.
+
+Also built here rather than in Sprint 7: nothing. The day-close gate reads
+`portfolio_valuations.hard_price_exceptions`, which is stamped on the header
+by this engine so the gate needs no re-derivation when it lands.
+
 ### Sprint 7 — Day lock and compliance integration (10 d)
 
 | Task | Days |

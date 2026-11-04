@@ -437,6 +437,118 @@ func registerMarketDataRoutes(r chi.Router) {
 		r.With(approve).Post("/overrides/{requestID}/reject", handlers.RejectPriceOverrideHandler)
 	})
 
+	// Valuation — Sprint 6. Running a NAV and signing it off are separate
+	// grants, because a draft gets run repeatedly while prices are chased and
+	// only one of those runs is the figure a client statement is printed from.
+	// The service refuses a sign-off by whoever ran it, and a run that posts
+	// its revaluation journal needs a named checker on top of that.
+	r.Route("/valuations", func(r chi.Router) {
+		r.Use(auth.Authenticate)
+
+		read := auth.RequirePermission(services.PermValuationRead)
+		run := auth.RequirePermission(services.PermValuationRun)
+		finalise := auth.RequirePermission(services.PermValuationFinalise)
+
+		r.With(read).Get("/", handlers.ListPortfolioValuationsHandler)
+		r.With(run).Post("/run", handlers.RunPortfolioValuationHandler)
+		r.With(read).Get("/{valuationID}", handlers.GetPortfolioValuationHandler)
+		r.With(finalise).Post("/{valuationID}/finalise", handlers.FinalisePortfolioValuationHandler)
+	})
+
+	// The fee schedules, and the accrual that makes a fee a liability as it is
+	// earned. Setting what a client is charged is a commercial decision held
+	// with finance; accruing against it is operational and needs a checker to
+	// post, like every other entry.
+	r.Route("/fees", func(r chi.Router) {
+		r.Use(auth.Authenticate)
+
+		read := auth.RequirePermission(services.PermFeesRead)
+		write := auth.RequirePermission(services.PermFeesWrite)
+		accrue := auth.RequirePermission(services.PermFeesAccrue)
+
+		r.With(read).Get("/terms", handlers.ListFeeTermsHandler)
+		r.With(write).Post("/terms", handlers.SetFeeTermsHandler)
+		r.With(read).Get("/accruals", handlers.ListFeeAccrualStateHandler)
+		r.With(accrue).Post("/accruals/run", handlers.RunFeeAccrualHandler)
+	})
+
+	// The day close — Sprint 7. Three grants, widening inward: reading the
+	// preflight is open to every desk with something outstanding on it,
+	// locking is narrow, and reopening a locked day needs both the grant and
+	// an approved request, because it is the one act that lets figures already
+	// published change.
+	//
+	// The reopen-requests routes are declared before the "/{date}" ones so
+	// chi does not read the literal segment as a date.
+	r.Route("/day-close", func(r chi.Router) {
+		r.Use(auth.Authenticate)
+
+		read := auth.RequirePermission(services.PermDayCloseRead)
+		lock := auth.RequirePermission(services.PermDayCloseLock)
+		reopen := auth.RequirePermission(services.PermDayCloseReopen)
+		approveReopen := auth.RequirePermission(services.PermDayCloseReopenApprove)
+
+		r.With(read).Get("/", handlers.DayCloseCalendarHandler)
+		r.With(read).Get("/reopen-requests", handlers.ListDayReopenRequestsHandler)
+		r.With(approveReopen).
+			Post("/reopen-requests/{requestID}/decide", handlers.DecideDayReopenHandler)
+
+		r.With(read).Get("/{date}", handlers.DayLockHandler)
+		r.With(read).Get("/{date}/attempts", handlers.DayCloseAttemptsHandler)
+		// The preflight writes an attempt but never the lock, so it sits
+		// under the reading grant: it is the report of what is outstanding.
+		r.With(read).Post("/{date}/preflight", handlers.DayClosePreflightHandler)
+		r.With(lock).Post("/{date}/lock", handlers.LockDayHandler)
+		r.With(reopen).Post("/{date}/reopen-requests", handlers.RequestDayReopenHandler)
+		r.With(reopen).Post("/{date}/reopen", handlers.ReopenDayHandler)
+	})
+
+	// The trust reconciliation — Conduct of Business regs 28 to 30. Preparing
+	// one and signing it off are separate grants, and the service refuses a
+	// sign-off by whoever prepared it on top of that: a reconciliation signed
+	// by its own preparer is not evidence of anything.
+	r.Route("/reconciliation", func(r chi.Router) {
+		r.Use(auth.Authenticate)
+
+		read := auth.RequirePermission(services.PermReconRead)
+		prepare := auth.RequirePermission(services.PermReconPrepare)
+		signOff := auth.RequirePermission(services.PermReconSignOff)
+
+		r.With(read).Get("/", handlers.ListReconciliationsHandler)
+		r.With(read).Get("/statements", handlers.ListBankStatementsHandler)
+		r.With(prepare).Post("/statements", handlers.LoadBankStatementHandler)
+		r.With(read).Get("/statements/{statementID}", handlers.GetBankStatementHandler)
+		r.With(prepare).Post("/cash/run", handlers.RunCashReconciliationHandler)
+
+		// The break worklist. Working a break is the preparer's job; closing
+		// one needs a written resolution, which the service insists on.
+		r.With(read).Get("/breaks", handlers.ListBreaksHandler)
+		r.With(prepare).Post("/breaks/{breakID}/assign", handlers.AssignBreakHandler)
+		r.With(prepare).Post("/breaks/{breakID}/resolve", handlers.ResolveBreakHandler)
+
+		r.With(read).Get("/{reconciliationID}", handlers.GetReconciliationHandler)
+		r.With(signOff).Post("/{reconciliationID}/sign-off", handlers.SignOffReconciliationHandler)
+	})
+
+	// What a portfolio may hold, and the breaches when it does not. Writing a
+	// rule belongs to whoever owns the mandate; reviewing a breach is the risk
+	// desk's judgement, and the day cannot close while one is unreviewed.
+	r.Route("/mandate-rules", func(r chi.Router) {
+		r.Use(auth.Authenticate)
+
+		read := auth.RequirePermission(services.PermMandateRulesRead)
+		write := auth.RequirePermission(services.PermMandateRulesWrite)
+		review := auth.RequirePermission(services.PermMandateBreachReview)
+
+		r.With(read).Get("/", handlers.ListMandateRulesHandler)
+		r.With(write).Post("/", handlers.SetMandateRuleHandler)
+		r.With(read).Get("/breaches", handlers.ListMandateBreachesHandler)
+		r.With(review).Post("/breaches/{breachID}/review", handlers.ReviewMandateBreachHandler)
+		// The sweep raises breaches, so it sits with the grant that writes
+		// rules rather than the one that reads them.
+		r.With(write).Post("/sweep", handlers.RunMandateSweepHandler)
+	})
+
 	// Benchmarks. Captured now so the series exists when the performance
 	// reporting that compares against it is built — a level nobody recorded
 	// on the day cannot be recovered later.
@@ -677,6 +789,19 @@ func registerPortfolioRoutes(r chi.Router) {
 			Post("/", handlers.NewPortfolioHandler)
 		r.With(auth.RequirePermission(services.PermPortfoliosRead)).
 			Get("/{portfolioID}", handlers.GetPortfolioHandler)
+		// What the mandate is worth, and what it is being charged. Both hang
+		// off the portfolio because that is where a reader looking at one
+		// would expect them, and both are gated on their own grants rather
+		// than on portfolios:read — a NAV and a fee rate are not the same
+		// thing as a portfolio's details.
+		r.With(auth.RequirePermission(services.PermValuationRead)).
+			Get("/{portfolioID}/valuation", handlers.LatestPortfolioValuationHandler)
+		r.With(auth.RequirePermission(services.PermFeesRead)).
+			Get("/{portfolioID}/fee-terms", handlers.FeeTermsInForceHandler)
+		// Every rule in force measured against what the portfolio holds.
+		// Read-only: the sweep is what raises breaches.
+		r.With(auth.RequirePermission(services.PermMandateRulesRead)).
+			Get("/{portfolioID}/mandate", handlers.EvaluateMandateHandler)
 		// Activation is the Finance Manager's act, separate from creating the
 		// record, because it is what admits client money.
 		r.With(auth.RequirePermission(services.PermPortfoliosActivate)).

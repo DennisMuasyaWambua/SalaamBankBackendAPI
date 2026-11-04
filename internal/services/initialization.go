@@ -133,6 +133,25 @@ var migrationOrder = []any{
 	&models.PriceOverrideRequest{},
 	&models.Benchmark{},
 	&models.BenchmarkLevel{},
+	// Valuation, and the fee terms its NAV is struck after. After prices,
+	// which a valuation line points at.
+	&models.MandateFeeTerms{},
+	&models.MandateFeeTier{},
+	&models.FeeAccrualState{},
+	&models.PortfolioValuation{},
+	&models.PortfolioValuationLine{},
+	// The day lock, and the two registers its gates read. The lock table
+	// first: the gate results reference its dates, and the write guard reads
+	// it on every posted line.
+	&models.DayLock{},
+	&models.DayCloseGateResult{},
+	&models.DayReopenRequest{},
+	&models.BankStatement{},
+	&models.BankStatementLine{},
+	&models.Reconciliation{},
+	&models.ReconciliationBreak{},
+	&models.MandateRule{},
+	&models.MandateBreach{},
 }
 
 func SynchronizeDatabase() {
@@ -184,6 +203,14 @@ func SynchronizeDatabase() {
 	// type, and the separation on an override.
 	ensurePriceSchema()
 	EnsureStalenessRulesSeeded()
+	// One live valuation per portfolio and date, the fee-schedule shape
+	// rules, and the one-off move of the fee payable onto its own role.
+	ensureValuationSchema()
+	// The day lock's trigger — which is what actually refuses a backdated
+	// write — plus the shape rules behind the reconciliation and mandate
+	// registers.
+	ensureDayCloseSchema()
+	EnsureMandateRulesSeeded()
 	backfillPropertyReferences()
 	slog.Info("Migrations applied successfully!")
 }

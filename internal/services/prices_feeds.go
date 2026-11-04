@@ -83,7 +83,7 @@ var priceFeedLayouts = map[string]priceFeedLayout{
 	LayoutCustodianValuation: {
 		name: LayoutCustodianValuation, codeHeader: "security", priceHeader: "price",
 		dateHeader: "valuation date",
-		priceType: "VALUATION", source: "CUSTODIAN",
+		priceType:  "VALUATION", source: "CUSTODIAN",
 	},
 	LayoutSimple: {
 		name: LayoutSimple, codeHeader: "code", priceHeader: "price",
@@ -117,7 +117,7 @@ func ListPriceFeedLayouts() []map[string]string {
 		layout := priceFeedLayouts[name]
 		layouts = append(layouts, map[string]string{
 			"layout": layout.name, "source": layout.source,
-			"price_type": layout.priceType,
+			"price_type":  layout.priceType,
 			"code_column": layout.codeHeader, "price_column": layout.priceHeader,
 			"needs_price_date": fmt.Sprint(layout.dateFromCaller),
 		})

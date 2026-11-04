@@ -43,14 +43,22 @@ const (
 	RoleReceivableSettlement = "RECEIVABLE_SETTLEMENT"
 	RolePayableSettlement    = "PAYABLE_SETTLEMENT"
 	RoleAccruedIncome        = "ACCRUED_INCOME"
-	RoleWithholdingTax       = "WITHHOLDING_TAX"
-	RoleIncome               = "INCOME"
-	RoleExpense              = "EXPENSE"
-	RoleClientCapital        = "CLIENT_CAPITAL"
-	RoleAccumulatedIncome    = "ACCUMULATED_INCOME"
-	RoleRevaluation          = "REVALUATION"
-	RoleFXProfitLoss         = "FX_PNL"
-	RoleRealisedProfitLoss   = "REALISED_PNL"
+	// A liability earned and not yet invoiced — a fee accrual, chiefly.
+	//
+	// Held apart from PAYABLE_SETTLEMENT, which is money owed on a trade that
+	// has not settled. The cash derivation counts a settlement payable
+	// against projected cash, and a fee payable counted there would both
+	// understate what the portfolio can spend and be subtracted twice from
+	// NAV — once as an unsettled payable and again as accrued fees.
+	RoleAccruedExpense     = "ACCRUED_EXPENSE"
+	RoleWithholdingTax     = "WITHHOLDING_TAX"
+	RoleIncome             = "INCOME"
+	RoleExpense            = "EXPENSE"
+	RoleClientCapital      = "CLIENT_CAPITAL"
+	RoleAccumulatedIncome  = "ACCUMULATED_INCOME"
+	RoleRevaluation        = "REVALUATION"
+	RoleFXProfitLoss       = "FX_PNL"
+	RoleRealisedProfitLoss = "REALISED_PNL"
 )
 
 // LedgerAccountDef is one account on the client-portfolio chart.

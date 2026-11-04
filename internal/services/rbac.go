@@ -166,6 +166,48 @@ const (
 	PermPricesWrite           = "prices:write"
 	PermPricesOverride        = "prices:override"
 	PermPricesOverrideApprove = "prices:override_approve"
+
+	// Valuation. Running one and signing it off are separate acts and
+	// separate grants: a draft may be run twenty times while prices are
+	// chased, and only one of those is the figure a client statement is
+	// printed from. The service refuses a sign-off by whoever ran it.
+	PermValuationRead     = "valuation:read"
+	PermValuationRun      = "valuation:run"
+	PermValuationFinalise = "valuation:finalise"
+
+	// The fee schedules, and the accrual that makes a fee a liability of the
+	// portfolio day by day. Setting what a client is charged is the firm's
+	// own commercial decision and is held narrowly; accruing against it is
+	// operational, and posting the accrual needs a checker like every other
+	// posting.
+	PermFeesRead   = "fees:read"
+	PermFeesWrite  = "fees:write"
+	PermFeesAccrue = "fees:accrue"
+
+	// The day close. Running the preflight is wide — it is the report that
+	// says what is outstanding, and every desk with something outstanding
+	// needs to see it. Locking is narrow, and reopening a locked day is
+	// narrower still and needs an approved request on top of the grant: it is
+	// the one act that lets figures already published change.
+	PermDayCloseRead      = "dayclose:preflight"
+	PermDayCloseLock      = "dayclose:lock"
+	PermDayCloseReopen    = "dayclose:reopen"
+	PermDayCloseReopenApprove = "dayclose:reopen_approve"
+
+	// The trust reconciliation (Conduct of Business regs 28 to 30). Preparing
+	// one and signing it off are separate grants, and the service refuses a
+	// sign-off by whoever prepared it — a reconciliation signed by its own
+	// preparer is not evidence of anything.
+	PermReconRead    = "reconciliation:read"
+	PermReconPrepare = "reconciliation:prepare"
+	PermReconSignOff = "reconciliation:sign_off"
+
+	// What a portfolio may hold, and the breaches when it does not. Writing a
+	// rule is the mandate owner's act; reviewing a breach is the risk desk's,
+	// and the day cannot close while one is unreviewed.
+	PermMandateRulesRead   = "mandate_rules:read"
+	PermMandateRulesWrite  = "mandate_rules:write"
+	PermMandateBreachReview = "mandate_rules:review"
 )
 
 // AllPermissions is the catalogue seeded into the permissions table.
@@ -249,6 +291,22 @@ var AllPermissions = []string{
 	PermPricesWrite,
 	PermPricesOverride,
 	PermPricesOverrideApprove,
+	PermValuationRead,
+	PermValuationRun,
+	PermValuationFinalise,
+	PermFeesRead,
+	PermFeesWrite,
+	PermFeesAccrue,
+	PermDayCloseRead,
+	PermDayCloseLock,
+	PermDayCloseReopen,
+	PermDayCloseReopenApprove,
+	PermReconRead,
+	PermReconPrepare,
+	PermReconSignOff,
+	PermMandateRulesRead,
+	PermMandateRulesWrite,
+	PermMandateBreachReview,
 }
 
 const (
@@ -290,6 +348,10 @@ var RolePermissions = map[string][]string{
 		PermLedgerRead, PermLedgerPost, PermLedgerReverse,
 		PermCashAccountsRead, PermCashAccountsWrite, PermCashAccountsReveal,
 		PermPricesRead, PermPricesOverrideApprove,
+		PermValuationRead, PermValuationFinalise, PermFeesRead,
+		PermDayCloseRead, PermDayCloseReopenApprove,
+		PermReconRead, PermReconSignOff,
+		PermMandateRulesRead, PermMandateBreachReview,
 	},
 
 	RoleDirector: {
@@ -302,7 +364,8 @@ var RolePermissions = map[string][]string{
 		PermSecuritiesRead, PermCalendarRead,
 		PermLedgerRead,
 		PermCashAccountsRead,
-		PermPricesRead,
+		PermPricesRead, PermValuationRead, PermFeesRead,
+		PermDayCloseRead, PermReconRead, PermMandateRulesRead,
 	},
 
 	// Accounting mirrors the order blotter's split: the accountant captures a
@@ -327,6 +390,11 @@ var RolePermissions = map[string][]string{
 		PermLedgerRead, PermLedgerWrite, PermLedgerPost, PermLedgerReverse,
 		PermCashAccountsRead, PermCashAccountsWrite, PermCashAccountsReveal,
 		PermPricesRead, PermPricesWrite, PermPricesOverride, PermPricesOverrideApprove,
+		PermValuationRead, PermValuationRun, PermValuationFinalise,
+		PermFeesRead, PermFeesWrite, PermFeesAccrue,
+		PermDayCloseRead, PermDayCloseLock, PermDayCloseReopen,
+		PermReconRead, PermReconPrepare, PermReconSignOff,
+		PermMandateRulesRead, PermMandateRulesWrite, PermMandateBreachReview,
 	},
 
 	// The risk and compliance desk. It runs the customer AML/CFT/CPF
@@ -347,6 +415,9 @@ var RolePermissions = map[string][]string{
 		PermLedgerRead,
 		PermCashAccountsRead,
 		PermPricesRead, PermPricesOverrideApprove,
+		PermValuationRead, PermFeesRead,
+		PermDayCloseRead, PermDayCloseReopenApprove,
+		PermReconRead, PermMandateRulesRead, PermMandateBreachReview,
 	},
 
 	// The senior risk desk owns the model the risk officer judges by: the
@@ -363,7 +434,8 @@ var RolePermissions = map[string][]string{
 		PermSecuritiesRead, PermCalendarRead,
 		PermLedgerRead,
 		PermCashAccountsRead,
-		PermPricesRead,
+		PermPricesRead, PermValuationRead,
+		PermDayCloseRead, PermReconRead, PermMandateRulesRead,
 	},
 
 	// Legal approves the onboarding itself: the decision the process puts
@@ -379,7 +451,8 @@ var RolePermissions = map[string][]string{
 		PermSecuritiesRead, PermCalendarRead,
 		PermLedgerRead,
 		PermCashAccountsRead,
-		PermPricesRead,
+		PermPricesRead, PermValuationRead,
+		PermDayCloseRead, PermReconRead, PermMandateRulesRead,
 	},
 
 	RoleAccount: {
@@ -394,6 +467,9 @@ var RolePermissions = map[string][]string{
 		PermLedgerRead, PermLedgerWrite,
 		PermCashAccountsRead, PermCashAccountsWrite,
 		PermPricesRead, PermPricesWrite, PermPricesOverride,
+		PermValuationRead, PermValuationRun, PermFeesRead, PermFeesAccrue,
+		PermDayCloseRead, PermReconRead, PermReconPrepare,
+		PermMandateRulesRead,
 	},
 
 	// Builds portfolios and their allocations, and runs the funds they sit in.
@@ -409,12 +485,15 @@ var RolePermissions = map[string][]string{
 		PermLedgerRead, PermLedgerWrite,
 		PermCashAccountsRead, PermCashAccountsWrite,
 		PermPricesRead, PermPricesWrite, PermPricesOverride,
+		PermValuationRead, PermValuationRun, PermFeesRead,
+		PermDayCloseRead, PermReconRead,
+		PermMandateRulesRead, PermMandateRulesWrite,
 	},
 
 	// Sees only the portfolios they are allocated to.
 	RolePortfolioUser: {
 		PermDashboardRead, PermPortfoliosRead, PermIPSRead, PermFundsRead,
-		PermSecuritiesRead, PermPricesRead,
+		PermSecuritiesRead, PermPricesRead, PermValuationRead,
 	},
 
 	// Captures client files and legacy portfolios; decides nothing.
@@ -469,10 +548,21 @@ func IsFixedRole(name string) bool {
 // price the book need prices:read and prices:write, and the override needs
 // its two sides held by different people to be worth anything.
 //
+// 2026-11-07: valuation and fees. The NAV is what a client statement and the
+// CMA return are both read off, so every desk that reports needs
+// valuation:read; running it and signing it off are held by different people,
+// and the fee schedules sit with finance alone.
+//
+// 2026-11-08: the day close, the trust reconciliation and the mandate rules.
+// Without this nobody could close a day, and the two separations the close
+// depends on would be unreachable: the risk desk needs mandate_rules:review
+// because the day cannot close while a breach is unreviewed, and the
+// reconciliation's preparer and signatory have to be different people.
+//
 // Dated a day ahead deliberately: a deployment that already booted earlier
 // today carries today's date on its roles, and Before() would then skip the
 // append. The field is a revision marker, not a calendar fact.
-var defaultsRevision = time.Date(2026, 11, 6, 0, 0, 0, 0, time.UTC)
+var defaultsRevision = time.Date(2026, 11, 8, 0, 0, 0, 0, time.UTC)
 
 // appendMissingDefaults gives a role the defaults it does not already hold.
 // Appending rather than replacing is the whole point: the role's other grants

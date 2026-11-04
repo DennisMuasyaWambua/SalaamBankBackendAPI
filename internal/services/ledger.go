@@ -490,13 +490,13 @@ func postLedgerTransaction(tx *gorm.DB, maker, checker *models.User, input PostL
 
 // assertDatesOpen refuses a posting onto a locked business date.
 //
-// A placeholder until the day lock lands in Phase 4 — day_locks does not
-// exist yet, so there is nothing to refuse against and this passes
-// everything. It is here, and called, so that closing the gap later is one
-// function body rather than a hunt for every posting path.
+// The service half of the day-lock guard — see assertLinesNotBackdated in
+// day_close.go for the check and day_close_schema.go for the trigger that
+// enforces the same rule against anything that does not come through here.
+// This one exists to fail with a sentence a caller can act on; the trigger
+// exists because the service is not the only way into transaction_lines.
 func assertDatesOpen(lines []ledgerLine) error {
-	_ = lines
-	return nil
+	return assertLinesNotBackdated(lines)
 }
 
 // ReverseLedgerTransaction backs out a posted entry with its exact contra.
