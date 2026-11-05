@@ -41,6 +41,7 @@ func RegisterRoutes(r *chi.Mux) {
 		registerLedgerRoutes(r)
 		registerValuationRoutes(r)
 		registerDayCloseRoutes(r)
+		registerPreTradeRoutes(r)
 		registerClientCashFlowRoutes(r)
 		registerCashAccountRoutes(r)
 		registerAdminRoutes(r)
@@ -592,6 +593,34 @@ func registerDayCloseRoutes(r chi.Router) {
 	})
 }
 
+// registerPreTradeRoutes wires the pre-trade simulation and the suitability
+// matrix it reads — Conduct of Business reg 4, Sprint 8 of
+// docs/PHASE_3_4_SPEC.md.
+//
+// The per-order convenience route (POST /orders/{id}/pre-trade-check) is
+// wired in registerOrderRoutes, where a reader looking at the orders group
+// would expect it; this is the standalone path the specification names, for
+// a check run before an order exists at all.
+func registerPreTradeRoutes(r chi.Router) {
+	r.Route("/compliance", func(r chi.Router) {
+		r.Use(auth.Authenticate)
+
+		// Held with orders:create: a check is what a trader runs before
+		// committing to the order it precedes, the same act under a
+		// different name.
+		check := auth.RequirePermission(services.PermOrdersCreate)
+		r.With(check).Post("/pre-trade-check", handlers.RunPreTradeCheckHandler)
+		r.With(check).Get("/pre-trade-checks", handlers.ListPreTradeChecksHandler)
+		r.With(check).Get("/pre-trade-checks/{checkID}", handlers.GetPreTradeCheckHandler)
+
+		matrixRead := auth.RequirePermission(services.PermSuitabilityMatrixRead)
+		matrixWrite := auth.RequirePermission(services.PermSuitabilityMatrixWrite)
+		r.With(matrixRead).Get("/suitability-matrix", handlers.ListSuitabilityMatrixHandler)
+		r.With(matrixWrite).Put("/suitability-matrix/{riskTolerance}/{instrumentType}",
+			handlers.SetSuitabilityCellHandler)
+	})
+}
+
 // registerGovernanceRoutes wires the two registers the CMA requires a market
 // intermediary to keep: complaints (Conduct of Business reg 16) and conflicts
 // of interest (reg 12).
@@ -681,6 +710,8 @@ func registerDashboardRoutes(r chi.Router) {
 		r.Use(auth.Authenticate)
 		r.With(auth.RequirePermission(services.PermDashboardRead)).
 			Get("/summary", handlers.DashboardSummaryHandler)
+		r.With(auth.RequirePermission(services.PermDashboardRead)).
+			Get("/drilldown", handlers.DashboardDrilldownHandler)
 	})
 }
 
@@ -1138,6 +1169,12 @@ func registerOrderRoutes(r chi.Router) {
 			Get("/capture-spec", handlers.OrderCaptureSpecsHandler)
 		r.With(auth.RequirePermission(services.PermOrdersCreate)).
 			Post("/", handlers.CreateOrderHandler)
+
+		// The pre-trade simulation, against one order's own terms — Sprint 8.
+		// Held at the same grant as raising the order it precedes, since
+		// running a check is exactly that: looking before committing to it.
+		r.With(auth.RequirePermission(services.PermOrdersCreate)).
+			Post("/{orderID}/pre-trade-check", handlers.RunOrderPreTradeCheckHandler)
 
 		r.With(auth.RequirePermission(services.PermOrdersCheck)).
 			Post("/{orderID}/check", handlers.CheckOrderHandler)

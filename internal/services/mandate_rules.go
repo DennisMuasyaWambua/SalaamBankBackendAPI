@@ -381,34 +381,7 @@ func evaluateRule(rule models.MandateRule, portfolio *models.Portfolio,
 	}
 	result.Measured = measured.StringFixed(2)
 
-	switch rule.Operator {
-	case models.RuleOpLTE:
-		if max != nil && measured.GreaterThan(*max) {
-			result.Passed = false
-			result.Excess = measured.Sub(*max).StringFixed(2)
-		}
-	case models.RuleOpGTE:
-		if min != nil && measured.LessThan(*min) {
-			result.Passed = false
-			result.Excess = min.Sub(measured).StringFixed(2)
-		}
-	case models.RuleOpBetween:
-		switch {
-		case min != nil && measured.LessThan(*min):
-			result.Passed = false
-			result.Excess = min.Sub(measured).StringFixed(2)
-		case max != nil && measured.GreaterThan(*max):
-			result.Passed = false
-			result.Excess = measured.Sub(*max).StringFixed(2)
-		}
-	case models.RuleOpNotIn:
-		// A restricted list: holding anything at all breaches it.
-		if measured.IsPositive() {
-			result.Passed = false
-			result.Excess = measured.StringFixed(2)
-		}
-	}
-
+	result.Passed, result.Excess = satisfiesRule(rule.Operator, measured, min, max)
 	result.Detail = fmt.Sprintf("%s is %s against %s", label,
 		measured.StringFixed(2), thresholdDescription(rule))
 	if !result.Passed {
@@ -416,6 +389,56 @@ func evaluateRule(rule models.MandateRule, portfolio *models.Portfolio,
 			measured.StringFixed(2), thresholdDescription(rule), result.Excess)
 	}
 	return result
+}
+
+// satisfiesRule is the operator comparison on its own, shared by the
+// per-portfolio evaluator above and the pre-trade simulator, which needs the
+// identical test applied twice — once to the book as it stands, once to the
+// book as a trade would leave it.
+//
+// excess is the empty string when the rule passed: a passing rule has
+// nothing to report by how much, and an empty excess is how both callers
+// tell "within limits" from "failed by zero", which are not the same thing.
+func satisfiesRule(operator string, measured money.Numeric, min, max *money.Numeric) (
+	passed bool, excess string) {
+
+	switch operator {
+	case models.RuleOpLTE:
+		if max != nil && measured.GreaterThan(*max) {
+			return false, measured.Sub(*max).StringFixed(2)
+		}
+	case models.RuleOpGTE:
+		if min != nil && measured.LessThan(*min) {
+			return false, min.Sub(measured).StringFixed(2)
+		}
+	case models.RuleOpBetween:
+		switch {
+		case min != nil && measured.LessThan(*min):
+			return false, min.Sub(measured).StringFixed(2)
+		case max != nil && measured.GreaterThan(*max):
+			return false, measured.Sub(*max).StringFixed(2)
+		}
+	case models.RuleOpNotIn:
+		// A restricted list: holding anything at all breaches it.
+		if measured.IsPositive() {
+			return false, measured.StringFixed(2)
+		}
+	}
+	return true, ""
+}
+
+// outcomeFor is §5.1's outcome function: satisfied is always PASS, and an
+// unsatisfied rule is BLOCK or WARN depending only on its own severity — the
+// one place in the whole pre-trade path that decides which of the two a
+// failure becomes.
+func outcomeFor(passed bool, severity string) string {
+	if passed {
+		return models.OutcomePass
+	}
+	if severity == models.GateHard {
+		return models.OutcomeBlock
+	}
+	return models.OutcomeWarn
 }
 
 // resolveThreshold reads the rule's own figures, or the Board's.
@@ -439,39 +462,34 @@ func resolveThreshold(rule models.MandateRule) (min, max *money.Numeric, source 
 }
 
 // measureRule works out what the rule is about, as a figure.
+//
+// Routed on the measure before the rule type: a FIRM-scoped rule whose
+// measure is PCT_OF_FIRM_AUM is answered against the whole firm's book, not
+// against this one portfolio's NAV, however many portfolios happen to carry
+// it in their rule set. Licensing Regs 2025 reg 39 means "a tenth of the
+// firm's assets", and a related party could sit at 9% of every single
+// portfolio and still be 40% of the firm if it is overweight everywhere at
+// once — the per-portfolio reading would never see that.
 func measureRule(rule models.MandateRule, portfolio *models.Portfolio,
 	valuation *models.PortfolioValuation, positions []DerivedPosition, asOf string) (
 	money.Numeric, string, bool) {
 
+	if rule.Measure == models.MeasurePctOfFirmAUM {
+		value, label, found, err := measureFirmWideRule(rule, asOf)
+		if err != nil {
+			return money.Numeric{}, err.Error(), false
+		}
+		return value, label, found
+	}
+
 	switch rule.RuleType {
-	case models.RuleAssetClassBand:
-		return percentOfNAV(valuation, positions, func(line models.PortfolioValuationLine) bool {
-			return strings.EqualFold(line.AssetClassCode, rule.ScopeKey)
-		}, rule.ScopeKey+" as a share of NAV")
-
-	case models.RuleSingleSecurityCap:
-		return percentOfNAV(valuation, positions, func(line models.PortfolioValuationLine) bool {
-			return line.SecurityID == rule.ScopeKey ||
-				strings.EqualFold(line.SecurityCode, rule.ScopeKey)
-		}, rule.ScopeKey+" as a share of NAV")
-
-	case models.RuleCurrencyCap:
-		return percentOfNAV(valuation, positions, func(line models.PortfolioValuationLine) bool {
-			return strings.EqualFold(line.Currency, rule.ScopeKey)
-		}, rule.ScopeKey+" exposure as a share of NAV")
-
-	case models.RuleIssuerCap, models.RuleCounterpartyCap, models.RuleRelatedPartyCap:
-		securityIDs, err := securitiesOfIssuer(rule.ScopeKey)
+	case models.RuleAssetClassBand, models.RuleSingleSecurityCap, models.RuleCurrencyCap,
+		models.RuleIssuerCap, models.RuleCounterpartyCap, models.RuleRelatedPartyCap:
+		predicate, label, err := scopePredicateFor(rule)
 		if err != nil {
 			return money.Numeric{}, "the issuer's securities could not be read", false
 		}
-		held := make(map[string]bool, len(securityIDs))
-		for _, id := range securityIDs {
-			held[id] = true
-		}
-		return percentOfNAV(valuation, positions, func(line models.PortfolioValuationLine) bool {
-			return held[line.SecurityID]
-		}, "exposure to that issuer as a share of NAV")
+		return percentOfNAV(valuation, positions, predicate, label)
 
 	case models.RuleMinCash:
 		if valuation == nil {
@@ -549,6 +567,194 @@ func percentOfNAV(valuation *models.PortfolioValuation, positions []DerivedPosit
 	return share, label, true
 }
 
+// scopePredicateFor is which valuation lines a rule's scope picks out, for
+// the rule types whose measure is a share of something. Shared between the
+// per-portfolio evaluator above and the firm-wide one below, and reused again
+// by the pre-trade simulator — all three need to sum "the lines this rule is
+// about" and differ only in which lines and which denominator they sum
+// against.
+//
+// A RELATED_PARTY_CAP with no scope_key — the firm-wide seed, which names no
+// single issuer — returns a nil predicate on purpose: "every issuer flagged
+// related" is not a line-by-line test the caller can run itself, and
+// measureFirmWideRule resolves that case against the related-party set
+// instead.
+func scopePredicateFor(rule models.MandateRule) (
+	predicate func(models.PortfolioValuationLine) bool, label string, err error) {
+
+	switch rule.RuleType {
+	case models.RuleAssetClassBand:
+		return func(line models.PortfolioValuationLine) bool {
+			return strings.EqualFold(line.AssetClassCode, rule.ScopeKey)
+		}, rule.ScopeKey + " as a share of NAV", nil
+
+	case models.RuleSingleSecurityCap:
+		return func(line models.PortfolioValuationLine) bool {
+			return line.SecurityID == rule.ScopeKey || strings.EqualFold(line.SecurityCode, rule.ScopeKey)
+		}, rule.ScopeKey + " as a share of NAV", nil
+
+	case models.RuleCurrencyCap:
+		return func(line models.PortfolioValuationLine) bool {
+			return strings.EqualFold(line.Currency, rule.ScopeKey)
+		}, rule.ScopeKey + " exposure as a share of NAV", nil
+
+	case models.RuleIssuerCap, models.RuleCounterpartyCap, models.RuleRelatedPartyCap:
+		if strings.TrimSpace(rule.ScopeKey) == "" {
+			return nil, "", nil
+		}
+		securityIDs, err := securitiesOfIssuer(rule.ScopeKey)
+		if err != nil {
+			return nil, "", err
+		}
+		held := make(map[string]bool, len(securityIDs))
+		for _, id := range securityIDs {
+			held[id] = true
+		}
+		return func(line models.PortfolioValuationLine) bool {
+			return held[line.SecurityID]
+		}, "exposure to that issuer as a share of NAV", nil
+	}
+	return nil, "", nil
+}
+
+// measureFirmWideRule answers a PCT_OF_FIRM_AUM rule across every portfolio
+// valued on the date, exactly as Licensing Regs 2025 reg 39 means it: a
+// related party's holdings against the firm's whole book, not one
+// portfolio's slice of it.
+//
+// Reads every PortfolioValuation for the date rather than deriving positions
+// fresh, for the same reason the per-portfolio path reads the valuation: the
+// figure has to be the one the book was actually struck on, not one this
+// function invents by re-pricing everything itself.
+func measureFirmWideRule(rule models.MandateRule, asOf string) (
+	value money.Numeric, label string, found bool, err error) {
+
+	firmAUM, exposure, label, found, err := firmWideSums(rule, asOf)
+	if err != nil || !found {
+		return money.Numeric{}, label, found, err
+	}
+	share, divErr := exposure.Mul(hundred).Div(firmAUM)
+	if divErr != nil {
+		return money.Numeric{}, "", false, divErr
+	}
+	return share, label, true, nil
+}
+
+// firmWideSums is the raw numerator and denominator behind a PCT_OF_FIRM_AUM
+// rule: the firm's AUM, and the exposure the rule's scope picks out, each
+// summed once across every portfolio valued on the date.
+//
+// Returned as the two sums rather than the ready-made percentage so the
+// pre-trade simulator can add one portfolio's proposed delta to each side
+// algebraically — §5.2's SQL shape exactly — without a second query. The
+// per-portfolio measurer above is a thin wrapper that divides the two and
+// stops there.
+func firmWideSums(rule models.MandateRule, asOf string) (
+	firmAUM, exposure money.Numeric, label string, found bool, err error) {
+
+	var valuations []models.PortfolioValuation
+	err = DB.Preload("Lines").
+		Where("as_of = ? AND status <> ?", normaliseDate(asOf), models.PortfolioValuationSuperseded).
+		Find(&valuations).Error
+	if err != nil {
+		return money.Numeric{}, money.Numeric{}, "", false, err
+	}
+	if len(valuations) == 0 {
+		return money.Numeric{}, money.Numeric{}, "no portfolio has been valued on that date, so the firm's AUM cannot be measured", false, nil
+	}
+
+	predicate, scopedLabel, perr := scopePredicateFor(rule)
+	if perr != nil {
+		return money.Numeric{}, money.Numeric{}, "", false, perr
+	}
+
+	// No per-line predicate and no scope key names the related-party case:
+	// "every issuer flagged related", resolved once against the register
+	// rather than queried per line.
+	var relatedParty map[string]bool
+	if predicate == nil {
+		if rule.RuleType != models.RuleRelatedPartyCap {
+			return money.Numeric{}, money.Numeric{}, "that rule type has no firm-wide measure", false, nil
+		}
+		relatedParty, err = relatedPartySecurityIDs()
+		if err != nil {
+			return money.Numeric{}, money.Numeric{}, "", false, err
+		}
+	}
+
+	firmAUM = money.Numeric{}
+	exposure = money.Numeric{}
+	for _, valuation := range valuations {
+		firmAUM = firmAUM.Add(valuation.NetAssetValue)
+		for _, line := range valuation.Lines {
+			included := false
+			if predicate != nil {
+				included = predicate(line)
+			} else {
+				included = relatedParty[line.SecurityID]
+			}
+			if included {
+				exposure = exposure.Add(line.MarketValueBase)
+			}
+		}
+	}
+	if firmAUM.IsZero() {
+		return money.Numeric{}, money.Numeric{}, "the firm has no AUM to measure against", false, nil
+	}
+
+	label = scopedLabel
+	if label == "" {
+		label = "related-party exposure as a share of firm AUM"
+	}
+	return firmAUM, exposure, label, true, nil
+}
+
+// securityCountsTowardRule is whether one security would fall inside a
+// firm-scoped rule's scope — the pre-trade question "if this trade happened,
+// would it move this rule's numerator at all", asked of the security itself
+// rather than of a valuation line.
+func securityCountsTowardRule(rule models.MandateRule, security *models.Security) (bool, error) {
+	switch rule.RuleType {
+	case models.RuleAssetClassBand:
+		return strings.EqualFold(security.AssetClassCode, rule.ScopeKey), nil
+	case models.RuleSingleSecurityCap:
+		return security.ID == rule.ScopeKey || strings.EqualFold(security.Code, rule.ScopeKey), nil
+	case models.RuleCurrencyCap:
+		return strings.EqualFold(security.Currency, rule.ScopeKey), nil
+	case models.RuleIssuerCap, models.RuleCounterpartyCap, models.RuleRelatedPartyCap:
+		if strings.TrimSpace(rule.ScopeKey) != "" {
+			return security.IssuerID == rule.ScopeKey, nil
+		}
+		// No scope key: the related-party case, every issuer flagged related.
+		issuer, err := getIssuer(security.IssuerID)
+		if err != nil {
+			return false, err
+		}
+		return issuer.IsRelatedParty, nil
+	}
+	return false, nil
+}
+
+// relatedPartySecurityIDs is every security whose issuer is flagged a
+// related party, resolved once rather than per line — a firm-wide measure
+// walks every holding of every portfolio, and a query per line would be the
+// N+1 that makes the sweep slow as the book grows.
+func relatedPartySecurityIDs() (map[string]bool, error) {
+	var ids []string
+	err := DB.Model(&models.Security{}).
+		Joins("JOIN issuers ON issuers.id = securities.issuer_id").
+		Where("issuers.is_related_party = ?", true).
+		Pluck("securities.id", &ids).Error
+	if err != nil {
+		return nil, err
+	}
+	set := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		set[id] = true
+	}
+	return set, nil
+}
+
 // longestTenorMonths is the furthest maturity held, in months from the date.
 func longestTenorMonths(positions []DerivedPosition, asOf string) (money.Numeric, string, bool) {
 	from, err := time.Parse(dateLayout, asOf)
@@ -620,6 +826,14 @@ func RunMandateSweep(actor *models.User, asOf string, portfolioIDs []string) (
 		AsOf: asOf, RanAt: time.Now(), Portfolios: len(portfolioIDs),
 	}
 
+	// A FIRM-scoped, PCT_OF_FIRM_AUM rule — the related-party cap, chiefly —
+	// is the same failure seen from every portfolio's own evaluation: each
+	// one reads the same firm-wide percentage, because that is what the rule
+	// measures. Raised once per sweep, against the firm rather than any one
+	// portfolio, or fifty portfolios overweight in the same related party
+	// would raise fifty breach rows for one problem.
+	firmRuleRaised := map[string]bool{}
+
 	for _, portfolioID := range portfolioIDs {
 		evaluation, err := EvaluateMandate(portfolioID, asOf)
 		if err != nil {
@@ -632,7 +846,17 @@ func RunMandateSweep(actor *models.User, asOf string, portfolioIDs []string) (
 			if result.Passed {
 				continue
 			}
-			raised, err := raiseBreach(portfolioID, asOf, result)
+
+			breachPortfolioID := &portfolioID
+			if result.Measure == models.MeasurePctOfFirmAUM {
+				if firmRuleRaised[result.RuleID] {
+					continue
+				}
+				firmRuleRaised[result.RuleID] = true
+				breachPortfolioID = nil
+			}
+
+			raised, err := raiseBreach(breachPortfolioID, asOf, result)
 			if err != nil {
 				return nil, err
 			}
@@ -664,10 +888,20 @@ func RunMandateSweep(actor *models.User, asOf string, portfolioIDs []string) (
 }
 
 // raiseBreach records one failure, or leaves an existing one alone.
-func raiseBreach(portfolioID, asOf string, result RuleEvaluation) (bool, error) {
+//
+// A nil portfolioID is a firm-level breach — the related-party cap, chiefly
+// — and is matched on IS NULL rather than on an empty string: the two are
+// not the same thing to Postgres, and uq_breach_rule_date's own
+// COALESCE(portfolio_id, '-') already treats NULL as the firm's own row.
+func raiseBreach(portfolioID *string, asOf string, result RuleEvaluation) (bool, error) {
+	query := DB.Where("mandate_rule_id = ? AND as_of = ?", result.RuleID, asOf)
+	if portfolioID != nil {
+		query = query.Where("portfolio_id = ?", *portfolioID)
+	} else {
+		query = query.Where("portfolio_id IS NULL")
+	}
 	var existing models.MandateBreach
-	err := DB.Where("mandate_rule_id = ? AND as_of = ? AND portfolio_id = ?",
-		result.RuleID, asOf, portfolioID).First(&existing).Error
+	err := query.First(&existing).Error
 	if err == nil {
 		return false, nil
 	}
@@ -686,7 +920,7 @@ func raiseBreach(portfolioID, asOf string, result RuleEvaluation) (bool, error) 
 
 	breach := models.MandateBreach{
 		ID: uuid.NewString(), MandateRuleID: result.RuleID,
-		PortfolioID: &portfolioID, AsOf: asOf,
+		PortfolioID: portfolioID, AsOf: asOf,
 		RuleType: result.RuleType, ScopeKey: result.ScopeKey,
 		Measure: result.Measure, Severity: result.Severity,
 		MeasuredValue: measured, Excess: excess,

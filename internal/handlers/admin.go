@@ -20,6 +20,18 @@ func DashboardSummaryHandler(w http.ResponseWriter, r *http.Request) {
 
 }
 
+// DashboardDrilldownHandler GET /api/dashboard/drilldown?metric=&value=
+// The rows behind one figure on the executive dashboard.
+func DashboardDrilldownHandler(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	drilldown, err := services.BuildDashboardDrilldown(query.Get("metric"), query.Get("value"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, drilldown)
+}
+
 // ListUsersHandler GET /api/admin/users
 func ListUsersHandler(w http.ResponseWriter, r *http.Request) {
 	users, err := services.ListUsers()

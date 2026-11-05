@@ -152,6 +152,11 @@ var migrationOrder = []any{
 	&models.ReconciliationBreak{},
 	&models.MandateRule{},
 	&models.MandateBreach{},
+	// Pre-trade checks and the suitability matrix they read -- Sprint 8.
+	// After securities and mandate rules, which a check points at and
+	// measures against.
+	&models.SuitabilityRule{},
+	&models.PreTradeCheck{},
 }
 
 func SynchronizeDatabase() {
@@ -211,6 +216,10 @@ func SynchronizeDatabase() {
 	// registers.
 	ensureDayCloseSchema()
 	EnsureMandateRulesSeeded()
+	// The pre-trade check's own reference sequence and shape rules, and the
+	// suitability matrix's starting cells.
+	ensurePreTradeSchema()
+	EnsureSuitabilityMatrixSeeded()
 	backfillPropertyReferences()
 	slog.Info("Migrations applied successfully!")
 }

@@ -208,6 +208,16 @@ const (
 	PermMandateRulesRead    = "mandate_rules:read"
 	PermMandateRulesWrite   = "mandate_rules:write"
 	PermMandateBreachReview = "mandate_rules:review"
+
+	// The pre-trade simulation (Conduct of Business reg 4). Running one is
+	// held with orders:create — a check is exactly what a trader runs before
+	// committing to the order it precedes, and the specification's own
+	// orders:write names the same act under a label this codebase does not
+	// otherwise use. The suitability matrix is its own grant, held narrowly:
+	// widening what counts as suitable for a conservative client is a firm
+	// decision, not a trading one.
+	PermSuitabilityMatrixRead  = "suitability_matrix:read"
+	PermSuitabilityMatrixWrite = "suitability_matrix:write"
 )
 
 // AllPermissions is the catalogue seeded into the permissions table.
@@ -307,6 +317,8 @@ var AllPermissions = []string{
 	PermMandateRulesRead,
 	PermMandateRulesWrite,
 	PermMandateBreachReview,
+	PermSuitabilityMatrixRead,
+	PermSuitabilityMatrixWrite,
 }
 
 const (
@@ -395,6 +407,7 @@ var RolePermissions = map[string][]string{
 		PermDayCloseRead, PermDayCloseLock, PermDayCloseReopen,
 		PermReconRead, PermReconPrepare, PermReconSignOff,
 		PermMandateRulesRead, PermMandateRulesWrite, PermMandateBreachReview,
+		PermSuitabilityMatrixRead, PermSuitabilityMatrixWrite,
 	},
 
 	// The risk and compliance desk. It runs the customer AML/CFT/CPF
@@ -469,7 +482,7 @@ var RolePermissions = map[string][]string{
 		PermPricesRead, PermPricesWrite, PermPricesOverride,
 		PermValuationRead, PermValuationRun, PermFeesRead, PermFeesAccrue,
 		PermDayCloseRead, PermReconRead, PermReconPrepare,
-		PermMandateRulesRead,
+		PermMandateRulesRead, PermSuitabilityMatrixRead,
 	},
 
 	// Builds portfolios and their allocations, and runs the funds they sit in.
@@ -487,7 +500,7 @@ var RolePermissions = map[string][]string{
 		PermPricesRead, PermPricesWrite, PermPricesOverride,
 		PermValuationRead, PermValuationRun, PermFeesRead,
 		PermDayCloseRead, PermReconRead,
-		PermMandateRulesRead, PermMandateRulesWrite,
+		PermMandateRulesRead, PermMandateRulesWrite, PermSuitabilityMatrixRead,
 	},
 
 	// Sees only the portfolios they are allocated to.
@@ -559,10 +572,14 @@ func IsFixedRole(name string) bool {
 // because the day cannot close while a breach is unreviewed, and the
 // reconciliation's preparer and signatory have to be different people.
 //
+// 2026-11-09: the suitability matrix. Without this nobody but an
+// administrator could read or set it, which would leave every pre-trade
+// check's WARN or BLOCK unexplainable to the desk that triggered it.
+//
 // Dated a day ahead deliberately: a deployment that already booted earlier
 // today carries today's date on its roles, and Before() would then skip the
 // append. The field is a revision marker, not a calendar fact.
-var defaultsRevision = time.Date(2026, 11, 8, 0, 0, 0, 0, time.UTC)
+var defaultsRevision = time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC)
 
 // appendMissingDefaults gives a role the defaults it does not already hold.
 // Appending rather than replacing is the whole point: the role's other grants
