@@ -92,7 +92,11 @@ type RiskAppetiteLimit struct {
 	Enforced      bool      `json:"enforced"` // the platform blocks on it, rather than only watching
 	GuardMin      *float64  `gorm:"type:decimal(18,4)" json:"guard_min"`
 	GuardMax      *float64  `gorm:"type:decimal(18,4)" json:"guard_max"`
-	SourceClause  string    `gorm:"size:40" json:"source_clause"`
+	// Widened from 40: "CMA Capital Markets (Licensing Requirements)
+	// Regulations" alone runs to 57, and the backfill in risk_appetite.go
+	// that seeds the CMA capital-adequacy limits was failing boot with
+	// "value too long for type character varying(40)" before this.
+	SourceClause  string    `gorm:"size:80" json:"source_clause"`
 	Notes         string    `gorm:"type:text" json:"notes"`
 	UsedBy        string    `gorm:"size:200" json:"used_by"` // what reads it, shown beside the field
 	CreatedAt     time.Time `json:"created_at"`

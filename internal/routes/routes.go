@@ -39,6 +39,8 @@ func RegisterRoutes(r *chi.Mux) {
 		registerGovernanceRoutes(r)
 		registerMarketDataRoutes(r)
 		registerLedgerRoutes(r)
+		registerValuationRoutes(r)
+		registerDayCloseRoutes(r)
 		registerClientCashFlowRoutes(r)
 		registerCashAccountRoutes(r)
 		registerAdminRoutes(r)
@@ -437,11 +439,38 @@ func registerMarketDataRoutes(r chi.Router) {
 		r.With(approve).Post("/overrides/{requestID}/reject", handlers.RejectPriceOverrideHandler)
 	})
 
-	// Valuation — Sprint 6. Running a NAV and signing it off are separate
-	// grants, because a draft gets run repeatedly while prices are chased and
-	// only one of those runs is the figure a client statement is printed from.
-	// The service refuses a sign-off by whoever ran it, and a run that posts
-	// its revaluation journal needs a named checker on top of that.
+	// Benchmarks. Captured now so the series exists when the performance
+	// reporting that compares against it is built — a level nobody recorded
+	// on the day cannot be recovered later.
+	r.Route("/benchmarks", func(r chi.Router) {
+		r.Use(auth.Authenticate)
+
+		read := auth.RequirePermission(services.PermPricesRead)
+		write := auth.RequirePermission(services.PermPricesWrite)
+
+		r.With(read).Get("/", handlers.ListBenchmarksHandler)
+		r.With(write).Post("/", handlers.CreateBenchmarkHandler)
+		// Retires the index and keeps its levels, the same as every other
+		// deactivation in this system.
+		r.With(write).Delete("/{benchmarkID}", handlers.DeactivateBenchmarkHandler)
+		r.With(read).Get("/{benchmarkID}/levels", handlers.ListBenchmarkLevelsHandler)
+		r.With(write).Post("/{benchmarkID}/levels", handlers.IngestBenchmarkLevelsHandler)
+	})
+}
+
+// registerValuationRoutes wires the per-portfolio NAV engine and the fee
+// schedules it is struck after -- Sprint 6 of docs/PHASE_3_4_SPEC.md.
+//
+// Distinct from the firm-wide control totals under registerOperationsRoutes'
+// /reconciliation and /valuation (RunReconciliationHandler, RunValuationHandler):
+// those total the firm's own book, these strike one NAV per portfolio per
+// date with every input it was worked out from stored on the line.
+func registerValuationRoutes(r chi.Router) {
+	// Running a NAV and signing it off are separate grants, because a draft
+	// gets run repeatedly while prices are chased and only one of those runs
+	// is the figure a client statement is printed from. The service refuses a
+	// sign-off by whoever ran it, and a run that posts its revaluation
+	// journal needs a named checker on top of that.
 	r.Route("/valuations", func(r chi.Router) {
 		r.Use(auth.Authenticate)
 
@@ -471,12 +500,25 @@ func registerMarketDataRoutes(r chi.Router) {
 		r.With(read).Get("/accruals", handlers.ListFeeAccrualStateHandler)
 		r.With(accrue).Post("/accruals/run", handlers.RunFeeAccrualHandler)
 	})
+}
 
-	// The day close — Sprint 7. Three grants, widening inward: reading the
-	// preflight is open to every desk with something outstanding on it,
-	// locking is narrow, and reopening a locked day needs both the grant and
-	// an approved request, because it is the one act that lets figures already
-	// published change.
+// registerDayCloseRoutes wires what makes a day's figures final -- Sprint 7
+// of docs/PHASE_3_4_SPEC.md: the lock itself, the trust reconciliation
+// Conduct of Business regs 28 to 30 require, and the mandate-rule breaches
+// the lock waits on being reviewed.
+//
+// The trust reconciliation mounts at /trust-reconciliation rather than
+// /reconciliation: that path already serves the firm-wide control-total check
+// under registerOperationsRoutes (RunReconciliationHandler), and chi panics
+// mounting a second sub-router on a path already taken. The two are genuinely
+// different things -- one totals the firm's own book, this proves one trust
+// account's statement against the ledger -- so the separate name is also the
+// honest one.
+func registerDayCloseRoutes(r chi.Router) {
+	// Three grants, widening inward: reading the preflight is open to every
+	// desk with something outstanding on it, locking is narrow, and reopening
+	// a locked day needs both the grant and an approved request, because it
+	// is the one act that lets figures already published change.
 	//
 	// The reopen-requests routes are declared before the "/{date}" ones so
 	// chi does not read the literal segment as a date.
@@ -503,11 +545,11 @@ func registerMarketDataRoutes(r chi.Router) {
 		r.With(reopen).Post("/{date}/reopen", handlers.ReopenDayHandler)
 	})
 
-	// The trust reconciliation — Conduct of Business regs 28 to 30. Preparing
+	// The trust reconciliation -- Conduct of Business regs 28 to 30. Preparing
 	// one and signing it off are separate grants, and the service refuses a
 	// sign-off by whoever prepared it on top of that: a reconciliation signed
 	// by its own preparer is not evidence of anything.
-	r.Route("/reconciliation", func(r chi.Router) {
+	r.Route("/trust-reconciliation", func(r chi.Router) {
 		r.Use(auth.Authenticate)
 
 		read := auth.RequirePermission(services.PermReconRead)
@@ -547,24 +589,6 @@ func registerMarketDataRoutes(r chi.Router) {
 		// The sweep raises breaches, so it sits with the grant that writes
 		// rules rather than the one that reads them.
 		r.With(write).Post("/sweep", handlers.RunMandateSweepHandler)
-	})
-
-	// Benchmarks. Captured now so the series exists when the performance
-	// reporting that compares against it is built — a level nobody recorded
-	// on the day cannot be recovered later.
-	r.Route("/benchmarks", func(r chi.Router) {
-		r.Use(auth.Authenticate)
-
-		read := auth.RequirePermission(services.PermPricesRead)
-		write := auth.RequirePermission(services.PermPricesWrite)
-
-		r.With(read).Get("/", handlers.ListBenchmarksHandler)
-		r.With(write).Post("/", handlers.CreateBenchmarkHandler)
-		// Retires the index and keeps its levels, the same as every other
-		// deactivation in this system.
-		r.With(write).Delete("/{benchmarkID}", handlers.DeactivateBenchmarkHandler)
-		r.With(read).Get("/{benchmarkID}/levels", handlers.ListBenchmarkLevelsHandler)
-		r.With(write).Post("/{benchmarkID}/levels", handlers.IngestBenchmarkLevelsHandler)
 	})
 }
 
