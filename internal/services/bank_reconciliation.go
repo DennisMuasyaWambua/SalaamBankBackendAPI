@@ -719,7 +719,7 @@ func SignOffReconciliation(actor *models.User, reconciliationID string) (
 	now := time.Now()
 	err = DB.Model(&models.Reconciliation{}).Where("id = ?", recon.ID).
 		Updates(map[string]any{
-			"status": models.ReconSignedOff,
+			"status":                models.ReconSignedOff,
 			"signed_off_by_user_id": actor.ID,
 			"signed_off_by_name":    actor.Name,
 			"signed_off_at":         now, "updated_at": now,

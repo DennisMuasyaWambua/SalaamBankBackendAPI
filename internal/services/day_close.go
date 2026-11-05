@@ -96,7 +96,9 @@ type DayClosePreflight struct {
 //
 // Writes the gate results but never the lock: the point of a preflight is to
 // be runnable as often as anybody likes, at 17:00 to see what is outstanding
-// and again at 18:25 to see whether it was dealt with.
+// and again at 18:25 to see whether it was dealt with. For that reason it
+// writes no audit line either — a trail with twenty preflights a day in it
+// buries the lock, which is the event anybody actually looks for.
 func PreflightDay(actor *models.User, date string) (*DayClosePreflight, error) {
 	date, err := requireDate(date, "business_date")
 	if err != nil {
@@ -115,7 +117,7 @@ func PreflightDay(actor *models.User, date string) (*DayClosePreflight, error) {
 		if err != nil {
 			return err
 		}
-		preflight, err = evaluateAndRecord(tx, lock, actor)
+		preflight, err = evaluateAndRecord(tx, lock)
 		return err
 	})
 	if err != nil {
@@ -153,7 +155,7 @@ func LockDay(actor *models.User, date string) (*models.DayLock, error) {
 				date, lock.LockedByName, lock.LockedAt.Format("2 January 2006")))
 		}
 
-		preflight, err := evaluateAndRecord(tx, lock, actor)
+		preflight, err := evaluateAndRecord(tx, lock)
 		if err != nil {
 			return err
 		}
@@ -163,13 +165,13 @@ func LockDay(actor *models.User, date string) (*models.DayLock, error) {
 
 		now := time.Now()
 		updates := map[string]any{
-			"status":             models.DayLocked,
-			"locked_by_user_id":  actor.ID,
-			"locked_by_name":     actor.Name,
-			"locked_at":          now,
-			"portfolios_valued":  preflight.PortfoliosValued,
-			"base_currency":      preflight.BaseCurrency,
-			"updated_at":         now,
+			"status":            models.DayLocked,
+			"locked_by_user_id": actor.ID,
+			"locked_by_name":    actor.Name,
+			"locked_at":         now,
+			"portfolios_valued": preflight.PortfoliosValued,
+			"base_currency":     preflight.BaseCurrency,
+			"updated_at":        now,
 			// A reopening is spent once the day is locked again, so the next
 			// one needs its own approval.
 			"reopen_request_id": nil,
@@ -199,7 +201,7 @@ func LockDay(actor *models.User, date string) (*models.DayLock, error) {
 }
 
 // evaluateAndRecord runs the gates, writes the attempt, and reports it.
-func evaluateAndRecord(tx *gorm.DB, lock *models.DayLock, actor *models.User) (
+func evaluateAndRecord(tx *gorm.DB, lock *models.DayLock) (
 	*DayClosePreflight, error) {
 
 	attempt := lock.Attempts + 1
@@ -331,7 +333,7 @@ func RequestDayReopen(actor *models.User, date, reason string) (*models.DayReope
 
 	request := models.DayReopenRequest{
 		ID: uuid.NewString(), BusinessDate: date, Reason: reason,
-		State: models.ReopenPending,
+		State:             models.ReopenPending,
 		RequestedByUserID: actor.ID, RequestedByName: actor.Name,
 	}
 	if err := DB.Create(&request).Error; err != nil {

@@ -189,9 +189,9 @@ const (
 	// needs to see it. Locking is narrow, and reopening a locked day is
 	// narrower still and needs an approved request on top of the grant: it is
 	// the one act that lets figures already published change.
-	PermDayCloseRead      = "dayclose:preflight"
-	PermDayCloseLock      = "dayclose:lock"
-	PermDayCloseReopen    = "dayclose:reopen"
+	PermDayCloseRead          = "dayclose:preflight"
+	PermDayCloseLock          = "dayclose:lock"
+	PermDayCloseReopen        = "dayclose:reopen"
 	PermDayCloseReopenApprove = "dayclose:reopen_approve"
 
 	// The trust reconciliation (Conduct of Business regs 28 to 30). Preparing
@@ -205,8 +205,8 @@ const (
 	// What a portfolio may hold, and the breaches when it does not. Writing a
 	// rule is the mandate owner's act; reviewing a breach is the risk desk's,
 	// and the day cannot close while one is unreviewed.
-	PermMandateRulesRead   = "mandate_rules:read"
-	PermMandateRulesWrite  = "mandate_rules:write"
+	PermMandateRulesRead    = "mandate_rules:read"
+	PermMandateRulesWrite   = "mandate_rules:write"
 	PermMandateBreachReview = "mandate_rules:review"
 )
 

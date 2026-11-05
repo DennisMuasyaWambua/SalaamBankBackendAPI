@@ -2336,6 +2336,60 @@ by this engine so the gate needs no re-derivation when it lands.
 | `mandate_rules` + evaluator + post-trade sweep + `mandate_breaches` | 2.5 |
 | WE-8 suite | 1.0 |
 
+**As built — six deviations from this specification, each deliberate.**
+
+*The reopen approval is its own table, not `approvals(id)`.* The repository's
+`ApprovalRequest.reference_id` carries a foreign key to `orders`, and a
+business date is not an order — the same reason a ledger draft got its own
+approval record in Sprint 3. `day_reopen_requests` has the same shape: a
+requester, an approver who cannot be the requester, a reason of at least
+twenty characters, and a state. It is **consumed** when used, so one approval
+cannot reopen a day twice; a second reopening costs a fresh one.
+
+*Ten gates, not nine.* `PRECEDING_DAY_LOCKED` was added. Without it a day
+could be locked while the one before it was still open, which would make
+figures final whose own inputs could still move. It counts business days, so a
+Monday does not wait for Sunday, and it passes for the first day ever closed.
+
+*Each gate runs in its own savepoint.* Found while building the WE-8 suite:
+the draft gate queried columns that do not exist on `transaction_drafts`
+(`state`, not `status`, and no `trade_date` — a draft's dates live inside its
+jsonb payload), and the resulting SQL error aborted the enclosing transaction,
+so every later gate reported "current transaction is aborted" instead of its
+own answer. The query is fixed, and `runGate` now wraps each check in a
+savepoint: one bad query cannot cost the whole checklist, and a check that
+could not be made is reported as a failure, which is the right reading.
+
+*Gate severities live in code, not in a table.* Unlike a threshold — which
+moves, and is data — whether an open reconciliation break should stop a day
+being closed is a structural decision about what the lock means. Softening one
+is a code change with a review, not a row somebody can edit at 18:29.
+
+*Mandate rules are scoped and effective-dated, with `mandate_version_id`
+optional.* This repository has no mandate-version table; its versioned mandate
+is `IPSDocument`, and a rule can also come straight from a regulation — the
+related-party cap is Licensing Regs 2025 reg 39 and belongs to no IPS
+document. The scopes all apply **at once**, unlike the fee terms where the
+most specific wins: a portfolio with its own equity cap is still subject to
+the firm's related-party cap, and resolving to one would quietly drop the
+other. Where a rule restates a Board limit it carries `limit_code` and reads
+the figure from `risk_appetite` rather than copying it.
+
+*`pg_advisory_xact_lock` on the date, not a serialisable transaction.* The
+specification's `withSerializable` would make two people closing two
+*different* days contend with each other. The advisory lock is keyed on the
+date, is released by Postgres at commit or rollback, and so cannot leave a
+date permanently unclosable if a session dies.
+
+The write guard is the part worth pointing at. `trg_lines_day_lock` is a
+BEFORE INSERT trigger on `transaction_lines` that raises `E_DAY_LOCKED` for
+any line dated on or before the latest locked day — asserted in the WE-8 suite
+by a direct `INSERT` with the service bypassed entirely, which is the only
+test that proves the lock is a property of the database rather than a habit of
+the application. `assertDatesOpen`, the placeholder left in `ledger.go` in
+Sprint 3, now calls through to the service half of the same check so that a
+caller gets a sentence they can act on.
+
 ### Sprint 8 — Pre-trade, hardening and cutover (10 d)
 
 | Task | Days |
