@@ -931,6 +931,19 @@ func registerPortfolioRoutes(r chi.Router) {
 			Post("/", handlers.SaveAssetClassHandler)
 		r.With(auth.RequirePermission(services.PermAssetClassesWrite)).
 			Patch("/{classID}", handlers.SaveAssetClassHandler)
+
+		// Each class's default client/firm split: proposed by one user,
+		// approved by another — the same maker-checker as every other
+		// financial control, gated by the same permission the register
+		// itself is edited under.
+		r.With(auth.RequirePermission(services.PermAssetClassesWrite)).
+			Get("/profit-share", handlers.ListAssetClassProfitSharesHandler)
+		r.With(auth.RequirePermission(services.PermAssetClassesWrite)).
+			Post("/profit-share", handlers.ProposeAssetClassProfitShareHandler)
+		r.With(auth.RequirePermission(services.PermAssetClassesWrite)).
+			Post("/profit-share/{id}/approve", handlers.ApproveAssetClassProfitShareHandler)
+		r.With(auth.RequirePermission(services.PermAssetClassesWrite)).
+			Post("/profit-share/{id}/reject", handlers.RejectAssetClassProfitShareHandler)
 	})
 }
 

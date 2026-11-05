@@ -409,12 +409,20 @@ func encodeShareChanges(changes []PrivateFinancingShareChange) string {
 // the firm's defaults. A percentage outside 0–100 is refused rather than
 // applied: it would otherwise pay a client more than the facility earned, or
 // less than nothing.
-func privateFinancingTermsFor(details models.OrderDetails) PrivateFinancingTerms {
+// configuredClientSharePct is the asset class's own approved default, as of
+// the month this facility started, where one has ever been approved for
+// Private Credit — resolved by the caller, which has the database this
+// calculation itself is kept clear of. Pass nil where none applies, and the
+// firm's hardcoded default stands.
+func privateFinancingTermsFor(details models.OrderDetails, configuredClientSharePct *float64) PrivateFinancingTerms {
 	terms := PrivateFinancingTerms{
 		CustodyFeePct:  DefaultPrivateCreditCustodyFeePct,
 		ClientSharePct: DefaultPrivateFinancingClientSharePct,
 		Frequency:      "Monthly",
 		ProfitBasis:    DefaultPrivateCreditProfitBasis,
+	}
+	if configuredClientSharePct != nil {
+		terms.ClientSharePct = *configuredClientSharePct
 	}
 
 	override := func(key string, target *float64) {
@@ -899,7 +907,8 @@ func PrivateFinancingScheduleFor(orderID, asOf string) (*PrivateFinancingSchedul
 		return nil, err
 	}
 
-	terms := privateFinancingTermsFor(order.Details)
+	configured := configuredClientSharePctFor(order.AssetClass, order.PlacementDate)
+	terms := privateFinancingTermsFor(order.Details, configured)
 	if terms.Repayments <= 0 {
 		return nil, BadRequest(
 			"This facility carries no number of repayments, so there is no schedule to run. Capture it against the facility first.")
@@ -1357,7 +1366,7 @@ func UpdatePrivateFinancingSplit(actor *models.User, orderID string, clientShare
 		return nil, err
 	}
 
-	was := privateFinancingTermsFor(order.Details)
+	was := privateFinancingTermsFor(order.Details, configuredClientSharePctFor(order.AssetClass, order.PlacementDate))
 	changes := make([]PrivateFinancingShareChange, 0, len(was.ShareChanges)+1)
 	for _, change := range was.ShareChanges {
 		if change.EffectiveFrom != month {

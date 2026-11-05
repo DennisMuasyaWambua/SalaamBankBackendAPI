@@ -278,8 +278,18 @@ func defaultProfitScheduleTerms(currency, custodian string) ProfitScheduleTerms 
 // defaults. A percentage outside 0–100 is refused rather than applied: it
 // would otherwise pay a client more than the deposit earned, or less than
 // nothing.
-func termsFor(currency, custodian string, details models.OrderDetails) ProfitScheduleTerms {
+//
+// configuredClientSharePct is the asset class's own approved default, as of
+// the month this placement started, where one has ever been approved for
+// it — resolved by the caller, which has the database this calculation
+// itself is kept clear of. Pass nil where none applies, and the firm's
+// hardcoded default stands.
+func termsFor(currency, custodian string, configuredClientSharePct *float64,
+	details models.OrderDetails) ProfitScheduleTerms {
 	terms := defaultProfitScheduleTerms(currency, custodian)
+	if configuredClientSharePct != nil {
+		terms.ClientSharePct = *configuredClientSharePct
+	}
 	if len(details) == 0 {
 		return terms
 	}
@@ -822,7 +832,8 @@ func scheduleFor(row scheduleOrderRow, names map[string]string, rates map[string
 	}
 
 	details := row.orderDetails()
-	terms := termsFor(row.Currency, row.Custodian, details)
+	configured := configuredClientSharePctFor(row.AssetClass, row.PlacementDate)
+	terms := termsFor(row.Currency, row.Custodian, configured, details)
 	rate := round2(row.PriceRate)
 	months := buildProfitMonths(row.Amount, rate, start, maturity, asOf, terms)
 	months = markPushedMonths(months, row.ProfitReceivedToDate)

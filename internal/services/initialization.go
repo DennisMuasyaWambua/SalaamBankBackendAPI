@@ -72,6 +72,7 @@ var migrationOrder = []any{
 	&models.AmlRiskAssessment{},
 	&models.AmlRiskAssessmentRating{},
 	&models.AssetClass{},
+	&models.AssetClassProfitShare{},
 	&models.IPSDocument{},
 	&models.IPSAllocationRule{},
 	&models.Fund{},
@@ -220,6 +221,8 @@ func SynchronizeDatabase() {
 	// suitability matrix's starting cells.
 	ensurePreTradeSchema()
 	EnsureSuitabilityMatrixSeeded()
+	// A profit-share proposal's status enum, percentage range and month shape.
+	ensureAssetClassProfitShareSchema()
 	backfillPropertyReferences()
 	slog.Info("Migrations applied successfully!")
 }

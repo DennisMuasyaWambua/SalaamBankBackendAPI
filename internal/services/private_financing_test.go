@@ -17,7 +17,7 @@ func exampleFacilityTerms() PrivateFinancingTerms {
 	return privateFinancingTermsFor(models.OrderDetails{
 		detailRepayments:         "12",
 		detailRepaymentFrequency: "Monthly",
-	})
+	}, nil)
 }
 
 func exampleFacility(t *testing.T) []PrivateFinancingRepayment {
@@ -32,7 +32,7 @@ func reducingFacilityTerms() PrivateFinancingTerms {
 		detailRepayments:         "12",
 		detailRepaymentFrequency: "Monthly",
 		detailProfitBasis:        ProfitBasisReducingBalance,
-	})
+	}, nil)
 }
 
 func reducingFacility(t *testing.T) []PrivateFinancingRepayment {
@@ -104,7 +104,7 @@ func TestFacilityTermInYearsImpliesItsRepayments(t *testing.T) {
 	terms := privateFinancingTermsFor(models.OrderDetails{
 		detailFacilityYears:      "4",
 		detailRepaymentFrequency: "Semi-Monthly",
-	})
+	}, nil)
 	if terms.Repayments != 96 {
 		t.Errorf("four years semi-monthly = %d repayments, want 96", terms.Repayments)
 	}
@@ -130,7 +130,7 @@ func TestFacilityAdvanceIsNeitherFinancedNorScheduled(t *testing.T) {
 	terms := privateFinancingTermsFor(models.OrderDetails{
 		detailRepayments: "12",
 		detailAdvance:    "200000",
-	})
+	}, nil)
 	if terms.Advance != 200_000 {
 		t.Fatalf("advance = %.2f, want 200000.00", terms.Advance)
 	}
@@ -242,7 +242,7 @@ func TestFacilityCustodyFeeIsAShareOfProfitEarned(t *testing.T) {
 	own := privateFinancingTermsFor(models.OrderDetails{
 		detailRepayments:    "12",
 		detailCustodyFeePct: "2.5",
-	})
+	}, nil)
 	if own.CustodyFeePct != 2.5 || !own.Overridden {
 		t.Errorf("captured custody fee = %.2f%% (overridden %v), want 2.5%% overridden",
 			own.CustodyFeePct, own.Overridden)
@@ -257,7 +257,7 @@ func TestFacilitySemiMonthlyFallsOnTheTwelfthAndTwentyFourth(t *testing.T) {
 	terms := privateFinancingTermsFor(models.OrderDetails{
 		detailRepayments:         "6",
 		detailRepaymentFrequency: "Semi-Monthly",
-	})
+	}, nil)
 	if terms.PeriodsPerYear != 24 {
 		t.Fatalf("semi-monthly = %d periods a year, want 24", terms.PeriodsPerYear)
 	}
@@ -303,7 +303,7 @@ func TestFacilitySemiMonthlyDaysAreTheFacilitysOwn(t *testing.T) {
 		detailRepayments:         "6",
 		detailRepaymentFrequency: "Semi-Monthly",
 		detailSemiMonthlyDays:    "15,31",
-	})
+	}, nil)
 	if got := terms.SemiMonthlyDays; len(got) != 2 || got[0] != 15 || got[1] != 31 {
 		t.Fatalf("captured semi-monthly days = %v, want [15 31]", got)
 	}
@@ -328,7 +328,7 @@ func TestFacilitySemiMonthlyDaysAreTheFacilitysOwn(t *testing.T) {
 			detailRepayments:         "6",
 			detailRepaymentFrequency: "Semi-Monthly",
 			detailSemiMonthlyDays:    raw,
-		})
+		}, nil)
 		if len(got.SemiMonthlyDays) != 2 || got.SemiMonthlyDays[0] != 12 || got.SemiMonthlyDays[1] != 24 {
 			t.Errorf("days %q were read as %v, want the default [12 24] to stand", raw, got.SemiMonthlyDays)
 		}
@@ -344,7 +344,7 @@ func TestFacilityShareChangeAppliesFromItsMonthAndRestatesNothing(t *testing.T) 
 		detailRepaymentFrequency: "Semi-Monthly",
 		detailClientSharePct:     "30",
 		detailShareChanges:       "2026-02=80",
-	})
+	}, nil)
 	if len(terms.ShareChanges) != 1 || terms.ShareChanges[0].ClientSharePct != 80 {
 		t.Fatalf("share changes = %+v, want one change to 80%%", terms.ShareChanges)
 	}
@@ -395,7 +395,7 @@ func TestFacilityMatchesTheReportingWorkbook(t *testing.T) {
 		detailClientSharePct:     "30",
 		detailShareChanges:       "2026-08=80",
 	}
-	terms := privateFinancingTermsFor(details)
+	terms := privateFinancingTermsFor(details, nil)
 
 	disbursed := "2025-12-01"
 	firstDue, err := facilityFirstDue(models.Order{PlacementDate: &disbursed, Details: details}, terms)
@@ -481,7 +481,7 @@ func TestFacilityYearToDateCountsThisCalendarYearOnly(t *testing.T) {
 		detailRepaymentFrequency: "Semi-Monthly",
 		detailCustodyFeePct:      "1",
 		detailClientSharePct:     "30",
-	})
+	}, nil)
 	// 1,000,000 at 9% over two years is 180,000 of profit over 48
 	// repayments: 3,750 each. The term starts on 12 January 2026, so 2026
 	// carries 24 of them and 2027 the other 24.
@@ -542,7 +542,7 @@ func TestFacilityRollupsAgreeWithTheRepaymentsTheyGroup(t *testing.T) {
 	terms := privateFinancingTermsFor(models.OrderDetails{
 		detailFacilityYears:      "2",
 		detailRepaymentFrequency: "Semi-Monthly",
-	})
+	}, nil)
 	repayments := buildFacilityRepayments(1_000_000, 9, day("2026-01-12"), day("2026-06-30"), terms)
 	if len(repayments) != 48 {
 		t.Fatalf("two years semi-monthly = %d repayments, want 48", len(repayments))
@@ -596,7 +596,7 @@ func TestFacilitySplitIsOverriddenPerFacility(t *testing.T) {
 	terms := privateFinancingTermsFor(models.OrderDetails{
 		detailRepayments:     "12",
 		detailClientSharePct: "45",
-	})
+	}, nil)
 	if !terms.Overridden {
 		t.Error("a facility stating its own split should read as overridden")
 	}
@@ -619,7 +619,7 @@ func TestFacilitySplitRefusesAFigureOutsideZeroToAHundred(t *testing.T) {
 		terms := privateFinancingTermsFor(models.OrderDetails{
 			detailRepayments:     "12",
 			detailClientSharePct: raw,
-		})
+		}, nil)
 		if terms.ClientSharePct != DefaultPrivateFinancingClientSharePct {
 			t.Errorf("split %q was applied as %.2f%%, want the default to stand",
 				raw, terms.ClientSharePct)
@@ -641,7 +641,7 @@ func TestFacilityRepaymentFrequencySetsThePeriod(t *testing.T) {
 	terms := privateFinancingTermsFor(models.OrderDetails{
 		detailRepayments:         "4",
 		detailRepaymentFrequency: "Quarterly",
-	})
+	}, nil)
 	repayments := buildFacilityRepayments(1_200_000, 9, day("2026-03-31"), day("2027-03-31"), terms)
 	if len(repayments) != 4 {
 		t.Fatalf("four quarterly repayments: got %d", len(repayments))
@@ -661,7 +661,7 @@ func TestFacilityRepaymentsStayOnMonthEnd(t *testing.T) {
 	terms := privateFinancingTermsFor(models.OrderDetails{
 		detailRepayments:         "4",
 		detailRepaymentFrequency: "Quarterly",
-	})
+	}, nil)
 	repayments := buildFacilityRepayments(1_200_000, 9, day("2026-03-31"), day("2027-03-31"), terms)
 
 	want := []string{"2026-03-31", "2026-06-30", "2026-09-30", "2026-12-31"}
@@ -673,7 +673,7 @@ func TestFacilityRepaymentsStayOnMonthEnd(t *testing.T) {
 
 	// February is the sharpest case: a 31st clamps to the 28th, or the 29th
 	// in a leap year, and never to 1 March.
-	monthly := privateFinancingTermsFor(models.OrderDetails{detailRepayments: "3"})
+	monthly := privateFinancingTermsFor(models.OrderDetails{detailRepayments: "3"}, nil)
 	leap := buildFacilityRepayments(300_000, 9, day("2028-01-31"), day("2028-12-31"), monthly)
 	if leap[1].DueDate != "2028-02-29" {
 		t.Errorf("leap February = %s, want 2028-02-29", leap[1].DueDate)
@@ -805,7 +805,7 @@ func TestFacilityClassResolvesUnderBothNames(t *testing.T) {
 // must say so rather than quietly producing an empty one that reads as
 // "nothing owed".
 func TestFacilityWithNoRepaymentCountHasNoSchedule(t *testing.T) {
-	terms := privateFinancingTermsFor(models.OrderDetails{})
+	terms := privateFinancingTermsFor(models.OrderDetails{}, nil)
 	if terms.Repayments != 0 {
 		t.Fatalf("no repayments captured should read as 0, got %d", terms.Repayments)
 	}

@@ -179,7 +179,8 @@ func PrivateCreditFacilities(assetClass string, asOf string) (*PrivateCreditBook
 
 	book := &PrivateCreditBook{Facilities: make([]PrivateCreditFacility, 0, len(rows))}
 	for _, row := range rows {
-		facility := privateCreditFacilityFor(row, at)
+		configured := configuredClientSharePctFor(privateCreditAssetClass, row.PlacementDate)
+		facility := privateCreditFacilityFor(row, at, configured)
 		facility.ClientName = names[row.ClientID]
 		facility.PrincipalKES = round2(toUSD(facility.Principal, row.Currency, rates))
 		facility.OutstandingKES = round2(toUSD(facility.Outstanding, row.Currency, rates))
@@ -208,8 +209,8 @@ func PrivateCreditFacilities(assetClass string, asOf string) (*PrivateCreditBook
 // its ticket is real money on the book — with Unscheduled saying what is
 // missing, rather than being dropped out of the section and out of its
 // totals.
-func privateCreditFacilityFor(row privateCreditRow, at time.Time) PrivateCreditFacility {
-	terms := privateFinancingTermsFor(row.Details)
+func privateCreditFacilityFor(row privateCreditRow, at time.Time, configuredClientSharePct *float64) PrivateCreditFacility {
+	terms := privateFinancingTermsFor(row.Details, configuredClientSharePct)
 
 	facility := PrivateCreditFacility{
 		OrderID:               row.OrderID,

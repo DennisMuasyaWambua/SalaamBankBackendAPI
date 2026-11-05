@@ -34,7 +34,7 @@ func awaleRow() privateCreditRow {
 }
 
 func TestUniverseFacilityAgreesWithItsSchedule(t *testing.T) {
-	facility := privateCreditFacilityFor(awaleRow(), day("2026-01-01"))
+	facility := privateCreditFacilityFor(awaleRow(), day("2026-01-01"), nil)
 
 	if facility.Unscheduled != "" {
 		t.Fatalf("facility read as unscheduled: %s", facility.Unscheduled)
@@ -91,7 +91,7 @@ func TestUniverseFacilityExcludesTheAdvance(t *testing.T) {
 	row.Details[detailRepaymentFrequency] = "Monthly"
 	row.Details[detailAdvance] = "200000"
 
-	facility := privateCreditFacilityFor(row, day("2026-01-01"))
+	facility := privateCreditFacilityFor(row, day("2026-01-01"), nil)
 	if facility.Advance != 200_000 || facility.FinancedPrincipal != 1_000_000 {
 		t.Fatalf("advance %.2f leaves %.2f financed, want 200000.00 and 1000000.00",
 			facility.Advance, facility.FinancedPrincipal)
@@ -112,7 +112,7 @@ func TestUniverseListsAFacilityThatWillNotSchedule(t *testing.T) {
 	row := awaleRow()
 	delete(row.Details, detailFacilityYears)
 
-	facility := privateCreditFacilityFor(row, day("2026-01-01"))
+	facility := privateCreditFacilityFor(row, day("2026-01-01"), nil)
 	if facility.Unscheduled == "" {
 		t.Error("a facility with no term and no repayment count should say it has no schedule")
 	}
@@ -131,13 +131,13 @@ func TestUniverseShowsTheSplitInForceNow(t *testing.T) {
 	row := awaleRow()
 	row.Details[detailShareChanges] = "2026-08=80"
 
-	before := privateCreditFacilityFor(row, day("2026-07-31"))
+	before := privateCreditFacilityFor(row, day("2026-07-31"), nil)
 	if before.ClientSharePct != 30 || before.FirmSharePct != 70 {
 		t.Errorf("before the change the split reads %.0f/%.0f, want 30/70",
 			before.ClientSharePct, before.FirmSharePct)
 	}
 
-	after := privateCreditFacilityFor(row, day("2026-08-01"))
+	after := privateCreditFacilityFor(row, day("2026-08-01"), nil)
 	if after.ClientSharePct != 80 || after.FirmSharePct != 20 {
 		t.Errorf("after the change the split reads %.0f/%.0f, want 80/20",
 			after.ClientSharePct, after.FirmSharePct)

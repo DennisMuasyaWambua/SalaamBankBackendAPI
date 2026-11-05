@@ -312,7 +312,7 @@ func TestBuildProfitMonthsRefusesATermThatNeverRuns(t *testing.T) {
 }
 
 func TestTermsForTakesThePlacementsOwnRatesOverTheFirmDefaults(t *testing.T) {
-	terms := termsFor("KES", "", models.OrderDetails{
+	terms := termsFor("KES", "", nil, models.OrderDetails{
 		detailCustodyFeePct:  "0.25",
 		detailClientSharePct: "70",
 		detailDayCount:       "inclusive",
@@ -336,7 +336,7 @@ func TestTermsForTakesThePlacementsOwnRatesOverTheFirmDefaults(t *testing.T) {
 }
 
 func TestTermsForIgnoresAFigureItCannotUse(t *testing.T) {
-	terms := termsFor("KES", "", models.OrderDetails{
+	terms := termsFor("KES", "", nil, models.OrderDetails{
 		detailClientSharePct:    "one hundred and ten",
 		detailWithholdingTaxPct: "160",
 		detailCustodyFeePct:     "",
