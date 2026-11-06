@@ -185,22 +185,20 @@ func TestBalanceSheetIdentityHoldsAcrossGroupings(t *testing.T) {
 	}
 }
 
-func clientPtr(id string) *string { return &id }
-
-// The "of which" line of the P&L: name every client who was credited profit
-// in the period, and how much — summed across however many PROFIT postings
-// they had, largest client first. A posting with no client (a house
+// The "of which" line of the P&L: name every client who earned profit in
+// the period, and how much — summed across however many placements they
+// held, largest client first. An order attributed to no client (a house
 // journal) is left out rather than shown under a blank name.
-func TestShareProfitByClientNamesEachClientAndTheirAmount(t *testing.T) {
-	transactions := []models.Transaction{
-		{ClientID: clientPtr("rayan"), BaseAmount: 500},
-		{ClientID: clientPtr("taaj"), BaseAmount: 1200},
-		{ClientID: clientPtr("rayan"), BaseAmount: 300}, // a second posting for the same client
-		{ClientID: nil, BaseAmount: 999},                // a house journal — no client to credit
+func TestShareClientProfitNamesEachClientAndTheirAmount(t *testing.T) {
+	earned := map[string]*assetProfit{
+		"order-1": {clientID: "rayan", gross: 1000, expenses: 500}, // client share 500
+		"order-2": {clientID: "taaj", gross: 2000, expenses: 800},  // client share 1200
+		"order-3": {clientID: "rayan", gross: 600, expenses: 300},  // a second placement for the same client, +300
+		"order-4": {clientID: "", gross: 999, expenses: 0},         // a house journal — no client to credit
 	}
 	names := map[string]string{"rayan": "Rayan", "taaj": "Taaj"}
 
-	shares := shareProfitByClient(transactions, names)
+	shares := shareClientProfit(earned, names)
 
 	if len(shares) != 2 {
 		t.Fatalf("shares = %+v, want exactly 2 clients (the house journal excluded)", shares)
@@ -213,9 +211,9 @@ func TestShareProfitByClientNamesEachClientAndTheirAmount(t *testing.T) {
 	}
 }
 
-func TestShareProfitByClientNamesAnUnknownClientRatherThanDropIt(t *testing.T) {
-	transactions := []models.Transaction{{ClientID: clientPtr("ghost"), BaseAmount: 50}}
-	shares := shareProfitByClient(transactions, map[string]string{})
+func TestShareClientProfitNamesAnUnknownClientRatherThanDropIt(t *testing.T) {
+	earned := map[string]*assetProfit{"order-1": {clientID: "ghost", gross: 50, expenses: 0}}
+	shares := shareClientProfit(earned, map[string]string{})
 	if len(shares) != 1 || shares[0].ClientName != "" {
 		t.Fatalf("shares = %+v, want one row for the unresolved client, name blank rather than dropped", shares)
 	}

@@ -952,12 +952,24 @@ type ClientProfitShare struct {
 	Amount     float64 `json:"amount"`
 }
 
-// clientProfitShares sums posted PROFIT transactions per client over the
-// period. It approximates ProfitToClients rather than splitting it exactly:
-// direct expenses (property transfer taxes, write-offs) are booked at firm
-// level, not against a specific client's PROFIT postings.
+// clientProfitShares is each client's share of PROFIT TO CLIENTS for the
+// period, read the same way a client's own period statement reads it — off
+// the accrual legs themselves (see attributeAssetProfit), not off a posted
+// PROFIT transaction. Nothing in this system ever creates one: TxnTypeProfit
+// is wired into the control formula and the chart of accounts, but no
+// accrual or distribution path posts a transaction of that type — a
+// client's entitlement lives only as the figure the accrual arithmetic
+// comes to. Reading that same figure here is what keeps this line from
+// ever disagreeing with what the client's own statement says they are
+// owed; direct expenses (property transfer taxes, write-offs) are still
+// booked at firm level, not against a specific client, so PROFIT TO
+// CLIENTS above and the sum of these shares can differ by that much.
 func clientProfitShares(from, to string) ([]ClientProfitShare, error) {
-	transactions, err := postedTransactions(TransactionFilters{Type: models.TxnTypeProfit, From: from, To: to})
+	transactions, err := postedTransactions(TransactionFilters{From: from, To: to})
+	if err != nil {
+		return nil, err
+	}
+	accounts, err := accountLookup()
 	if err != nil {
 		return nil, err
 	}
@@ -965,25 +977,31 @@ func clientProfitShares(from, to string) ([]ClientProfitShare, error) {
 	if err != nil {
 		return nil, err
 	}
-	return shareProfitByClient(transactions, names), nil
+
+	earned := map[string]*assetProfit{}
+	for _, transaction := range transactions {
+		attributeAssetProfit(earned, transaction, accounts)
+	}
+	return shareClientProfit(earned, names), nil
 }
 
-// shareProfitByClient sums a set of PROFIT transactions per client and sorts
-// the result largest first — the "of which" line of the P&L. A transaction
-// with no client (a house journal has none) is skipped rather than shown
-// under a blank name.
-func shareProfitByClient(transactions []models.Transaction, names map[string]string) []ClientProfitShare {
+// shareClientProfit sums each order's client share (gross less every
+// expense debited against it, the firm's own share included — see
+// assetProfit) by the client it was earned for, largest first: the "of
+// which" line of the P&L. An order attributed to no client (a house
+// journal has none) is skipped rather than shown under a blank name.
+func shareClientProfit(earned map[string]*assetProfit, names map[string]string) []ClientProfitShare {
 	totals := make(map[string]float64)
-	order := make([]string, 0, len(transactions))
-	for _, transaction := range transactions {
-		if transaction.ClientID == nil {
+	order := make([]string, 0, len(earned))
+	for _, entry := range earned {
+		id := strings.TrimSpace(entry.clientID)
+		if id == "" {
 			continue
 		}
-		id := *transaction.ClientID
 		if _, seen := totals[id]; !seen {
 			order = append(order, id)
 		}
-		totals[id] += transaction.BaseAmount
+		totals[id] += entry.gross - entry.expenses
 	}
 
 	shares := make([]ClientProfitShare, 0, len(order))
