@@ -154,6 +154,7 @@ func registerAccountingRoutes(r chi.Router) {
 		r.With(read).Get("/client-funds", handlers.FundsLedgerHandler)
 		r.With(read).Get("/statement", handlers.ClientStatementHandler)
 		r.With(read).Get("/statement/periods", handlers.ClientPeriodStatementHandler)
+		r.With(read).Get("/balance-breakdown", handlers.BalanceBreakdownHandler)
 		r.With(read).Get("/firm-statement", handlers.FirmStatementHandler)
 		r.With(read).Get("/comparison", handlers.PeriodComparisonHandler)
 		r.With(read).Get("/drilldown", handlers.DrilldownHandler)

@@ -332,6 +332,22 @@ func ClientPeriodStatementHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, statement)
 }
 
+// BalanceBreakdownHandler GET /api/accounting/balance-breakdown?client_id=&portfolio_id=&as_of=
+// How a client-funds balance as of one date was arrived at — the same
+// control formula the period statement's Opening and Closing settle on,
+// with the profit line opened out to the placements that earned it.
+func BalanceBreakdownHandler(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+
+	breakdown, err := services.BuildClientBalanceBreakdown(
+		query.Get("client_id"), query.Get("portfolio_id"), query.Get("as_of"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, breakdown)
+}
+
 // FirmStatementHandler GET /api/accounting/firm-statement?from=&to=&period=
 func FirmStatementHandler(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()

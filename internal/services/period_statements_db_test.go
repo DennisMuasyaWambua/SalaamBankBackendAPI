@@ -91,6 +91,21 @@ func TestPeriodStatementsAgainstDB(t *testing.T) {
 		show("drilldown on that placement", drill, err)
 	}
 
+	// The balance breakdown is the same arithmetic the statement's own
+	// Opening settles on, read for its own sake — so the two can never
+	// disagree, which is exactly what let the client-statement drill-down
+	// bug through: the generic ledger drill-down had no way to reconstruct
+	// this figure at all.
+	breakdown, err := BuildClientBalanceBreakdown("", "", "2024-12-31")
+	if err != nil {
+		t.Fatalf("balance breakdown: %v", err)
+	}
+	if diff := breakdown.Movement - client.Opening; diff > 0.01 || diff < -0.01 {
+		t.Errorf("balance breakdown settles at %.2f, statement opening says %.2f",
+			breakdown.Movement, client.Opening)
+	}
+	show("balance breakdown", breakdown, nil)
+
 	trial, err := BuildTrialBalance("", "2026-12-31")
 	if err != nil {
 		t.Fatalf("trial balance: %v", err)

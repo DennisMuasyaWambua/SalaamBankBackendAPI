@@ -544,6 +544,120 @@ func BuildClientPeriodStatement(clientID, portfolioID, from, to, period string) 
 	return statement, nil
 }
 
+// BalanceBreakdown is how a client-funds balance as of one date was arrived
+// at — the same control formula a statement's Opening and Closing settle on
+// (see settleMovement), with the profit line opened out to the placements
+// that earned it. There is no single ledger account this balance reads off:
+// a client's trust-funds account captures receipts, investments, fees,
+// withdrawals and transfers, but the profit folded in here is recognised
+// against the income and expense accounts the accrual posts to, long before
+// any of it is swept into trust funds — so the breakdown is computed the
+// same way the statement computes it, not read off one account's movements.
+type BalanceBreakdown struct {
+	AsOf        string `json:"as_of"`
+	ClientID    string `json:"client_id"`
+	ClientName  string `json:"client_name"`
+	PortfolioID string `json:"portfolio_id"`
+	Currency    string `json:"currency"`
+	PeriodMovements
+	// The profit line above, opened out: by asset class, and by the
+	// placement that earned it — gross profit less tax, custody fee and
+	// SIBK's own share, which is exactly what totalClientShare below adds
+	// back up to.
+	AssetClasses []AssetClassProfit `json:"asset_classes"`
+	Assets       []AssetProfitLine  `json:"assets"`
+}
+
+// BuildClientBalanceBreakdown is the exact arithmetic
+// BuildClientPeriodStatement settles its Opening and Closing balances on
+// (everything posted on or before asOf), read for its own sake rather than
+// collapsed into a single number — so a figure on the statement can always
+// be opened to see what it is the sum of. Pass an empty client id for the
+// whole book.
+func BuildClientBalanceBreakdown(clientID, portfolioID, asOf string) (*BalanceBreakdown, error) {
+	asOf = normaliseDate(strings.TrimSpace(asOf))
+	if asOf == "" {
+		return nil, BadRequest("as_of is required")
+	}
+
+	clientNames, err := clientNameLookup()
+	if err != nil {
+		return nil, err
+	}
+	clientID = strings.TrimSpace(clientID)
+	name := ""
+	if clientID != "" {
+		known := false
+		if name, known = clientNames[clientID]; !known {
+			return nil, NotFound("Client not found")
+		}
+	}
+
+	transactions, err := postedTransactions(TransactionFilters{
+		ClientID:    clientID,
+		PortfolioID: portfolioID,
+		To:          asOf,
+	})
+	if err != nil {
+		return nil, err
+	}
+	accounts, err := accountLookup()
+	if err != nil {
+		return nil, err
+	}
+	portfolioNames, err := portfolioNameLookup()
+	if err != nil {
+		return nil, err
+	}
+
+	var movements PeriodMovements
+	earned := map[string]*assetProfit{}
+	for _, transaction := range transactions {
+		for _, movement := range fundsMovements(transaction) {
+			if portfolioID != "" && movement.portfolioID != portfolioID {
+				continue
+			}
+			switch transaction.TxnType {
+			case models.TxnTypeReceipt:
+				movements.Receipts += transaction.BaseAmount
+			case models.TxnTypeInvestment:
+				movements.Investments += transaction.BaseAmount
+			case models.TxnTypeProfit:
+				movements.ProfitAllocated += transaction.BaseAmount
+			case models.TxnTypeFee:
+				movements.Fees += transaction.BaseAmount
+			case models.TxnTypeWithdrawal:
+				movements.Withdrawals += transaction.BaseAmount
+			case models.TxnTypeTransfer:
+				movements.Transfers += movement.signedAmount
+			}
+		}
+		attributeAssetProfit(earned, transaction, accounts)
+	}
+
+	orderIDs := make([]string, 0, len(earned))
+	for orderID := range earned {
+		orderIDs = append(orderIDs, orderID)
+	}
+	labels, err := orderLabelLookup(orderIDs)
+	if err != nil {
+		return nil, err
+	}
+
+	assets := assetProfitLines(earned, labels, clientNames, portfolioNames)
+	movements.ProfitEarned = totalClientShare(assets)
+	movements = roundMovements(movements)
+	settleMovement(&movements)
+
+	return &BalanceBreakdown{
+		AsOf: asOf, ClientID: clientID, ClientName: name, PortfolioID: portfolioID,
+		Currency:        baseCurrency,
+		PeriodMovements: movements,
+		AssetClasses:    assetClassProfit(assets),
+		Assets:          assets,
+	}, nil
+}
+
 func addMovements(into *PeriodMovements, from PeriodMovements) {
 	into.Receipts += from.Receipts
 	into.Investments += from.Investments
