@@ -1216,6 +1216,17 @@ func registerOrderRoutes(r chi.Router) {
 		// it out — the same authority as the two above.
 		r.With(auth.RequirePermission(services.PermOrdersCreate)).
 			Post("/{orderID}/push-profit", handlers.PushFixedDepositProfitHandler)
+		// A sukuk's own equivalent: collecting a coupon as it falls due,
+		// one at a time or the whole backlog in one go.
+		r.With(auth.RequirePermission(services.PermOrdersCreate)).
+			Post("/{orderID}/collect-coupon", handlers.CollectSukukCouponHandler)
+		r.With(auth.RequirePermission(services.PermOrdersCreate)).
+			Post("/{orderID}/collect-all-coupons", handlers.CollectAllSukukCouponsHandler)
+		// A special fund's own equivalent: recording whatever the fund
+		// manager actually distributed — there is no schedule to push
+		// against, only the advice. See RecordSpecialFundDistribution.
+		r.With(auth.RequirePermission(services.PermOrdersCreate)).
+			Post("/{orderID}/special-fund-distribution", handlers.RecordSpecialFundDistributionHandler)
 		// The same three moves over a financing facility's life: collecting a
 		// repayment as it falls due, closing the facility out once it is
 		// settled early or written off, and renegotiating how its profit
@@ -1246,6 +1257,10 @@ func registerOrderRoutes(r chi.Router) {
 		// whoever may read the blotter may read it.
 		r.With(auth.RequirePermission(services.PermOrdersRead)).
 			Get("/{orderID}/profit-schedule", handlers.FixedDepositProfitScheduleHandler)
+		// A sukuk's own equivalent: the coupon calendar, what each date
+		// pays, and which of them have already been collected.
+		r.With(auth.RequirePermission(services.PermOrdersRead)).
+			Get("/{orderID}/coupon-schedule", handlers.SukukCouponScheduleHandler)
 		// A facility's own equivalent: what it amortises on, period by period.
 		r.With(auth.RequirePermission(services.PermOrdersRead)).
 			Get("/{orderID}/repayment-schedule", handlers.PrivateFinancingScheduleHandler)

@@ -186,6 +186,84 @@ func PushFixedDepositProfitHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, result)
 }
 
+// SukukCouponScheduleHandler is one sukuk's coupon calendar — what each
+// coupon date pays, and which of them have already been collected.
+// GET /api/orders/{orderID}/coupon-schedule?as_of=YYYY-MM-DD
+func SukukCouponScheduleHandler(w http.ResponseWriter, r *http.Request) {
+	schedule, err := services.SukukCouponScheduleFor(
+		chi.URLParam(r, "orderID"), r.URL.Query().Get("as_of"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, schedule)
+}
+
+// CollectSukukCouponHandler collects exactly the next coupon that has
+// elapsed unpushed — the desk's own move over an open sukuk, the same
+// shape as a fixed deposit's push-profit.
+// POST /api/orders/{orderID}/collect-coupon
+func CollectSukukCouponHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	result, err := services.CollectSukukCoupon(actor, chi.URLParam(r, "orderID"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+// CollectAllSukukCouponsHandler pushes everything a sukuk has left
+// unpushed in one go — used when a holding is closing out or catching up a
+// backlog, the same use a fixed deposit's own liquidation push serves.
+// POST /api/orders/{orderID}/collect-all-coupons
+func CollectAllSukukCouponsHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	result, err := services.CollectAllSukukCoupons(actor, chi.URLParam(r, "orderID"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+// RecordSpecialFundDistributionHandler posts one special fund distribution
+// — the income it recognises, the tax and custody fee carved off it, and
+// the firm's own share, divided the same way every other asset class's
+// profit is. The amount comes from the advice, not a formula: see
+// services.RecordSpecialFundDistribution.
+// POST /api/orders/{orderID}/special-fund-distribution
+func RecordSpecialFundDistributionHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	var input services.RecordSpecialFundDistributionInput
+	if err := decode(r, &input); err != nil {
+		writeError(w, err)
+		return
+	}
+
+	result, err := services.RecordSpecialFundDistribution(actor, chi.URLParam(r, "orderID"), input)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, result)
+}
+
 // PrivateFinancingScheduleHandler is one facility's repayment schedule —
 // what it amortises on, and what has already been collected against it.
 // GET /api/orders/{orderID}/repayment-schedule?as_of=YYYY-MM-DD
