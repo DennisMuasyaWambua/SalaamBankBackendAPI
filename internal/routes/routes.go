@@ -272,6 +272,11 @@ func registerLedgerRoutes(r chi.Router) {
 			r.With(post).Post("/run", handlers.RunProfitAccrualHandler)
 		})
 		r.With(post).Post("/distributions", handlers.DistributeProfitHandler)
+		// One placement's reach-back, where its profit was already collected
+		// into cash without ever being accrued — see
+		// services.BackfillMissingFixedDepositAccrual.
+		r.With(post).
+			Post("/fixed-deposits/{orderID}/backfill-accrual", handlers.BackfillFixedDepositAccrualHandler)
 
 		// The cutover gate. Read-only by design: a comparison must not be
 		// able to be the thing that broke what it was measuring.

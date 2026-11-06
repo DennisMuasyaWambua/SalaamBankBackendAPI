@@ -12,6 +12,8 @@ import (
 
 	"fundmanagementbackend/internal/models"
 	"fundmanagementbackend/internal/services"
+
+	"github.com/go-chi/chi/v5"
 )
 
 // RunProfitAccrualHandler POST /api/ledger/accruals/run
@@ -97,4 +99,44 @@ func DistributeProfitHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, posted)
+}
+
+// BackfillFixedDepositAccrualHandler POST /api/accounting/fixed-deposits/{orderID}/backfill-accrual
+//
+// One placement's reach-back: the accrual behind profit it has already had
+// collected into cash without one — see
+// services.BackfillMissingFixedDepositAccrual. Reports rather than posts
+// unless the body says commit, and committing needs a named second
+// signature, the same as every other posting in this file.
+func BackfillFixedDepositAccrualHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	var input struct {
+		CheckerUserID int64 `json:"checker_user_id"`
+		Commit        bool  `json:"commit"`
+	}
+	if err := decode(r, &input); err != nil {
+		writeError(w, err)
+		return
+	}
+
+	var checker *models.User
+	if input.Commit {
+		if checker, err = services.LedgerChecker(input.CheckerUserID, actor); err != nil {
+			writeError(w, err)
+			return
+		}
+	}
+
+	result, err := services.BackfillMissingFixedDepositAccrual(
+		actor, checker, chi.URLParam(r, "orderID"), input.Commit)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
 }
