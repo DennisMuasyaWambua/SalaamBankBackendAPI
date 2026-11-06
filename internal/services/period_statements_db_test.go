@@ -5,6 +5,8 @@ import (
 	"os"
 	"testing"
 
+	"fundmanagementbackend/internal/models"
+
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
@@ -48,7 +50,10 @@ func TestPeriodStatementsAgainstDB(t *testing.T) {
 	show("comparison", comparison, err)
 
 	firm, err := BuildFirmStatement("2025-01-01", "2026-12-31", "quarterly")
-	show("firm statement", firm, err)
+	if err != nil {
+		t.Fatalf("firm statement: %v", err)
+	}
+	show("firm statement", firm, nil)
 
 	client, err := BuildClientPeriodStatement("", "", "2025-01-01", "2026-12-31", "quarterly")
 	if err != nil {
@@ -105,6 +110,30 @@ func TestPeriodStatementsAgainstDB(t *testing.T) {
 			breakdown.Movement, client.Opening)
 	}
 	show("balance breakdown", breakdown, nil)
+
+	// A drill-down's own total has to come to the figure it was opened from.
+	// Net cannot say so on a payable — debits less credits states the
+	// negative of what the firm is owed — which is why Movement is signed
+	// the way the account reads.
+	firmBalance, err := BuildDrilldown(DrilldownFilters{Account: AccFeePayableSIBK, To: "2026-12-31"})
+	if err != nil {
+		t.Fatalf("firm balance drilldown: %v", err)
+	}
+	if diff := firmBalance.Movement - firm.Closing; diff > 0.01 || diff < -0.01 {
+		t.Errorf("drilldown on %s moves %.2f, the firm statement closes on %.2f",
+			AccFeePayableSIBK, firmBalance.Movement, firm.Closing)
+	}
+
+	firmEarned, err := BuildDrilldown(DrilldownFilters{
+		Account: AccFeePayableSIBK, Side: models.SideCredit, From: "2025-01-01", To: "2026-12-31",
+	})
+	if err != nil {
+		t.Fatalf("firm earned drilldown: %v", err)
+	}
+	if diff := firmEarned.Movement - firm.TotalEarned; diff > 0.01 || diff < -0.01 {
+		t.Errorf("drilldown credits %.2f to the firm, the firm statement earned %.2f",
+			firmEarned.Movement, firm.TotalEarned)
+	}
 
 	trial, err := BuildTrialBalance("", "2026-12-31")
 	if err != nil {

@@ -1165,8 +1165,65 @@ type Drilldown struct {
 	Entries     []DrilldownEntry `json:"entries"`
 	TotalDebit  float64          `json:"total_debit"`
 	TotalCredit float64          `json:"total_credit"`
-	Net         float64          `json:"net"`
-	Count       int              `json:"count"`
+	// Debits less credits — the trial balance's own convention, which is
+	// what an account's row there states. It is nought whenever both legs of
+	// every transaction are listed, which is most of the time: see Movement
+	// for the figure the list actually comes to.
+	Net float64 `json:"net"`
+	// What the postings listed add up to, and what to call it. Which of the
+	// totals above that is depends on how the list was narrowed, and taking
+	// the wrong one is how a drill-down comes to quote a number the figure
+	// it was opened from never claimed. See movementOf.
+	Movement      float64 `json:"movement"`
+	MovementLabel string  `json:"movement_label"`
+	Count         int     `json:"count"`
+}
+
+// movementOf is the figure a drill-down's own postings come to:
+//
+//	one side only — that side's total, every listed leg being posted to it
+//	one account   — the account's own movement, signed the way the account
+//	                reads: a payable grows on the credit side, an asset on
+//	                the debit, so a liability statement is never quoted the
+//	                negative of what it is owed
+//	neither       — both legs of every transaction are listed, so the two
+//	                totals are the same figure and either states what was
+//	                posted; netting them is nought and says nothing
+func movementOf(drilldown *Drilldown, account models.LedgerAccount) (float64, string) {
+	switch drilldown.Side {
+	case models.SideDebit:
+		return drilldown.TotalDebit, "Total debited"
+	case models.SideCredit:
+		return drilldown.TotalCredit, "Total credited"
+	}
+	if strings.TrimSpace(drilldown.Account) == "" {
+		return drilldown.TotalDebit, "Total posted"
+	}
+
+	label := "Movement on " + drilldown.Account
+	if creditNormal(account) {
+		return round2(drilldown.TotalCredit - drilldown.TotalDebit), label
+	}
+	return drilldown.Net, label
+}
+
+// creditNormal reports whether an account's balance grows on the credit
+// side. The chart states it outright; an account added without that stated
+// falls back on what its type implies, which is the same answer everywhere
+// the chart does state it.
+func creditNormal(account models.LedgerAccount) bool {
+	switch strings.ToUpper(strings.TrimSpace(account.NormalBalance)) {
+	case models.NormalBalanceCredit:
+		return true
+	case models.NormalBalanceDebit:
+		return false
+	}
+	switch account.Type {
+	case models.AccountLiability, models.AccountEquity, models.AccountIncome:
+		return true
+	default:
+		return false
+	}
 }
 
 // maxDrilldownEntries caps one answer, so drilling into a control account
@@ -1327,6 +1384,8 @@ func BuildDrilldown(filters DrilldownFilters) (*Drilldown, error) {
 	drilldown.TotalDebit = round2(drilldown.TotalDebit)
 	drilldown.TotalCredit = round2(drilldown.TotalCredit)
 	drilldown.Net = round2(drilldown.TotalDebit - drilldown.TotalCredit)
+	drilldown.Movement, drilldown.MovementLabel =
+		movementOf(drilldown, accounts[strings.TrimSpace(filters.Account)])
 	drilldown.Count = len(drilldown.Entries)
 	return drilldown, nil
 }
