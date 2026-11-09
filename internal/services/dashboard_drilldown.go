@@ -202,7 +202,12 @@ func dashboardPropertyLines(book *bookAUM, meta map[string]dashboardPortfolioMet
 	var total float64
 	for _, property := range properties {
 		portfolioID := ""
-		info := dashboardPortfolioMeta{}
+		// A property that names no portfolio still has to land under some
+		// custodian bucket, the same "Unassigned" one a portfolio with no
+		// custodian falls into (see BuildDashboardSummary), or it vanishes
+		// from every custodian-grouped view while still counting toward
+		// TotalAUM.
+		info := dashboardPortfolioMeta{Custodian: "Unassigned"}
 		if property.PortfolioID != nil {
 			portfolioID = *property.PortfolioID
 			info = meta[portfolioID]
@@ -346,6 +351,30 @@ func dashboardCustodianDrilldown(book *bookAUM, meta map[string]dashboardPortfol
 			Custodian: info.Custodian, Currency: info.Currency, AmountUSD: amountUSD,
 		})
 	}
+
+	// Property is never placed through an order, so it is absent from
+	// meta/book.ByPortfolio above — but it joins this custodian's AUM in
+	// BuildDashboardSummary too, and has to join its drilldown the same way
+	// or the total shown here would fall short of the card it explains.
+	propertyLines, _, _, err := dashboardPropertyLines(book, meta)
+	if err != nil {
+		return nil, err
+	}
+	for _, line := range propertyLines {
+		rowKey := "name:" + line.Custodian
+		if portfolioID := line.PortfolioID; portfolioID != "" {
+			if info, ok := meta[portfolioID]; ok && info.CustodianID != "" {
+				rowKey = info.CustodianID
+			}
+		}
+		if rowKey != key {
+			continue
+		}
+		custodianLabel = line.Custodian
+		total += line.AmountUSD
+		lines = append(lines, line)
+	}
+
 	sortDashboardLines(lines)
 
 	label := "Every portfolio held with this custodian, converted to USD at today's published rate."

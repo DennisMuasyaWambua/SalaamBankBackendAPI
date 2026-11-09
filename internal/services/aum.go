@@ -346,6 +346,41 @@ func custodianCashBalances() ([]CustodianCashBalance, error) {
 	return balances, nil
 }
 
+// propertyAUMByPortfolio is every registered property's value, converted to
+// USD at its own currency's published rate and bucketed by the portfolio
+// that funded it — "" for a property that names none. TotalAUM, the
+// property allocation slice and the AUM-by-custodian breakdown all fold
+// this in (see BuildDashboardSummary), so the three agree with each other
+// and with dashboardPropertyLines, which does the same per-property
+// conversion for line-level detail.
+//
+// Summing acquisition_value straight in SQL, the way BuildPropertySummary
+// does for its own KPI card, silently adds different currencies together
+// once more than one property is on the register in a non-base currency;
+// this converts each one first, the same as every other AUM figure in the
+// app.
+func propertyAUMByPortfolio(rates map[string]float64) (total float64, byPortfolio map[string]float64, err error) {
+	var properties []models.Property
+	if err := DB.Find(&properties).Error; err != nil {
+		return 0, nil, err
+	}
+	byPortfolio = make(map[string]float64, len(properties))
+	for _, property := range properties {
+		currency := strings.ToUpper(strings.TrimSpace(property.Currency))
+		if currency == "" {
+			currency = baseCurrency
+		}
+		amountUSD := round2(toUSD(property.AcquisitionValue, currency, rates))
+		total += amountUSD
+		portfolioID := ""
+		if property.PortfolioID != nil {
+			portfolioID = *property.PortfolioID
+		}
+		byPortfolio[portfolioID] += amountUSD
+	}
+	return round2(total), byPortfolio, nil
+}
+
 // assetClassTotals sums rows by asset class, in USD, ordered largest first —
 // the book-wide split when rows cover every portfolio, or one portfolio's
 // own split when they have already been narrowed to it.

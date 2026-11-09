@@ -126,29 +126,34 @@ func BuildDashboardSummary() (*DashboardSummary, error) {
 	// page, under whichever name the class is actually registered as, and
 	// it joins TotalAUM too so the allocation shares — and the
 	// "Unallocated" residual below them — still add up to the whole book.
+	// It also has to join AUMByCustodian below for the same reason, or that
+	// card's rows stop summing to TotalAUM the moment a property is on the
+	// register.
 	//
 	// Carried at what was paid for it, not today's valuation: every other
 	// slice here is approved orders at their placed amount, so property's
-	// slice is its own placed amount — the sum of each property's own
-	// acquisition_value — for the same reason a bond's slice is its face
-	// value and not a mark-to-market price.
+	// slice is its own placed amount — each property's own acquisition_value,
+	// converted to USD like everything else — for the same reason a bond's
+	// slice is its face value and not a mark-to-market price.
 	classes, err := ListAssetClasses(false)
 	if err != nil {
 		return nil, err
 	}
+	var propertyByPortfolio map[string]float64
 	for _, class := range classes {
 		if !isPropertyAssetClass(class.Name) {
 			continue
 		}
-		propertySummary, err := BuildPropertySummary()
+		propertyTotal, byPortfolio, err := propertyAUMByPortfolio(book.Rates)
 		if err != nil {
 			return nil, err
 		}
-		if propertySummary.AcquisitionValue > 0 {
-			summary.TotalAUM += propertySummary.AcquisitionValue
+		propertyByPortfolio = byPortfolio
+		if propertyTotal > 0 {
+			summary.TotalAUM += propertyTotal
 			summary.Allocation = append(summary.Allocation, AllocationSlice{
 				AssetClass: class.Name,
-				Amount:     propertySummary.AcquisitionValue,
+				Amount:     propertyTotal,
 			})
 		}
 		break
@@ -195,6 +200,21 @@ func BuildDashboardSummary() (*DashboardSummary, error) {
 		}
 		entry.Portfolios++
 		entry.AUM += book.ByPortfolio[row.PortfolioID]
+		entry.AUM += propertyByPortfolio[row.PortfolioID]
+	}
+	// A property that names no portfolio is still part of TotalAUM (see
+	// above), so it needs a home here too, or the custodian cards would
+	// fall short of the total by exactly that amount. It joins the same
+	// "Unassigned" bucket a portfolio with no custodian falls into.
+	if amount := propertyByPortfolio[""]; amount != 0 {
+		key := "\x00Unassigned"
+		entry, seen := custodianTotals[key]
+		if !seen {
+			entry = &CustodianAUM{Custodian: "Unassigned"}
+			custodianTotals[key] = entry
+			custodianOrder = append(custodianOrder, key)
+		}
+		entry.AUM += amount
 	}
 	for _, key := range custodianOrder {
 		entry := custodianTotals[key]
