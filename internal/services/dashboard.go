@@ -47,7 +47,12 @@ type ProfitTrend struct {
 }
 
 type DashboardSummary struct {
-	TotalAUM         float64           `json:"total_aum"`
+	TotalAUM float64 `json:"total_aum"`
+	// PlacementAmount is what clients have actually placed — every
+	// portfolio's own placement_amount, converted to USD — before property
+	// is folded in below. TotalAUM is this plus property's acquisition
+	// value; the two agree exactly where no property is registered.
+	PlacementAmount  float64           `json:"placement_amount"`
 	CashBalance      float64           `json:"cash_balance"`
 	InvestedAmount   float64           `json:"invested_amount"`
 	ClientCount      int64             `json:"client_count"`
@@ -88,6 +93,7 @@ func BuildDashboardSummary() (*DashboardSummary, error) {
 		return nil, err
 	}
 	summary.TotalAUM = book.Total()
+	summary.PlacementAmount = summary.TotalAUM
 	summary.InvestedAmount = book.Invested
 	summary.CashBalance = book.Cash
 
