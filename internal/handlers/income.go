@@ -140,3 +140,54 @@ func BackfillFixedDepositAccrualHandler(w http.ResponseWriter, r *http.Request) 
 	}
 	writeJSON(w, http.StatusOK, result)
 }
+
+// ExpectedIncomeCalendarHandler GET /api/ledger/expected-income
+//
+// When the book's profit is next due, by asset class and by month. Narrowed
+// by ?from= &to= &event_type= &asset_class= &portfolio_id=, and showing only
+// what is still expected unless ?include_settled=true.
+func ExpectedIncomeCalendarHandler(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	calendar, err := services.BuildExpectedIncomeCalendar(services.ExpectedIncomeQuery{
+		From:           query.Get("from"),
+		To:             query.Get("to"),
+		EventType:      query.Get("event_type"),
+		AssetClass:     query.Get("asset_class"),
+		PortfolioID:    query.Get("portfolio_id"),
+		IncludeSettled: query.Get("include_settled") == "true",
+	})
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, calendar)
+}
+
+// RebuildExpectedIncomeHandler POST /api/ledger/expected-income/rebuild
+//
+// Re-derives the forecast from each placement's own schedule. It writes a
+// forecast and nothing else — no money moves and nothing posts — so it needs
+// no second signature, the same reasoning the positions rebuild runs on. A
+// row anyone has since confirmed or matched is left alone.
+func RebuildExpectedIncomeHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	var input struct {
+		AsOf string `json:"as_of"`
+	}
+	if err := decode(r, &input); err != nil {
+		writeError(w, err)
+		return
+	}
+
+	result, err := services.RebuildExpectedIncome(actor, input.AsOf)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}

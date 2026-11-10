@@ -223,6 +223,9 @@ func SynchronizeDatabase() {
 	EnsureSuitabilityMatrixSeeded()
 	// A profit-share proposal's status enum, percentage range and month shape.
 	ensureAssetClassProfitShareSchema()
+	// A forecast now hangs off an order rather than a security, so the
+	// column that used to demand one has to let go.
+	ensureExpectedIncomeSchema()
 	backfillPropertyReferences()
 	slog.Info("Migrations applied successfully!")
 }

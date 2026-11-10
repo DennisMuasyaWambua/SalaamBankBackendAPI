@@ -272,6 +272,14 @@ func registerLedgerRoutes(r chi.Router) {
 			r.With(post).Post("/run", handlers.RunProfitAccrualHandler)
 		})
 		r.With(post).Post("/distributions", handlers.DistributeProfitHandler)
+		// What is still to be paid, and when. The rebuild derives it from
+		// each placement's own schedule and writes a forecast — no money
+		// moves — so it takes the write right rather than the posting one,
+		// the same as the positions rebuild above.
+		r.Route("/expected-income", func(r chi.Router) {
+			r.With(read).Get("/", handlers.ExpectedIncomeCalendarHandler)
+			r.With(write).Post("/rebuild", handlers.RebuildExpectedIncomeHandler)
+		})
 		// One placement's reach-back, where its profit was already collected
 		// into cash without ever being accrued — see
 		// services.BackfillMissingFixedDepositAccrual.

@@ -80,17 +80,28 @@ const (
 )
 
 // ExpectedIncomeItem is one payment a portfolio is owed on a date.
+//
+// Keyed to whichever thing the payment hangs off, and exactly one of the
+// two is set. A security, once a holding is on the security master — the
+// shape the guide assumes. Or the order that was placed, which is what
+// every forecast runs off today: the placement book and the security
+// master were never linked, so a deposit's own profit schedule has no
+// security to point at. See services/expected_income.go, which is the only
+// thing that writes these.
 type ExpectedIncomeItem struct {
-	ID          string `gorm:"type:char(36);primaryKey" json:"id"`
-	PortfolioID string `gorm:"type:char(36);not null;index" json:"portfolio_id"`
-	SecurityID  string `gorm:"type:char(36);not null;index" json:"security_id"`
-	EventType   string `gorm:"size:24;not null" json:"event_type"`
+	ID          string  `gorm:"type:char(36);primaryKey" json:"id"`
+	PortfolioID string  `gorm:"type:char(36);not null;index" json:"portfolio_id"`
+	SecurityID  *string `gorm:"type:char(36);index" json:"security_id,omitempty"`
+	OrderID     *string `gorm:"type:char(36);index" json:"order_id,omitempty"`
+	EventType   string  `gorm:"size:24;not null" json:"event_type"`
 
 	// The period the payment covers, so a distribution can be tied back to
-	// the accrual it settles.
-	PeriodStart string `gorm:"type:date" json:"period_start"`
-	PeriodEnd   string `gorm:"type:date" json:"period_end"`
-	PayDate     string `gorm:"type:date;not null;index" json:"pay_date"`
+	// the accrual it settles. Both are empty on a payment that covers no
+	// period at all: a maturity returns the capital on a date, it does not
+	// earn over one.
+	PeriodStart *string `gorm:"type:date" json:"period_start,omitempty"`
+	PeriodEnd   *string `gorm:"type:date" json:"period_end,omitempty"`
+	PayDate     string  `gorm:"type:date;not null;index" json:"pay_date"`
 
 	EntitledQuantity money.Numeric `gorm:"not null" json:"entitled_quantity"`
 	GrossExpected    money.Numeric `gorm:"not null" json:"gross_expected"`
