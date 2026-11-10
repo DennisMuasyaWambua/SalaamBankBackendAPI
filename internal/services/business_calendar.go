@@ -338,6 +338,21 @@ func GetBusinessCalendar(code string) (*BusinessCalendarView, error) {
 		Find(&view.SettlementRules).Error; err != nil {
 		return nil, err
 	}
+
+	// Postgres returns a `date` column scanned into a Go string as a full
+	// timestamp ("2020-01-01T00:00:00Z"), not the plain date it was stored
+	// as — the same quirk services/expected_income.go and
+	// services/cma_returns_calendar.go both work around on every read.
+	for i := range view.Holidays {
+		view.Holidays[i].HolidayDate = normaliseDate(view.Holidays[i].HolidayDate)
+	}
+	for i := range view.SettlementRules {
+		view.SettlementRules[i].EffectiveFrom = normaliseDate(view.SettlementRules[i].EffectiveFrom)
+		if view.SettlementRules[i].EffectiveTo != nil {
+			cleaned := normaliseDate(*view.SettlementRules[i].EffectiveTo)
+			view.SettlementRules[i].EffectiveTo = &cleaned
+		}
+	}
 	return view, nil
 }
 
