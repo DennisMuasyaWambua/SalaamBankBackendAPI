@@ -109,3 +109,134 @@ func ExportCMAReportHandler(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 	}
 }
+
+/* ---- The returns calendar, reg 40 ---------------------------------------- */
+
+// ListCMAReturnTypesHandler GET /api/reports/cma/return-types
+func ListCMAReturnTypesHandler(w http.ResponseWriter, r *http.Request) {
+	types, err := services.ListCMAReturnTypes()
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, types)
+}
+
+// CMAReturnsCalendarHandler GET /api/reports/cma/calendar
+//
+// Every return obligation reg 40 lists, narrowed by ?from= &to=
+// &return_type_code=, and showing only what is still owed unless
+// ?include_submitted=true.
+func CMAReturnsCalendarHandler(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	calendar, err := services.BuildCMAReturnsCalendar(services.CMAReturnsCalendarQuery{
+		From:             query.Get("from"),
+		To:               query.Get("to"),
+		ReturnTypeCode:   query.Get("return_type_code"),
+		IncludeSubmitted: query.Get("include_submitted") == "true",
+	})
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, calendar)
+}
+
+// RebuildCMAReturnsCalendarHandler POST /api/reports/cma/calendar/rebuild
+//
+// Generates every obligation due to exist and links Capital Adequacy's to
+// whatever CMAReport covers its period. Writes a schedule and nothing
+// else — no filing happens here — so it takes the write right rather than
+// the approve one.
+func RebuildCMAReturnsCalendarHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	result, err := services.RebuildCMAReturnsCalendar(actor)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+// SetCMAReturnOwnerHandler POST /api/reports/cma/calendar/{id}/owner
+func SetCMAReturnOwnerHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	var input struct {
+		OwnerUserID int64 `json:"owner_user_id"`
+	}
+	if err := decode(r, &input); err != nil {
+		writeError(w, err)
+		return
+	}
+	obligation, err := services.SetCMAReturnOwner(actor, chi.URLParam(r, "id"), input.OwnerUserID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, obligation)
+}
+
+// StartCMAReturnHandler POST /api/reports/cma/calendar/{id}/start
+//
+// Moves a non-Capital-Adequacy obligation off NOT_STARTED. Capital
+// Adequacy's own status tracks its report instead.
+func StartCMAReturnHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	obligation, err := services.MarkCMAReturnInProgress(actor, chi.URLParam(r, "id"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, obligation)
+}
+
+// SubmitCMAReturnHandler POST /api/reports/cma/calendar/{id}/submit
+//
+// Records that a return has gone out — the advice, not something this
+// system observed, so it takes the approve right the same way approving a
+// capital adequacy report does: this is the step that closes an obligation.
+func SubmitCMAReturnHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	var input services.SubmitCMAReturnInput
+	if err := decode(r, &input); err != nil {
+		writeError(w, err)
+		return
+	}
+	obligation, err := services.SubmitCMAReturn(actor, chi.URLParam(r, "id"), input)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, obligation)
+}
+
+// SignOffCMAReturnHandler POST /api/reports/cma/calendar/{id}/sign-off
+func SignOffCMAReturnHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	obligation, err := services.SignOffCMAReturn(actor, chi.URLParam(r, "id"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, obligation)
+}

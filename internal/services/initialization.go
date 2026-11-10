@@ -105,6 +105,8 @@ var migrationOrder = []any{
 	&models.ExchangeRate{},
 	&models.CMAReport{},
 	&models.CMAReportLine{},
+	&models.CMAReturnType{},
+	&models.CMAReturnObligation{},
 	&models.Complaint{},
 	&models.ComplaintUpdate{},
 	&models.ConflictOfInterest{},
@@ -200,6 +202,10 @@ func SynchronizeDatabase() {
 	ensureGovernanceSequences()
 	EnsureBusinessCalendarSeeded()
 	EnsureSettlementRulesSeeded()
+	// The six returns the Licensing Regulations 2025 (reg 40) list, so a
+	// filing window a future amendment changes is a row edited, not a
+	// deploy.
+	EnsureCMAReturnTypesSeeded()
 	EnsureClientChartSeeded()
 	// Everything the models cannot declare: the balance trigger, the
 	// immutability guards and the partial unique indexes. Applied after

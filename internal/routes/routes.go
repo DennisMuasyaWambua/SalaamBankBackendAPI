@@ -87,6 +87,29 @@ func registerOperationsRoutes(r chi.Router) {
 				Post("/{id}/reopen", handlers.ReopenCMAReportHandler)
 			r.With(auth.RequirePermission(services.PermCMAReportsRead)).
 				Get("/{id}/export", handlers.ExportCMAReportHandler)
+
+			// The returns calendar, reg 40: when each of the six returns the
+			// Licensing Regulations list is due, who owns it, and whether it
+			// has gone. Rebuilding writes a schedule and nothing else, so it
+			// takes the write right; submitting and signing off close an
+			// obligation out, so each takes the approve right, the same as
+			// approving a capital adequacy report does.
+			r.Route("/calendar", func(r chi.Router) {
+				r.With(auth.RequirePermission(services.PermCMAReportsRead)).
+					Get("/", handlers.CMAReturnsCalendarHandler)
+				r.With(auth.RequirePermission(services.PermCMAReportsRead)).
+					Get("/return-types", handlers.ListCMAReturnTypesHandler)
+				r.With(auth.RequirePermission(services.PermCMAReportsWrite)).
+					Post("/rebuild", handlers.RebuildCMAReturnsCalendarHandler)
+				r.With(auth.RequirePermission(services.PermCMAReportsWrite)).
+					Post("/{id}/owner", handlers.SetCMAReturnOwnerHandler)
+				r.With(auth.RequirePermission(services.PermCMAReportsWrite)).
+					Post("/{id}/start", handlers.StartCMAReturnHandler)
+				r.With(auth.RequirePermission(services.PermCMAReportsApprove)).
+					Post("/{id}/submit", handlers.SubmitCMAReturnHandler)
+				r.With(auth.RequirePermission(services.PermCMAReportsApprove)).
+					Post("/{id}/sign-off", handlers.SignOffCMAReturnHandler)
+			})
 		})
 	})
 	// ...rest unchanged
