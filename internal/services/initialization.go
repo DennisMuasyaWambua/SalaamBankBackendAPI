@@ -107,6 +107,7 @@ var migrationOrder = []any{
 	&models.CMAReportLine{},
 	&models.CMAReturnType{},
 	&models.CMAReturnObligation{},
+	&models.ContractNote{},
 	&models.Complaint{},
 	&models.ComplaintUpdate{},
 	&models.ConflictOfInterest{},
@@ -328,7 +329,13 @@ func ensureOrderNumberSequence() {
 // registers. Separate sequences, because the two registers are numbered
 // independently and a shared one would leave gaps in both.
 func ensureGovernanceSequences() {
-	for _, sequence := range []string{"complaint_reference_seq", "conflict_reference_seq"} {
+	for _, sequence := range []string{
+		"complaint_reference_seq", "conflict_reference_seq",
+		// A contract note is numbered on its own sequence for the same
+		// reason: notes and complaints are counted independently, and a
+		// shared sequence would leave gaps in both.
+		"contract_note_reference_seq",
+	} {
 		if err := DB.Exec(`CREATE SEQUENCE IF NOT EXISTS ` + sequence + ` START 1`).Error; err != nil {
 			slog.Error("Failed to create a governance reference sequence",
 				"sequence", sequence, "error", err)

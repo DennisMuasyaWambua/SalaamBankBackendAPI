@@ -428,6 +428,24 @@ func registerMarketDataRoutes(r chi.Router) {
 		r.With(write).Delete("/{code}/holidays/{date}", handlers.RemoveHolidayHandler)
 	})
 
+	// Contract notes and the settlements they carry — Conduct of Business
+	// reg 14, whose deadline is the end of the next trading day. Generating
+	// raises notes from trades the desk already approved, so it takes the
+	// order-write right; issuing and logging delivery are the acts the
+	// regulation actually measures, and each records who did it.
+	r.Route("/settlements", func(r chi.Router) {
+		r.Use(auth.Authenticate)
+
+		r.With(auth.RequirePermission(services.PermOrdersRead)).
+			Get("/", handlers.SettlementsHandler)
+		r.With(auth.RequirePermission(services.PermOrdersCreate)).
+			Post("/generate", handlers.GenerateContractNotesHandler)
+		r.With(auth.RequirePermission(services.PermOrdersCreate)).
+			Post("/{id}/issue", handlers.IssueContractNoteHandler)
+		r.With(auth.RequirePermission(services.PermOrdersCreate)).
+			Post("/{id}/delivery", handlers.RecordContractNoteDeliveryHandler)
+	})
+
 	r.Route("/settlement-rules", func(r chi.Router) {
 		r.Use(auth.Authenticate)
 		r.With(auth.RequirePermission(services.PermCalendarWrite)).
