@@ -512,8 +512,14 @@ type Portfolio struct {
 	// portfolio created before the register existed still shows what it had.
 	CustodianID *string `gorm:"type:char(36);index" json:"custodian_id"`
 	Custodian   string  `gorm:"size:150" json:"custodian"`
-	AUM         float64 `gorm:"type:decimal(15,2);default:0.00" json:"aum"`
-	CashBalance float64 `gorm:"type:decimal(15,2);default:0.00" json:"cash_balance"`
+	// The model portfolio this mandate follows, where it follows one — see
+	// model_portfolio.go. Nil for a mandate allocated on its own terms,
+	// which is then measured against its own approved allocation version
+	// instead. Only a model is shared across portfolios, which is what
+	// makes rebalancing many of them at once possible.
+	ModelPortfolioID *string `gorm:"type:char(36);index" json:"model_portfolio_id"`
+	AUM              float64 `gorm:"type:decimal(15,2);default:0.00" json:"aum"`
+	CashBalance      float64 `gorm:"type:decimal(15,2);default:0.00" json:"cash_balance"`
 
 	// What the client placed, and the state of the mandate.
 	PlacementAmount  float64 `gorm:"type:decimal(18,2)" json:"placement_amount"`

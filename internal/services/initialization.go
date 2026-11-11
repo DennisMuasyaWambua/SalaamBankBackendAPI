@@ -108,6 +108,8 @@ var migrationOrder = []any{
 	&models.CMAReturnType{},
 	&models.CMAReturnObligation{},
 	&models.ContractNote{},
+	&models.ModelPortfolio{},
+	&models.ModelAllocation{},
 	&models.Complaint{},
 	&models.ComplaintUpdate{},
 	&models.ConflictOfInterest{},

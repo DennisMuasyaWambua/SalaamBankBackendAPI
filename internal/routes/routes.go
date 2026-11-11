@@ -512,6 +512,42 @@ func registerMarketDataRoutes(r chi.Router) {
 		r.With(read).Get("/{benchmarkID}/levels", handlers.ListBenchmarkLevelsHandler)
 		r.With(write).Post("/{benchmarkID}/levels", handlers.IngestBenchmarkLevelsHandler)
 	})
+
+	// Model portfolios, drift and rebalancing. A model is a target many
+	// mandates follow, so writing one takes the portfolio-write right and
+	// approving it takes the approve right — the service refuses the
+	// author. Drift and the rebalancing proposal are reads: nothing in this
+	// group places an order, deliberately.
+	r.Route("/models", func(r chi.Router) {
+		r.Use(auth.Authenticate)
+
+		read := auth.RequirePermission(services.PermPortfoliosRead)
+		write := auth.RequirePermission(services.PermPortfoliosWrite)
+		// The same right that signs off a portfolio's own allocation: a
+		// model is the same decision taken once for many mandates.
+		approve := auth.RequirePermission(services.PermPortfoliosPartialApprove)
+
+		// Named before "/{modelID}" so the static paths win the match.
+		r.With(read).Get("/drift", handlers.ListPortfolioDriftHandler)
+		r.With(read).Get("/rebalance", handlers.RebalanceProposalHandler)
+
+		r.With(read).Get("/", handlers.ListModelPortfoliosHandler)
+		r.With(write).Post("/", handlers.CreateModelPortfolioHandler)
+		r.With(read).Get("/{modelID}", handlers.GetModelPortfolioHandler)
+		r.With(write).Put("/{modelID}/allocation", handlers.ReplaceModelAllocationHandler)
+		r.With(approve).Post("/{modelID}/approve", handlers.ApproveModelPortfolioHandler)
+		r.With(approve).Post("/{modelID}/retire", handlers.RetireModelPortfolioHandler)
+	})
+
+	// What a mandate actually returned, against the index it is measured
+	// on. Read-only and derived — the valuations, cash flows and benchmark
+	// levels behind it were each approved elsewhere — so it needs only the
+	// right to generate a report.
+	r.Route("/performance", func(r chi.Router) {
+		r.Use(auth.Authenticate)
+		r.With(auth.RequirePermission(services.PermReportsGenerate)).
+			Get("/portfolios/{portfolioID}", handlers.PortfolioPerformanceHandler)
+	})
 }
 
 // registerValuationRoutes wires the per-portfolio NAV engine and the fee
@@ -948,6 +984,13 @@ func registerPortfolioRoutes(r chi.Router) {
 		// signs it off.
 		r.With(auth.RequirePermission(services.PermPortfoliosPartialApprove)).
 			Post("/{portfolioID}/allocations/{versionID}/approve", handlers.ApproveAllocationHandler)
+
+		// Which model this mandate follows, and how far it has drifted from
+		// whatever target governs it — the model's, or its own allocation.
+		r.With(auth.RequirePermission(services.PermPortfoliosAllocate)).
+			Put("/{portfolioID}/model", handlers.AssignPortfolioModelHandler)
+		r.With(auth.RequirePermission(services.PermPortfoliosRead)).
+			Get("/{portfolioID}/drift", handlers.PortfolioDriftHandler)
 
 		// The numeric mandate that predates the IPS register.
 		r.With(auth.RequirePermission(services.PermPortfoliosWrite)).
