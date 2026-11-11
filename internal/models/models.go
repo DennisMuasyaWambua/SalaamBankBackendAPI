@@ -1029,6 +1029,7 @@ type PropertyValuation struct {
 // updates or deletes a row here.
 type AuditLog struct {
 	ID        string `gorm:"type:char(36);primaryKey" json:"id"`
+	EntityID  string `gorm:"size:36;index" json:"entity_id,omitempty"`
 	UserID    *int64 `gorm:"index" json:"user_id"`
 	UserName  string `gorm:"size:255" json:"user_name"`
 	Module    string `gorm:"size:50;index" json:"module"`

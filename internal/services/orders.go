@@ -351,6 +351,13 @@ func placementLabel(order models.Order) string {
 	return order.InstrumentID
 }
 
+func orderDateLabel(date *string) string {
+	if date == nil || strings.TrimSpace(*date) == "" {
+		return "unspecified"
+	}
+	return *date
+}
+
 // CreateOrder raises an order and executes it immediately — no separate
 // checker or approver is required, and the caller is recorded against all
 // three roles on the approval record for the audit trail.
@@ -366,7 +373,70 @@ func CreateOrder(actor *models.User, input CreateOrderInput) (*models.Order, err
 		return nil, err
 	}
 
+	RecordOrderAudit(actor, "Created order", order.ID, order.OrderNumber,
+		fmt.Sprintf("%.2f %s placed at %.2f%%; starts %s, matures %s",
+			order.Amount, order.Currency, order.PriceRate,
+			orderDateLabel(order.PlacementDate), orderDateLabel(order.MaturityDate)))
 	return order, nil
+}
+
+// FixedDepositPlacementActivity returns the exact-id audit events for one
+// placement and every placement connected to it by rollover.
+func FixedDepositPlacementActivity(orderID string) ([]models.AuditLog, error) {
+	order, err := getOrder(orderID)
+	if err != nil {
+		return nil, err
+	}
+	if !strings.EqualFold(order.AssetClass, fixedDepositAssetClass) {
+		return nil, BadRequest("Activity history is only available for fixed deposit placements")
+	}
+
+	var portfolioOrders []models.Order
+	if err := DB.Where("portfolio_id = ? AND lower(asset_class) = lower(?)",
+		order.PortfolioID, fixedDepositAssetClass).
+		Order("created_at ASC").Find(&portfolioOrders).Error; err != nil {
+		return nil, err
+	}
+	byID := make(map[string]models.Order, len(portfolioOrders))
+	children := make(map[string][]string, len(portfolioOrders))
+	for _, candidate := range portfolioOrders {
+		byID[candidate.ID] = candidate
+		if candidate.RolloverOfID != nil {
+			children[*candidate.RolloverOfID] = append(children[*candidate.RolloverOfID], candidate.ID)
+		}
+	}
+
+	lineage := make([]string, 0, len(portfolioOrders))
+	visited := map[string]bool{}
+	queue := []string{order.ID}
+	for len(queue) > 0 {
+		currentID := queue[0]
+		queue = queue[1:]
+		if visited[currentID] {
+			continue
+		}
+		visited[currentID] = true
+		lineage = append(lineage, currentID)
+
+		current, exists := byID[currentID]
+		if !exists {
+			continue
+		}
+		if current.RolloverOfID != nil {
+			queue = append(queue, *current.RolloverOfID)
+		}
+		queue = append(queue, children[currentID]...)
+	}
+
+	var events []models.AuditLog
+	if err := DB.Where("module = ? AND entity_id IN ?", AuditModuleOrders, lineage).
+		Order("created_at ASC").Find(&events).Error; err != nil {
+		return nil, err
+	}
+	if events == nil {
+		events = []models.AuditLog{}
+	}
+	return events, nil
 }
 
 // RolloverInput is the successor placement's own terms — everything but the
@@ -454,7 +524,7 @@ func RolloverOrder(actor *models.User, orderID string, input RolloverInput) (*mo
 		return nil, err
 	}
 
-	RecordAudit(actor, AuditModuleOrders, "Rolled over placement",
+	RecordOrderAudit(actor, "Rolled over placement", order.ID,
 		placementLabel(*order),
 		fmt.Sprintf("into %s, %.2f %s", placementLabel(*successor), successor.Amount, successor.Currency))
 	return successor, nil
@@ -572,7 +642,7 @@ func ReverseRollover(ctx context.Context, actor *models.User, successorOrderID s
 		return err
 	}
 
-	RecordAudit(actor, AuditModuleOrders, "Reversed rollover", placementLabel(*predecessor),
+	RecordOrderAudit(actor, "Reversed rollover", predecessor.ID, placementLabel(*predecessor),
 		fmt.Sprintf("Rollover into %s undone; placement restored to Approved", placementLabel(*successor)))
 	return nil
 }
@@ -617,7 +687,7 @@ func LiquidateOrder(actor *models.User, orderID string, effectiveDate string) (*
 	}
 	order.Status = OrderLiquidated
 
-	RecordAudit(actor, AuditModuleOrders, "Liquidated placement", placementLabel(*order),
+	RecordOrderAudit(actor, "Liquidated placement", order.ID, placementLabel(*order),
 		fmt.Sprintf("%.2f %s freed to cash, effective %s", order.Amount, order.Currency, asOf.Format(dateLayout)))
 	return order, nil
 }
@@ -737,7 +807,7 @@ func PushFixedDepositProfit(actor *models.User, orderID string) (*FixedDepositPu
 	order.ProfitReceivedToDate += pushed
 
 	if pushed > 0 {
-		RecordAudit(actor, AuditModuleOrders, "Pushed profit to cash", placementLabel(*order),
+		RecordOrderAudit(actor, "Pushed profit to cash", order.ID, placementLabel(*order),
 			fmt.Sprintf("%.2f %s credited to the portfolio's cash balance", pushed, order.Currency))
 	}
 	return &FixedDepositPushResult{Order: *order, Pushed: pushed}, nil
@@ -960,7 +1030,7 @@ func DeleteOrder(ctx context.Context, actor *models.User, orderID string) error 
 		return err
 	}
 
-	RecordAudit(actor, AuditModuleOrders, "Deleted order", placementLabel(*order), "")
+	RecordOrderAudit(actor, "Deleted order", order.ID, placementLabel(*order), "")
 	return nil
 }
 

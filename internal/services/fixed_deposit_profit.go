@@ -1140,7 +1140,7 @@ func AddFixedDepositRateChange(actor *models.User, orderID, effectiveFrom string
 	order.Details = details
 
 	previous := rateAt(round2(order.PriceRate), existing, month)
-	RecordAudit(actor, AuditModuleOrders, "Renegotiated deposit profit rate", placementLabel(*order),
+	RecordOrderAudit(actor, "Renegotiated deposit profit rate", order.ID, placementLabel(*order),
 		fmt.Sprintf("%.2f%% → %.2f%%, effective %s; months before then keep the rate they were struck at",
 			previous, round2(ratePct), month))
 	return order, nil
@@ -1180,7 +1180,7 @@ func RemoveFixedDepositRateChange(actor *models.User, orderID, month string) (*m
 	}
 	order.Details = details
 
-	RecordAudit(actor, AuditModuleOrders, "Removed a deposit rate change", placementLabel(*order),
+	RecordOrderAudit(actor, "Removed a deposit rate change", order.ID, placementLabel(*order),
 		fmt.Sprintf("the %s change; that month onward now reverts to the rate in force before it", month))
 	return order, nil
 }

@@ -1275,6 +1275,8 @@ func registerOrderRoutes(r chi.Router) {
 		// sit behind the same permission as the rest of it.
 		r.With(auth.RequirePermission(services.PermOrdersRead)).
 			Get("/fixed-deposit-schedule", handlers.ClientFixedDepositScheduleHandler)
+		r.With(auth.RequirePermission(services.PermOrdersRead)).
+			Get("/{orderID}/activity", handlers.FixedDepositPlacementActivityHandler)
 		// What the capture form needs to raise an order in any one class.
 		r.With(auth.RequirePermission(services.PermOrdersRead)).
 			Get("/capture-spec", handlers.OrderCaptureSpecsHandler)

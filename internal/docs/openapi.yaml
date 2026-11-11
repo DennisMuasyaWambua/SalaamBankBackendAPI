@@ -1089,6 +1089,29 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/Forbidden" }
 
+  /api/orders/{orderID}/activity:
+    parameters:
+      - { name: orderID, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [Orders]
+      summary: Fixed deposit placement activity
+      description: |
+        Requires `orders:read`. Returns audit events tied to this placement
+        and its rollover lineage by order id. New order activity is recorded
+        with an exact id; earlier audit entries that only carry a shared
+        counterparty or instrument label are not attributed to a placement.
+      responses:
+        "200":
+          description: The placement's activity, oldest first
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/AuditLogEntry" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
   /api/orders/{orderID}/profit-schedule:
     parameters:
       - { name: orderID, in: path, required: true, schema: { type: string, format: uuid } }
@@ -2297,6 +2320,7 @@ paths:
       parameters:
         - { name: module, in: query, schema: { type: string, example: "Accounting" } }
         - { name: reference, in: query, schema: { type: string } }
+        - { name: entity_id, in: query, schema: { type: string, format: uuid } }
         - { name: limit, in: query, schema: { type: integer, default: 200, maximum: 1000 } }
       responses:
         "200":
@@ -5728,6 +5752,7 @@ components:
       type: object
       properties:
         id: { type: string, format: uuid }
+        entity_id: { type: string, format: uuid }
         user_id: { type: integer, format: int64, nullable: true }
         user_name: { type: string, example: Amina }
         module: { type: string, example: Accounting }

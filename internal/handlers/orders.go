@@ -19,6 +19,16 @@ func ListOrdersHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, orders)
 }
 
+// FixedDepositPlacementActivityHandler GET /api/orders/{orderID}/activity
+func FixedDepositPlacementActivityHandler(w http.ResponseWriter, r *http.Request) {
+	events, err := services.FixedDepositPlacementActivity(chi.URLParam(r, "orderID"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, events)
+}
+
 // OrderCaptureSpecsHandler GET /api/orders/capture-spec — how each asset
 // class is captured, which is what the one capture form renders itself from.
 func OrderCaptureSpecsHandler(w http.ResponseWriter, r *http.Request) {

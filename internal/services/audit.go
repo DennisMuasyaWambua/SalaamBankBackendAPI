@@ -29,8 +29,20 @@ const (
 // rather than returned: an audit write must never be the reason a business
 // action is rolled back, and the log records the gap.
 func RecordAudit(actor *models.User, module, action, reference, detail string) {
+	recordAudit(actor, module, action, reference, detail, "")
+}
+
+// RecordOrderAudit ties an order action to its immutable order id as well as
+// the human-readable reference, so placement history never relies on labels
+// that may be shared by multiple orders.
+func RecordOrderAudit(actor *models.User, action, orderID, reference, detail string) {
+	recordAudit(actor, AuditModuleOrders, action, reference, detail, orderID)
+}
+
+func recordAudit(actor *models.User, module, action, reference, detail, entityID string) {
 	entry := models.AuditLog{
 		ID:        uuid.NewString(),
+		EntityID:  entityID,
 		Module:    module,
 		Action:    action,
 		Reference: reference,
@@ -130,6 +142,7 @@ func auditValueLabel(value *string) string {
 type AuditFilters struct {
 	Module    string
 	Reference string
+	EntityID  string
 	Limit     int
 }
 
@@ -146,6 +159,9 @@ func ListAuditLog(filters AuditFilters) ([]models.AuditLog, error) {
 	}
 	if reference := strings.TrimSpace(filters.Reference); reference != "" {
 		query = query.Where("reference = ?", reference)
+	}
+	if entityID := strings.TrimSpace(filters.EntityID); entityID != "" {
+		query = query.Where("entity_id = ?", entityID)
 	}
 
 	limit := filters.Limit
