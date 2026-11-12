@@ -78,21 +78,7 @@ func RecordSpecialFundDistribution(actor *models.User, orderID string,
 	}
 
 	terms := defaultProfitScheduleTerms(order.Currency, "")
-	clientPct := terms.ClientSharePct
-	if configured := configuredClientSharePctFor("Special Fund", order.PlacementDate); configured != nil {
-		clientPct = *configured
-	}
-	// The fund's own override, flat or dated, stands over the asset class's
-	// approved default — the same two-layer pattern a fixed deposit and a
-	// sukuk holding read their split by. A distribution already recorded
-	// keeps the split it was posted on; only one dated from this change's
-	// month onward reads the new figure.
-	if raw := strings.TrimSpace(order.Details[detailClientSharePct]); raw != "" {
-		if value, err := strconv.ParseFloat(strings.TrimSuffix(raw, "%"), 64); err == nil && value >= 0 && value <= 100 {
-			clientPct = value
-		}
-	}
-	clientPct = fixedDepositShareAt(clientPct, parseShareChanges(order.Details[detailShareChanges]), date[:7])
+	clientPct := fixedDepositShareAt(specialFundBaseSharePct(*order), parseShareChanges(order.Details[detailShareChanges]), date[:7])
 
 	gross := round2(input.Amount)
 	wht := round2(gross * terms.WithholdingTaxPct / 100)
@@ -144,6 +130,46 @@ func RecordSpecialFundDistribution(actor *models.User, orderID string,
 }
 
 /* ---- Renegotiating a fund's own client/bank split ---- */
+
+// specialFundBaseSharePct is the split a fund divides its profit on before
+// any dated change — the asset class's own approved default as of the month
+// it was placed, overridden by the fund's own flat client_share_pct where
+// one is on file. Pass this to fixedDepositShareAt with the fund's own
+// ShareChanges to read what is actually in force on a given date.
+func specialFundBaseSharePct(order models.Order) float64 {
+	clientPct := DefaultClientSharePct
+	if configured := configuredClientSharePctFor("Special Fund", order.PlacementDate); configured != nil {
+		clientPct = *configured
+	}
+	if raw := strings.TrimSpace(order.Details[detailClientSharePct]); raw != "" {
+		if value, err := strconv.ParseFloat(strings.TrimSuffix(raw, "%"), 64); err == nil && value >= 0 && value <= 100 {
+			clientPct = value
+		}
+	}
+	return clientPct
+}
+
+// SpecialFundTerms is what a fund currently divides its profit on — the
+// base split and any dated renegotiation of it, the same shape a fixed
+// deposit's own terms carry their ShareChanges in.
+type SpecialFundTerms struct {
+	ClientSharePct float64                        `json:"client_share_pct"`
+	ShareChanges   []PrivateFinancingShareChange `json:"share_changes"`
+}
+
+// SpecialFundTermsFor reads what a fund currently divides its profit on —
+// the figure the next distribution would apply, and every dated change on
+// file.
+func SpecialFundTermsFor(orderID string) (*SpecialFundTerms, error) {
+	order, err := requireSpecialFund(orderID)
+	if err != nil {
+		return nil, err
+	}
+	return &SpecialFundTerms{
+		ClientSharePct: specialFundBaseSharePct(*order),
+		ShareChanges:   parseShareChanges(order.Details[detailShareChanges]),
+	}, nil
+}
 
 // requireSpecialFund loads an order and checks it is a special fund — the
 // one class a distribution split renegotiation applies to.
@@ -208,16 +234,7 @@ func AddSpecialFundShareChange(actor *models.User, orderID, effectiveFrom string
 	}
 	order.Details = details
 
-	base := DefaultClientSharePct
-	if configured := configuredClientSharePctFor(order.AssetClass, order.PlacementDate); configured != nil {
-		base = *configured
-	}
-	if raw := strings.TrimSpace(order.Details[detailClientSharePct]); raw != "" {
-		if value, err := strconv.ParseFloat(strings.TrimSuffix(raw, "%"), 64); err == nil && value >= 0 && value <= 100 {
-			base = value
-		}
-	}
-	previous := fixedDepositShareAt(base, existing, month)
+	previous := fixedDepositShareAt(specialFundBaseSharePct(*order), existing, month)
 
 	RecordOrderAudit(actor, "Renegotiated special fund split", order.ID, placementLabel(*order),
 		fmt.Sprintf("client share %.2f%% → %.2f%%, effective %s; distributions recorded before then keep their original split",

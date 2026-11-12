@@ -1382,6 +1382,11 @@ func registerOrderRoutes(r chi.Router) {
 		// universe opens into when a sukuk placement is clicked.
 		r.With(auth.RequirePermission(services.PermOrdersRead)).
 			Get("/{orderID}/sukuk", handlers.SukukOrderDetailHandler)
+		// A special fund's own equivalent of the deposit/sukuk terms above:
+		// what it currently divides its profit on, for the split editor to
+		// show before the next dated change replaces it.
+		r.With(auth.RequirePermission(services.PermOrdersRead)).
+			Get("/{orderID}/special-fund-terms", handlers.SpecialFundTermsHandler)
 
 		r.With(auth.RequirePermission(services.PermOrdersRead)).
 			Get("/{orderID}/documents", handlers.ListOrderDocumentsHandler)

@@ -364,7 +364,10 @@ type CreatePropertyInput struct {
 	AcquisitionDate  string  `json:"acquisition_date"`
 	Currency         string  `json:"currency"`
 	AcquisitionValue float64 `json:"acquisition_value"`
-	HeldBy           string  `json:"held_by"`
+	// Legal fees, stamp duty, agency fees — whatever else it cost to get the
+	// property onto the register, over and above AcquisitionValue.
+	OtherCosts float64 `json:"other_costs"`
+	HeldBy     string  `json:"held_by"`
 	// Blank is the fund itself rather than any one mandate.
 	PortfolioID string `json:"portfolio_id"`
 
@@ -414,6 +417,9 @@ func CreateProperty(actor *models.User, input CreatePropertyInput) (*models.Prop
 	}
 	if input.AcquisitionValue <= 0 {
 		return nil, BadRequest("The acquisition value must be greater than zero")
+	}
+	if input.OtherCosts < 0 {
+		return nil, BadRequest("Other costs cannot be negative")
 	}
 	if input.CurrentValue < 0 {
 		return nil, BadRequest("Values cannot be negative")
@@ -483,6 +489,7 @@ func CreateProperty(actor *models.User, input CreatePropertyInput) (*models.Prop
 		Location:         location,
 		TitleNumber:      strings.TrimSpace(input.TitleNumber),
 		AcquisitionValue: round2(input.AcquisitionValue),
+		OtherCosts:       round2(input.OtherCosts),
 		Currency:         currencyOrBase(input.Currency),
 		AcquisitionDate:  &acquisitionDate,
 		HeldBy:           heldBy,
@@ -544,7 +551,10 @@ type UpdatePropertyInput struct {
 	AcquisitionDate  string  `json:"acquisition_date"`
 	Currency         string  `json:"currency"`
 	AcquisitionValue float64 `json:"acquisition_value"`
-	HeldBy           string  `json:"held_by"`
+	// Legal fees, stamp duty, agency fees — whatever else it cost to get the
+	// property onto the register, over and above AcquisitionValue.
+	OtherCosts float64 `json:"other_costs"`
+	HeldBy     string  `json:"held_by"`
 	// Blank is the fund itself rather than any one mandate.
 	PortfolioID string `json:"portfolio_id"`
 
@@ -603,6 +613,9 @@ func UpdateProperty(actor *models.User, propertyID string, input UpdatePropertyI
 	}
 	if input.AcquisitionValue <= 0 {
 		return nil, BadRequest("The acquisition value must be greater than zero")
+	}
+	if input.OtherCosts < 0 {
+		return nil, BadRequest("Other costs cannot be negative")
 	}
 	if input.CurrentValue < 0 {
 		return nil, BadRequest("Values cannot be negative")
@@ -671,6 +684,7 @@ func UpdateProperty(actor *models.User, propertyID string, input UpdatePropertyI
 		"acquisition_date":   acquisitionDate,
 		"currency":           currencyOrBase(input.Currency),
 		"acquisition_value":  round2(input.AcquisitionValue),
+		"other_costs":        round2(input.OtherCosts),
 		"held_by":            heldBy,
 		"portfolio_id":       portfolioID,
 		"current_value":      round2(current),

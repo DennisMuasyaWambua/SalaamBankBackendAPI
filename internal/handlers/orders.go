@@ -209,6 +209,17 @@ func SukukCouponScheduleHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, schedule)
 }
 
+// SpecialFundTermsHandler is what a fund currently divides its profit on.
+// GET /api/orders/{orderID}/special-fund-terms
+func SpecialFundTermsHandler(w http.ResponseWriter, r *http.Request) {
+	terms, err := services.SpecialFundTermsFor(chi.URLParam(r, "orderID"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, terms)
+}
+
 // CollectSukukCouponHandler collects exactly the next coupon that has
 // elapsed unpushed — the desk's own move over an open sukuk, the same
 // shape as a fixed deposit's push-profit.

@@ -889,6 +889,10 @@ type Property struct {
 	// The registered title the building sits on — "LR No. 209/1234".
 	TitleNumber      string  `gorm:"size:120" json:"title_number"`
 	AcquisitionValue float64 `gorm:"type:decimal(18,2);not null;default:0" json:"acquisition_value"`
+	// Legal fees, stamp duty, agency fees — whatever else it cost to get the
+	// property onto the register, over and above AcquisitionValue. Added to
+	// it to reach the total cost basis carried on the register.
+	OtherCosts float64 `gorm:"type:decimal(18,2);not null;default:0" json:"other_costs"`
 	// Set on the property and inherited by its leases, bills and valuations,
 	// so a total is never struck across two currencies.
 	Currency string `gorm:"size:10;not null;default:'USD'" json:"currency"`

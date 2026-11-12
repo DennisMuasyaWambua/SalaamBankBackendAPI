@@ -28,7 +28,7 @@ var (
 		models.FundDiscretionary}
 	fundRegions     = []string{models.RegionDomestic, models.RegionGlobal}
 	instrumentTypes = []string{
-		models.InstrumentCash, models.InstrumentFixedDeposit, models.InstrumentUnitTrust,
+		models.InstrumentCash, models.InstrumentFixedDeposit, models.InstrumentUnit																																																															Trust,
 		models.InstrumentSukuk, models.InstrumentEquity, models.InstrumentProperty,
 	}
 	// Instruments that earn a profit rate. A unit trust, equity or property
