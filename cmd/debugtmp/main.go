@@ -38,6 +38,13 @@ func main() {
 	}
 	services.DB = db
 
+	var classes []models.AssetClass
+	db.Order("sort_order").Find(&classes)
+	fmt.Println("=== asset classes ===", len(classes))
+	for _, c := range classes {
+		fmt.Printf("%s code=%-15s name=%-20s active=%v\n", c.ID, c.Code, c.Name, c.Active)
+	}
+
 	var txns []models.Transaction
 	db.Order("txn_date").Find(&txns)
 	fmt.Println("=== transactions ===")

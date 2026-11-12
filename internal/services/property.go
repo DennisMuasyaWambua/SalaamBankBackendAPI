@@ -115,6 +115,18 @@ type PropertySummary struct {
 	NetRentalIncomeYTD float64 `json:"net_rental_income_ytd"`
 }
 
+// propertyTotalValue is what a property is actually carried at — the price
+// paid plus whatever else it cost to get onto the register (legal fees,
+// stamp duty, agency fees…), the same "Total Value at Acquisition" the
+// register itself shows. Every figure the app calls this property's AUM —
+// the summary card, the dashboard's TotalAUM, the property allocation
+// slice, the custodian breakdown, the drilldown behind all three — reads
+// this, not AcquisitionValue alone, so none of them silently excludes a
+// cost the register otherwise counts.
+func propertyTotalValue(property models.Property) float64 {
+	return round2(property.AcquisitionValue + property.OtherCosts)
+}
+
 func BuildPropertySummary() (*PropertySummary, error) {
 	summary := &PropertySummary{}
 	now := time.Now()
@@ -126,7 +138,7 @@ func BuildPropertySummary() (*PropertySummary, error) {
 		Acquisition float64 `gorm:"column:acquisition"`
 	}
 	if err := DB.Model(&models.Property{}).
-		Select("COUNT(*) AS count, COALESCE(SUM(current_value), 0) AS current, COALESCE(SUM(acquisition_value), 0) AS acquisition").
+		Select("COUNT(*) AS count, COALESCE(SUM(current_value), 0) AS current, COALESCE(SUM(acquisition_value + other_costs), 0) AS acquisition").
 		Scan(&values).Error; err != nil {
 		return nil, err
 	}

@@ -380,6 +380,147 @@ func CreateOrder(actor *models.User, input CreateOrderInput) (*models.Order, err
 	return order, nil
 }
 
+// OrderDetailFor is one order exactly as it is on file — every field an
+// edit form seeds itself from, and UpdateOrder reads and writes.
+func OrderDetailFor(orderID string) (*models.Order, error) {
+	return getOrder(orderID)
+}
+
+// UpdateOrderInput carries every field CreateOrderInput does over an order
+// already on file, except the asset class and side themselves — those name
+// what kind of order it is, not its terms, and changing either out from
+// under a placement already classified by it would be a different order in
+// substance.
+type UpdateOrderInput struct {
+	PortfolioID   string            `json:"portfolio_id"`
+	InstrumentID  string            `json:"instrument_id"`
+	Amount        float64           `json:"amount"`
+	Currency      string            `json:"currency"`
+	PriceRate     float64           `json:"price_rate"`
+	PlacementDate string            `json:"placement_date"`
+	MaturityDate  string            `json:"maturity_date"`
+	Counterparty  string            `json:"counterparty"`
+	Rationale     string            `json:"rationale"`
+	Details       map[string]string `json:"details"`
+}
+
+// UpdateOrder corrects an order's own terms — the same fields CreateOrder
+// captures, minus what names the order rather than describes it.
+//
+// Refused once anything has posted against the order, or it has been rolled
+// over into a successor: at that point other records — a ledger posting, a
+// profit schedule already pushed, a chain of rollovers — were struck from
+// these figures, and moving them out from under those records is exactly
+// the history-rewriting this system otherwise refuses. A dated rate or
+// split change corrects the split or rate *going forward* without that
+// risk; reject, liquidate or roll the order over to end it instead of
+// editing it once money has moved.
+func UpdateOrder(actor *models.User, orderID string, input UpdateOrderInput) (*models.Order, error) {
+	order, err := getOrder(orderID)
+	if err != nil {
+		return nil, err
+	}
+	if order.Status != OrderApproved {
+		return nil, Conflict("Only an open order's own terms can be corrected this way")
+	}
+
+	var postings int64
+	if err := DB.Model(&models.Transaction{}).Where("order_id = ?", order.ID).
+		Count(&postings).Error; err != nil {
+		return nil, err
+	}
+	if postings > 0 {
+		return nil, Conflict("This order has money posted against it in the ledger, so its own terms can no longer move. Reject, liquidate or roll it over instead, or use a dated rate or split change.")
+	}
+
+	var successors int64
+	if err := DB.Model(&models.Order{}).Where("rollover_of_id = ?", order.ID).
+		Count(&successors).Error; err != nil {
+		return nil, err
+	}
+	if successors > 0 {
+		return nil, Conflict("This placement was rolled over into another placement, so its own terms can no longer move.")
+	}
+
+	portfolioID := order.PortfolioID
+	if chosen := strings.TrimSpace(input.PortfolioID); chosen != "" {
+		if _, err := GetPortfolio(chosen); err != nil {
+			return nil, err
+		}
+		portfolioID = chosen
+	}
+	instrumentID := strings.TrimSpace(input.InstrumentID)
+	if instrumentID == "" {
+		return nil, BadRequest("The instrument is required")
+	}
+	if input.Amount <= 0 {
+		return nil, BadRequest("Amount must be greater than zero")
+	}
+	currency, err := orderCurrency(input.Currency)
+	if err != nil {
+		return nil, err
+	}
+	placementDate, err := optionalDate(input.PlacementDate)
+	if err != nil {
+		return nil, err
+	}
+	if placementDate == nil {
+		return nil, BadRequest("The placement date is required")
+	}
+	maturityDate, err := optionalDate(input.MaturityDate)
+	if err != nil {
+		return nil, err
+	}
+	if maturityDate != nil && *maturityDate < *placementDate {
+		return nil, BadRequest("The maturity date falls before the placement date")
+	}
+	details, err := normaliseOrderDetails(order.AssetClass, input.Details)
+	if err != nil {
+		return nil, err
+	}
+
+	before := fmt.Sprintf("%s %.2f %s", placementLabel(*order), order.Amount, order.Currency)
+
+	updated := *order
+	updated.PortfolioID = portfolioID
+	updated.InstrumentID = instrumentID
+	updated.Amount = round2(input.Amount)
+	updated.Currency = currency
+	updated.PriceRate = input.PriceRate
+	updated.PlacementDate = placementDate
+	updated.MaturityDate = maturityDate
+	updated.Counterparty = strings.TrimSpace(input.Counterparty)
+	updated.Rationale = strings.TrimSpace(input.Rationale)
+	updated.Details = details
+	// The one asset-class-derived figure a capture also sets, kept in step
+	// with whatever the edit just changed — see attachSukukCounterpartPrice.
+	attachSukukCounterpartPrice(&updated)
+
+	if err := DB.Model(&models.Order{}).Where("id = ?", order.ID).Updates(map[string]any{
+		"portfolio_id":   updated.PortfolioID,
+		"instrument_id":  updated.InstrumentID,
+		"amount":         updated.Amount,
+		"currency":       updated.Currency,
+		"price_rate":     updated.PriceRate,
+		"placement_date": updated.PlacementDate,
+		"maturity_date":  updated.MaturityDate,
+		"counterparty":   updated.Counterparty,
+		"rationale":      updated.Rationale,
+		"details":        updated.Details,
+	}).Error; err != nil {
+		return nil, err
+	}
+
+	result, err := getOrder(order.ID)
+	if err != nil {
+		return nil, err
+	}
+
+	RecordOrderAudit(actor, "Edited order", result.ID, result.OrderNumber,
+		before+" → "+fmt.Sprintf("%s %.2f %s", placementLabel(*result), result.Amount, result.Currency))
+	return result, nil
+}
+
 // FixedDepositPlacementActivity returns the exact-id audit events for one
 // placement and every placement connected to it by rollover.
 func FixedDepositPlacementActivity(orderID string) ([]models.AuditLog, error) {

@@ -138,9 +138,11 @@ func BuildDashboardSummary() (*DashboardSummary, error) {
 	//
 	// Carried at what was paid for it, not today's valuation: every other
 	// slice here is approved orders at their placed amount, so property's
-	// slice is its own placed amount — each property's own acquisition_value,
-	// converted to USD like everything else — for the same reason a bond's
-	// slice is its face value and not a mark-to-market price.
+	// slice is its own placed amount — each property's own total value at
+	// acquisition (acquisition_value plus other_costs; see
+	// propertyTotalValue), converted to USD like everything else — for the
+	// same reason a bond's slice is its face value and not a mark-to-market
+	// price.
 	classes, err := ListAssetClasses(false)
 	if err != nil {
 		return nil, err

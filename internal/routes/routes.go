@@ -1277,11 +1277,19 @@ func registerOrderRoutes(r chi.Router) {
 			Get("/fixed-deposit-schedule", handlers.ClientFixedDepositScheduleHandler)
 		r.With(auth.RequirePermission(services.PermOrdersRead)).
 			Get("/{orderID}/activity", handlers.FixedDepositPlacementActivityHandler)
+		// One order exactly as it is on file — what an edit form seeds
+		// itself from.
+		r.With(auth.RequirePermission(services.PermOrdersRead)).
+			Get("/{orderID}", handlers.OrderDetailHandler)
 		// What the capture form needs to raise an order in any one class.
 		r.With(auth.RequirePermission(services.PermOrdersRead)).
 			Get("/capture-spec", handlers.OrderCaptureSpecsHandler)
 		r.With(auth.RequirePermission(services.PermOrdersCreate)).
 			Post("/", handlers.CreateOrderHandler)
+		// Corrects an order's own terms — refused once anything has posted
+		// against it or it has rolled over; see UpdateOrder.
+		r.With(auth.RequirePermission(services.PermOrdersCreate)).
+			Patch("/{orderID}", handlers.UpdateOrderHandler)
 
 		// The pre-trade simulation, against one order's own terms — Sprint 8.
 		// Held at the same grant as raising the order it precedes, since

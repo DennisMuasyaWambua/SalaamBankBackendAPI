@@ -172,10 +172,11 @@ func dashboardAUMDrilldown(book *bookAUM, meta map[string]dashboardPortfolioMeta
 }
 
 // dashboardPropertyLines is every registered property, converted to USD at
-// its acquisition value — the same figure BuildDashboardSummary adds to
-// TotalAUM and to the allocation slice named by the register's own property
-// class. Returns an empty slice and a blank class name where the register
-// has no property class, or nothing is registered under it.
+// its total value at acquisition (see propertyTotalValue) — the same
+// figure BuildDashboardSummary adds to TotalAUM and to the allocation
+// slice named by the register's own property class. Returns an empty slice
+// and a blank class name where the register has no property class, or
+// nothing is registered under it.
 func dashboardPropertyLines(book *bookAUM, meta map[string]dashboardPortfolioMeta) (
 	[]DashboardDrilldownLine, float64, string, error) {
 
@@ -216,13 +217,14 @@ func dashboardPropertyLines(book *bookAUM, meta map[string]dashboardPortfolioMet
 		if currency == "" {
 			currency = baseCurrency
 		}
-		amountUSD := round2(toUSD(property.AcquisitionValue, currency, book.Rates))
+		totalValue := propertyTotalValue(property)
+		amountUSD := round2(toUSD(totalValue, currency, book.Rates))
 		total += amountUSD
 		lines = append(lines, DashboardDrilldownLine{
 			PortfolioID: portfolioID, PortfolioName: info.Name,
 			ClientID: info.ClientID, ClientName: info.ClientName, Custodian: info.Custodian,
 			OrderNumber: property.Reference, AssetClass: propertyClass,
-			Currency: currency, Amount: round2(property.AcquisitionValue), AmountUSD: amountUSD,
+			Currency: currency, Amount: totalValue, AmountUSD: amountUSD,
 		})
 	}
 	return lines, round2(total), propertyClass, nil

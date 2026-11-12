@@ -346,13 +346,14 @@ func custodianCashBalances() ([]CustodianCashBalance, error) {
 	return balances, nil
 }
 
-// propertyAUMByPortfolio is every registered property's value, converted to
-// USD at its own currency's published rate and bucketed by the portfolio
-// that funded it — "" for a property that names none. TotalAUM, the
-// property allocation slice and the AUM-by-custodian breakdown all fold
-// this in (see BuildDashboardSummary), so the three agree with each other
-// and with dashboardPropertyLines, which does the same per-property
-// conversion for line-level detail.
+// propertyAUMByPortfolio is every registered property's total value at
+// acquisition (see propertyTotalValue), converted to USD at its own
+// currency's published rate and bucketed by the portfolio that funded it —
+// "" for a property that names none. TotalAUM, the property allocation
+// slice and the AUM-by-custodian breakdown all fold this in (see
+// BuildDashboardSummary), so the three agree with each other and with
+// dashboardPropertyLines, which does the same per-property conversion for
+// line-level detail.
 //
 // Summing acquisition_value straight in SQL, the way BuildPropertySummary
 // does for its own KPI card, silently adds different currencies together
@@ -370,7 +371,7 @@ func propertyAUMByPortfolio(rates map[string]float64) (total float64, byPortfoli
 		if currency == "" {
 			currency = baseCurrency
 		}
-		amountUSD := round2(toUSD(property.AcquisitionValue, currency, rates))
+		amountUSD := round2(toUSD(propertyTotalValue(property), currency, rates))
 		total += amountUSD
 		portfolioID := ""
 		if property.PortfolioID != nil {

@@ -63,6 +63,38 @@ func CreateOrderHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, order)
 }
 
+// OrderDetailHandler GET /api/orders/{orderID}
+func OrderDetailHandler(w http.ResponseWriter, r *http.Request) {
+	order, err := services.OrderDetailFor(chi.URLParam(r, "orderID"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, order)
+}
+
+// UpdateOrderHandler PATCH /api/orders/{orderID}
+func UpdateOrderHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	var input services.UpdateOrderInput
+	if err := decode(r, &input); err != nil {
+		writeError(w, err)
+		return
+	}
+
+	order, err := services.UpdateOrder(actor, chi.URLParam(r, "orderID"), input)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, order)
+}
+
 // CheckOrderHandler POST /api/orders/{orderID}/check
 func CheckOrderHandler(w http.ResponseWriter, r *http.Request) {
 	actor, err := currentUser(r)
