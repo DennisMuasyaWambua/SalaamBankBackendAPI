@@ -102,11 +102,11 @@ func TestCashStatementMatchesTheCustodiansOwn(t *testing.T) {
 	if len(lines) != 44 {
 		t.Fatalf("got %d lines, want 44 — one per posting in the statement's own window", len(lines))
 	}
-	if totalDebit != 90_566.21 {
-		t.Errorf("total debit (money out) = %.2f, want 90566.21", totalDebit)
+	if totalDebit != 212_334.82 {
+		t.Errorf("total debit (money in) = %.2f, want 212334.82", totalDebit)
 	}
-	if totalCredit != 212_334.82 {
-		t.Errorf("total credit (money in) = %.2f, want 212334.82", totalCredit)
+	if totalCredit != 90_566.21 {
+		t.Errorf("total credit (money out) = %.2f, want 90566.21", totalCredit)
 	}
 	if closing != 132_479.14 {
 		t.Errorf("closing balance = %.2f, want 132479.14", closing)
@@ -139,24 +139,24 @@ func TestCashStatementMatchesTheCustodiansOwn(t *testing.T) {
 	}
 }
 
-// Money in reads as a debit in our own books — the asset rising — and money
-// out as a credit; the statement itself is read the other way around, the
-// way a custodian presents an account to its holder rather than the way the
-// holder's own ledger keeps it.
-func TestCashStatementFlipsDebitAndCreditForTheReader(t *testing.T) {
+// A liquidation or profit received is a debit in our own books — the asset
+// rising — and a deposit, a placement, or a fee is a credit — the asset
+// falling; the statement reads each leg exactly as it was posted, not
+// flipped for a reader.
+func TestCashStatementReadsDebitAndCreditAsPosted(t *testing.T) {
 	legs := []models.JournalEntry{
 		leg("2026-01-05", "8381", models.SideDebit, 3_010.42),
 		leg("2026-01-21", "8987", models.SideCredit, 636.17),
 	}
 	_, lines, _, _, _ := buildCashStatementLines(legs, map[string]string{}, "", "")
 
-	if lines[0].Credit != 3_010.42 || lines[0].Debit != 0 {
-		t.Errorf("a debit leg (money in) should read as Credit 3010.42 / Debit 0, got Credit %.2f / Debit %.2f",
-			lines[0].Credit, lines[0].Debit)
+	if lines[0].Debit != 3_010.42 || lines[0].Credit != 0 {
+		t.Errorf("a debit leg (a liquidation, profit received) should read as Debit 3010.42 / Credit 0, got Debit %.2f / Credit %.2f",
+			lines[0].Debit, lines[0].Credit)
 	}
-	if lines[1].Debit != 636.17 || lines[1].Credit != 0 {
-		t.Errorf("a credit leg (money out) should read as Debit 636.17 / Credit 0, got Debit %.2f / Credit %.2f",
-			lines[1].Debit, lines[1].Credit)
+	if lines[1].Credit != 636.17 || lines[1].Debit != 0 {
+		t.Errorf("a credit leg (a deposit, a placement, a fee) should read as Credit 636.17 / Debit 0, got Credit %.2f / Debit %.2f",
+			lines[1].Credit, lines[1].Debit)
 	}
 }
 
@@ -168,14 +168,14 @@ func TestCashStatementExcludesPostingsAfterTheWindow(t *testing.T) {
 		leg("2026-01-05", "IN1", models.SideDebit, 100),
 		leg("2026-07-01", "LATE", models.SideDebit, 999),
 	}
-	_, lines, _, totalCredit, closing := buildCashStatementLines(legs, map[string]string{}, "", "2026-06-01")
+	_, lines, totalDebit, _, closing := buildCashStatementLines(legs, map[string]string{}, "", "2026-06-01")
 
 	if len(lines) != 1 {
 		t.Fatalf("got %d lines, want 1 — the late posting is outside the window", len(lines))
 	}
-	if totalCredit != 100 || closing != 100 {
-		t.Errorf("total credit = %.2f and closing = %.2f, want both 100 — the late posting must not count",
-			totalCredit, closing)
+	if totalDebit != 100 || closing != 100 {
+		t.Errorf("total debit = %.2f and closing = %.2f, want both 100 — the late posting must not count",
+			totalDebit, closing)
 	}
 }
 

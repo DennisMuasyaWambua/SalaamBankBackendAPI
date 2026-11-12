@@ -23,19 +23,20 @@ import (
 	"fundmanagementbackend/internal/models"
 )
 
-// CashStatementLine is one posting against a custody cash account, presented
-// the way a bank reads it to the customer rather than the way the ledger
-// keeps it: a debit to the account — our books' asset increasing — is money
-// in, shown in Credit; a credit — the asset falling — is money out, shown in
-// Debit. See cashAccounts in billing.go, which established the same
-// reading for the banking feed this shares its accounts with.
+// CashStatementLine is one posting against a custody cash account, read the
+// way our own books keep it rather than the way a bank presents an account
+// to its holder: a deposit or placement going out, and every fee, is a
+// credit — the custody cash asset falling, the same side those classes
+// always post to; a liquidation coming back and profit received are a
+// debit — the asset rising. Nothing here is a special case keyed by
+// category: it is simply leg.Side, unflipped.
 type CashStatementLine struct {
 	Date     string  `json:"date"`
 	EntryNo  string  `json:"entry_no"`
 	Category string  `json:"category"`
 	Details  string  `json:"details"`
-	Debit    float64 `json:"debit"`  // money out
-	Credit   float64 `json:"credit"` // money in
+	Debit    float64 `json:"debit"`  // money in — a liquidation, profit received
+	Credit   float64 `json:"credit"` // money out — a deposit, a placement, a fee
 	Balance  float64 `json:"balance"`
 }
 
@@ -131,8 +132,11 @@ func buildCashStatementLines(legs []models.JournalEntry, categories map[string]s
 	for _, leg := range legs {
 		date := normaliseDate(leg.EntryDate)
 
-		// A debit here is a rise in the asset — money in; a credit is money
-		// out. See CashStatementLine's own comment.
+		// Read exactly as the leg's own side — a debit (money in: a
+		// liquidation, profit received) rises the asset, a credit (money
+		// out: a deposit, a placement, a fee) falls it. See
+		// CashStatementLine's own comment: nothing here is flipped for a
+		// reader.
 		var in, out float64
 		if leg.Side == models.SideDebit {
 			in = leg.Amount
@@ -155,20 +159,21 @@ func buildCashStatementLines(legs []models.JournalEntry, categories map[string]s
 			EntryNo:  leg.EntryNo,
 			Category: categories[leg.TransactionID],
 			Details:  leg.Narrative,
-			Debit:    round2(out),
-			Credit:   round2(in),
+			Debit:    round2(in),
+			Credit:   round2(out),
 			Balance:  running,
 		})
-		totalDebit = round2(totalDebit + out)
-		totalCredit = round2(totalCredit + in)
+		totalDebit = round2(totalDebit + in)
+		totalCredit = round2(totalCredit + out)
 	}
 	closing = running
 	return
 }
 
-// BuildCashAccountStatement is one custody cash account read as a bank
-// statement: an opening balance, every posting in the period in date order
-// with a running balance after each, and the period's totals.
+// BuildCashAccountStatement is one custody cash account's statement: an
+// opening balance, every posting in the period in date order with a
+// running balance after each, and the period's totals — debit and credit
+// read exactly as our own books post them, not flipped for a reader.
 func BuildCashAccountStatement(accountCode, from, to string) (*CashAccountStatement, error) {
 	accounts, err := accountLookup()
 	if err != nil {
