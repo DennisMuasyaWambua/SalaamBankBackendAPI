@@ -219,14 +219,24 @@ func BuildCashAccountStatement(accountCode, from, to string) (*CashAccountStatem
 }
 
 // CashUniverseStatements is every custody cash account's statement over the
-// given period — the Cash section of the investment universe. Every account
-// the banking feed covers is included even where it carries no postings in
-// the period, the same way a custodian still issues a statement for an
-// account that saw no activity: its opening and closing balances are the
-// answer, not an absent row.
+// given period — the Cash section of the investment universe. Every
+// account the banking feed covers is included even where it carries no
+// postings in the period, the same way a custodian still issues a
+// statement for an account that saw no activity: its opening and closing
+// balances are the answer, not an absent row.
+//
+// The one exception is SIBK's own office account (1190): it receives the
+// firm's profit-share once swept out of custody, so it is the firm's own
+// money, not a client's, and has no place on a page read as client cash by
+// custodian. See custodianCashBalances/computeBookAUM in aum.go, which the
+// universe's own cash total is struck from and which never counts it
+// either, for the same reason.
 func CashUniverseStatements(from, to string) ([]CashAccountStatement, error) {
 	statements := make([]CashAccountStatement, 0, len(cashAccounts))
 	for _, code := range cashAccounts {
+		if code == AccCashHouse {
+			continue
+		}
 		statement, err := BuildCashAccountStatement(code, from, to)
 		if err != nil {
 			return nil, err
