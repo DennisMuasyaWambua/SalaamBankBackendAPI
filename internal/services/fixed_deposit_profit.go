@@ -75,11 +75,17 @@ func isBOACustodian(name string) bool {
 	return strings.Contains(custodian, "boa") || strings.Contains(custodian, "bank of africa")
 }
 
-// Day-count conventions. Exclusive is End − Start, the desk's stated rule;
-// inclusive counts the first day too.
+// Day-count conventions. Exclusive is End − Start, the desk's stated rule,
+// over windows running from the placement's own anniversary each month;
+// inclusive counts the first day too, over those same anniversary windows.
+// Monthly instead windows by the calendar — a stub from the placement date
+// to the end of that month, a full calendar month at a time after, a final
+// stub from the 1st to maturity — each still counted End − Start. See
+// buildProfitMonths.
 const (
 	DayCountExclusive = "exclusive"
 	DayCountInclusive = "inclusive"
+	DayCountMonthly   = "monthly"
 )
 
 // maxScheduleMonths caps how long a term the schedule will expand, so a
@@ -329,10 +335,17 @@ func termsFor(currency, custodian string, configuredClientSharePct *float64,
 	}
 	// Matched by substring rather than an exact value, the same reason as
 	// CustodyFeeBasis above: the capture form offers a reader-friendly label
-	// ("Inclusive (End date − start date +1)"), not the bare word.
-	if strings.Contains(strings.ToLower(details[detailDayCount]), DayCountInclusive) {
-		terms.DayCount = DayCountInclusive
-		terms.Overridden = true
+	// ("Inclusive (End date − start date +1)", "Monthly (flat 30 days a
+	// month)"), not the bare word.
+	if dayCount := strings.ToLower(strings.TrimSpace(details[detailDayCount])); dayCount != "" {
+		switch {
+		case strings.Contains(dayCount, DayCountMonthly):
+			terms.DayCount = DayCountMonthly
+			terms.Overridden = true
+		case strings.Contains(dayCount, DayCountInclusive):
+			terms.DayCount = DayCountInclusive
+			terms.Overridden = true
+		}
 	}
 	terms.RateChanges = parseFixedDepositRateChanges(details[detailRateChanges])
 	if len(terms.RateChanges) > 0 {
@@ -452,67 +465,112 @@ func buildProfitMonths(principal, ratePct float64, start, maturity, asOf time.Ti
 		// legs without being closed out and reraised each time.
 		rate float64
 	}
-	// Windows run from the placement's own start date, monthly, not from the
-	// first of the calendar month it happens to fall in — a deposit placed
-	// on 13 December rolls over on the 13th of every month after, not on
-	// the 1st. A term placed exactly on the 1st still behaves exactly as a
-	// calendar-month schedule always did: the two are the same cursor.
 	windows := make([]window, 0, 12)
-	cursor := start
-	for len(windows) < maxScheduleMonths && cursor.Before(maturity) {
-		next := cursor.AddDate(0, 1, 0)
-		from := cursor
-		var to time.Time
-		if next.Before(maturity) && next.AddDate(0, 0, -1).Format("2006-01") != maturity.Format("2006-01") {
-			// Another rollover follows: this window hands off to it the day
-			// before that one starts, the same "month-end day left for
-			// nobody" convention a calendar-month window always ran on.
-			to = next.AddDate(0, 0, -1)
-		} else {
-			// This is the last rollover of the term — it runs all the way to
-			// maturity, whether or not that date happens to fall exactly on
-			// a monthly anniversary. Stopping one day short here (as a naive
-			// "next minus a day" would, when the term is an exact whole
-			// number of months — the ordinary case) would both under-credit
-			// the final day and misdate everything the rollover posts for
-			// it, since the schedule's own end date is what that posting is
-			// dated on.
-			//
-			// It is also where a term maturing a few days past its own
-			// monthly anniversary lands. Rows are keyed and labelled by the
-			// month they end in (see Period below), so carving such a term
-			// at the anniversary would put the same month on the schedule
-			// twice — a near-full row and a stub of a few days, both reading
-			// "May 2026" — which is exactly what keying on the end month is
-			// meant to prevent: "a period running 13 Dec to 12 Jan is one
-			// month's profit received in January, not split between the
-			// two". So when the handoff and maturity fall in the same month,
-			// there is no handoff: this window runs to maturity and the
-			// month is one row, counted End − Start over its whole run like
-			// every other.
-			//
-			// Only rows that would have shared a label are ever joined this
-			// way. A placement whose windows each end in a month of their
-			// own is untouched, however many months it runs.
-			to = maturity
+
+	if terms.DayCount == DayCountMonthly {
+		// Monthly: windows follow the calendar, not the placement's own
+		// anniversary — the first one a stub from the placement date to
+		// the end of that same calendar month, every one after it a whole
+		// calendar month, and the last a stub from the 1st to maturity. A
+		// deposit placed 18 August runs 18–31 Aug, then Sep, Oct, …, then
+		// a final 1–18 Aug stub a year on — never 18th-to-17th.
+		//
+		// Days held counts inclusive of a window's own ending date whenever
+		// it starts on the 1st — a whole calendar month counts both ends,
+		// so September reads 30 and October 31, their own true lengths,
+		// and the term's own last window counts the maturity date itself
+		// the same way wherever it too opens on the 1st. The placement's
+		// own first, partial month is the one exception: it does not
+		// start on the 1st, and is counted End − Start like any other
+		// partial span struck from a date that is not itself a month's
+		// open — placed 18 August, the 13 days left in that month are the
+		// 19th to the 31st, the 18th itself being the day the deposit was
+		// struck rather than a day it has already earned a day's profit
+		// for.
+		cursor := start
+		for len(windows) < maxScheduleMonths && cursor.Before(maturity) {
+			firstOfNextMonth := time.Date(cursor.Year(), cursor.Month()+1, 1, 0, 0, 0, 0, cursor.Location())
+			to := firstOfNextMonth.AddDate(0, 0, -1)
+			if !to.Before(maturity) {
+				to = maturity
+			}
+			days := int(math.Round(to.Sub(cursor).Hours() / 24))
+			if cursor.Day() == 1 {
+				days++
+			}
+			if days < 0 {
+				days = 0
+			}
+			rate := rateAt(ratePct, terms.RateChanges, cursor.Format("2006-01"))
+			windows = append(windows, window{start: cursor, end: to, days: days, rate: rate})
+			if !to.Before(maturity) {
+				break
+			}
+			cursor = to.AddDate(0, 0, 1)
 		}
-		days := int(math.Round(to.Sub(from).Hours() / 24))
-		if terms.DayCount == DayCountInclusive {
-			days++
+	} else {
+		// Windows run from the placement's own start date, monthly, not from
+		// the first of the calendar month it happens to fall in — a deposit
+		// placed on 13 December rolls over on the 13th of every month after,
+		// not on the 1st. A term placed exactly on the 1st still behaves
+		// exactly as a calendar-month schedule always did: the two are the
+		// same cursor.
+		cursor := start
+		for len(windows) < maxScheduleMonths && cursor.Before(maturity) {
+			next := cursor.AddDate(0, 1, 0)
+			from := cursor
+			var to time.Time
+			if next.Before(maturity) && next.AddDate(0, 0, -1).Format("2006-01") != maturity.Format("2006-01") {
+				// Another rollover follows: this window hands off to it the day
+				// before that one starts, the same "month-end day left for
+				// nobody" convention a calendar-month window always ran on.
+				to = next.AddDate(0, 0, -1)
+			} else {
+				// This is the last rollover of the term — it runs all the way to
+				// maturity, whether or not that date happens to fall exactly on
+				// a monthly anniversary. Stopping one day short here (as a naive
+				// "next minus a day" would, when the term is an exact whole
+				// number of months — the ordinary case) would both under-credit
+				// the final day and misdate everything the rollover posts for
+				// it, since the schedule's own end date is what that posting is
+				// dated on.
+				//
+				// It is also where a term maturing a few days past its own
+				// monthly anniversary lands. Rows are keyed and labelled by the
+				// month they end in (see Period below), so carving such a term
+				// at the anniversary would put the same month on the schedule
+				// twice — a near-full row and a stub of a few days, both reading
+				// "May 2026" — which is exactly what keying on the end month is
+				// meant to prevent: "a period running 13 Dec to 12 Jan is one
+				// month's profit received in January, not split between the
+				// two". So when the handoff and maturity fall in the same month,
+				// there is no handoff: this window runs to maturity and the
+				// month is one row, counted End − Start over its whole run like
+				// every other.
+				//
+				// Only rows that would have shared a label are ever joined this
+				// way. A placement whose windows each end in a month of their
+				// own is untouched, however many months it runs.
+				to = maturity
+			}
+			days := int(math.Round(to.Sub(from).Hours() / 24))
+			if terms.DayCount == DayCountInclusive {
+				days++
+			}
+			if days < 0 {
+				days = 0
+			}
+			rate := rateAt(ratePct, terms.RateChanges, from.Format("2006-01"))
+			windows = append(windows, window{start: from, end: to, days: days, rate: rate})
+			if !to.Before(maturity) {
+				// This window reached maturity, so the term is fully covered —
+				// whether it ended on an anniversary or ran past one to get
+				// here. Advancing to the next anniversary anyway would add the
+				// very stub the branch above exists to avoid.
+				break
+			}
+			cursor = next
 		}
-		if days < 0 {
-			days = 0
-		}
-		rate := rateAt(ratePct, terms.RateChanges, from.Format("2006-01"))
-		windows = append(windows, window{start: from, end: to, days: days, rate: rate})
-		if !to.Before(maturity) {
-			// This window reached maturity, so the term is fully covered —
-			// whether it ended on an anniversary or ran past one to get
-			// here. Advancing to the next anniversary anyway would add the
-			// very stub the branch above exists to avoid.
-			break
-		}
-		cursor = next
 	}
 
 	// The term's own total is the sum of what each window earns at its own

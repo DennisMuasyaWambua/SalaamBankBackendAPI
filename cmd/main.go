@@ -130,6 +130,11 @@ func main() {
 	// Hourly rather than daily: a late capture dated to yesterday changes a
 	// figure the cache already holds, and the verification is what notices.
 	services.StartPositionMonitor(time.Hour)
+	// A fixed deposit rolled over or pushed monthly by hand already earns
+	// its profit as it goes; one placed for a year and left to run earns
+	// nothing the books recognise until somebody remembers to push it. This
+	// catches every open placement up, one month at a time, without that.
+	services.StartFixedDepositProfitMonitor(24 * time.Hour)
 	// The chart of accounts is no longer pre-seeded: each deployment defines
 	// its own ledger accounts through the Chart of Accounts screen. The posting
 	// engine still addresses accounts by code, so nothing posts until the codes

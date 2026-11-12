@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -961,6 +962,103 @@ func PushFixedDepositProfit(actor *models.User, orderID string) (*FixedDepositPu
 type FixedDepositPushResult struct {
 	models.Order
 	Pushed float64 `json:"pushed"`
+}
+
+// systemActor is the user an automatic, unattended posting is attributed to
+// — the firm's own first administrator, since there is no desk behind a
+// monitor's own click. Nil where no admin account exists yet to stand in
+// for one; the caller logs and skips the run rather than posting under
+// nobody's name.
+func systemActor() *models.User {
+	var role models.Role
+	if err := DB.Where("name = ?", RoleAdmin).First(&role).Error; err != nil {
+		return nil
+	}
+	var user models.User
+	if err := DB.Where("role_id = ?", role.ID).Order("id").First(&user).Error; err != nil {
+		return nil
+	}
+	return &user
+}
+
+// AutoPushFixedDepositProfit runs PushFixedDepositProfit's own move — one
+// month's profit credited to cash and the ledger — over every open fixed
+// deposit, instead of waiting for someone to click it. A placement rolled
+// over or pushed monthly by hand already earns this way; this is what
+// makes it happen for one left to run to a maturity months or years out,
+// which otherwise sits earning nothing the books ever recognise until
+// somebody remembers it.
+//
+// Each placement catches all the way up in one run — one push per elapsed
+// month, same as clicking the button that many times — rather than only
+// the single month a human would ordinarily push. Safe to run as often as
+// anyone likes: a placement with nothing newly elapsed costs nothing.
+func AutoPushFixedDepositProfit(actor *models.User) (pushed int, byCurrency map[string]float64, err error) {
+	byCurrency = map[string]float64{}
+	var orders []models.Order
+	if err = DB.Where("status = ? AND lower(asset_class) = lower(?)", OrderApproved, fixedDepositAssetClass).
+		Find(&orders).Error; err != nil {
+		return 0, nil, err
+	}
+
+	now := time.Now()
+	for _, order := range orders {
+		for {
+			var amount float64
+			txErr := DB.Transaction(func(tx *gorm.DB) error {
+				var pushErr error
+				amount, pushErr = pushOneMonthFixedDepositProfit(tx, actor, order, now)
+				return pushErr
+			})
+			if txErr != nil {
+				slog.Error("Automatic fixed-deposit profit push failed",
+					"order", order.OrderNumber, "error", txErr)
+				break
+			}
+			if amount <= 0 {
+				break
+			}
+			order.ProfitReceivedToDate += amount
+			byCurrency[order.Currency] += amount
+			pushed++
+			RecordOrderAudit(actor, "Pushed profit to cash", order.ID, placementLabel(order),
+				fmt.Sprintf("%.2f %s credited to the portfolio's cash balance (automatic monthly push)",
+					amount, order.Currency))
+		}
+	}
+	return pushed, byCurrency, nil
+}
+
+// StartFixedDepositProfitMonitor runs the automatic monthly profit push
+// once now and then every interval, for the life of the process — the same
+// shape StartKycMonitor runs on. A failed run is logged and the next one
+// still fires.
+func StartFixedDepositProfitMonitor(interval time.Duration) {
+	run := func() {
+		actor := systemActor()
+		if actor == nil {
+			slog.Warn("Fixed-deposit profit monitor skipped: no admin account exists yet to post as")
+			return
+		}
+		pushed, byCurrency, err := AutoPushFixedDepositProfit(actor)
+		if err != nil {
+			slog.Error("Automatic fixed-deposit profit push failed", "error", err)
+			return
+		}
+		if pushed > 0 {
+			slog.Info("Automatic fixed-deposit profit push complete",
+				"months_pushed", pushed, "by_currency", byCurrency)
+		}
+	}
+	go func() {
+		run()
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for range ticker.C {
+			run()
+		}
+	}()
+	slog.Info("Fixed-deposit profit monitor scheduled", "interval", interval)
 }
 
 // creditPortfolioCash adds a received amount onto a portfolio's placement
