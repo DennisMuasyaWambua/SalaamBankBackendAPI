@@ -45,6 +45,24 @@ func main() {
 		fmt.Printf("%s code=%-15s name=%-20s active=%v\n", c.ID, c.Code, c.Name, c.Active)
 	}
 
+	var property models.AssetClass
+	if err := db.Where("code = ?", "PROPERTY").First(&property).Error; err != nil {
+		fmt.Println("lookup PROPERTY failed:", err)
+	} else {
+		fmt.Println("\n=== attempting SaveAssetClass on PROPERTY id", property.ID, "===")
+		actor := &models.User{ID: 1}
+		minPct, targetPct, maxPct, sortOrder, cashLike, active := 0.0, 10.0, 25.0, 5, false, true
+		updated, err := services.SaveAssetClass(actor, property.ID, services.AssetClassInput{
+			Code: "PROPERTY", Name: "Investment Property", Description: "Income-producing real estate held by the fund.",
+			MinPct: &minPct, TargetPct: &targetPct, MaxPct: &maxPct, IsCashLike: &cashLike, Active: &active, SortOrder: &sortOrder,
+		})
+		if err != nil {
+			fmt.Printf("SaveAssetClass error: %v\n", err)
+		} else {
+			fmt.Printf("SaveAssetClass OK: %+v\n", updated)
+		}
+	}
+
 	var txns []models.Transaction
 	db.Order("txn_date").Find(&txns)
 	fmt.Println("=== transactions ===")
