@@ -50,6 +50,26 @@ func CreatePropertyHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, property)
 }
 
+// UpdatePropertyHandler PATCH /api/property/properties/{propertyID}
+func UpdatePropertyHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	var input services.UpdatePropertyInput
+	if err := decode(r, &input); err != nil {
+		writeError(w, err)
+		return
+	}
+	property, err := services.UpdateProperty(actor, chi.URLParam(r, "propertyID"), input)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, property)
+}
+
 // ListTenantsHandler GET /api/property/tenants
 func ListTenantsHandler(w http.ResponseWriter, r *http.Request) {
 	tenants, err := services.ListTenants()

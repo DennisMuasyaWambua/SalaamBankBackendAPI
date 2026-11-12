@@ -525,6 +525,128 @@ func CreateProperty(actor *models.User, input CreatePropertyInput) (*models.Prop
 	return &property, nil
 }
 
+// UpdatePropertyInput carries the register's own descriptive and acquisition
+// fields — everything about a property except what it is currently worth,
+// which is changed only through RecordValuation so the valuation history and
+// the register never disagree about why CurrentValue moved.
+type UpdatePropertyInput struct {
+	Name        string `json:"name"`
+	Type        string `json:"type"`
+	Location    string `json:"location"`
+	TitleNumber string `json:"title_number"`
+	// What occupancy % and a lease's vacant-area check are worked out
+	// against.
+	LettableAreaSqft float64 `json:"lettable_area_sqft"`
+
+	// The cost basis every return on the asset is measured from. Corrected
+	// here rather than left to drift once a figure was keyed in wrongly;
+	// the valuation history it is compared against is untouched.
+	AcquisitionDate  string  `json:"acquisition_date"`
+	Currency         string  `json:"currency"`
+	AcquisitionValue float64 `json:"acquisition_value"`
+	HeldBy           string  `json:"held_by"`
+	// Blank is the fund itself rather than any one mandate.
+	PortfolioID string `json:"portfolio_id"`
+}
+
+// UpdateProperty corrects the register's own details on a property already
+// on file. It never touches CurrentValue, ValuationDate, Valuer or
+// NextValuation — those move only through RecordValuation, which keeps its
+// own history of why.
+func UpdateProperty(actor *models.User, propertyID string, input UpdatePropertyInput) (*models.Property, error) {
+	property, err := getProperty(propertyID)
+	if err != nil {
+		return nil, err
+	}
+
+	name := strings.TrimSpace(input.Name)
+	if name == "" {
+		return nil, BadRequest("Property name is required")
+	}
+	if len(name) > 200 {
+		return nil, BadRequest("Property name must be 200 characters or fewer")
+	}
+	location := strings.TrimSpace(input.Location)
+	if location == "" {
+		return nil, BadRequest("The property's location is required")
+	}
+
+	propertyType := strings.TrimSpace(input.Type)
+	if propertyType == "" {
+		propertyType = models.PropertyOffice
+	}
+	if !isOneOf(propertyType, PropertyTypes) {
+		return nil, BadRequest("Property type must be one of " + strings.Join(PropertyTypes, ", "))
+	}
+	heldBy := strings.TrimSpace(input.HeldBy)
+	if heldBy == "" {
+		heldBy = models.HeldBySPV
+	}
+	if !isOneOf(heldBy, PropertyHoldings) {
+		return nil, BadRequest("Held by must be one of " + strings.Join(PropertyHoldings, ", "))
+	}
+
+	acquisitionDate, err := requiredDate(input.AcquisitionDate)
+	if err != nil {
+		return nil, err
+	}
+	if input.AcquisitionValue <= 0 {
+		return nil, BadRequest("The acquisition value must be greater than zero")
+	}
+	if input.LettableAreaSqft < 0 {
+		return nil, BadRequest("Lettable area cannot be negative")
+	}
+
+	var portfolioID *string
+	if chosen := strings.TrimSpace(input.PortfolioID); chosen != "" {
+		var exists int64
+		if err := DB.Model(&models.Portfolio{}).Where("id = ?", chosen).Count(&exists).Error; err != nil {
+			return nil, err
+		}
+		if exists == 0 {
+			return nil, NotFound("Portfolio not found")
+		}
+		portfolioID = &chosen
+	}
+
+	var clash models.Property
+	err = DB.Where("lower(name) = lower(?) AND id <> ?", name, property.ID).First(&clash).Error
+	if err == nil {
+		return nil, Conflict("A property named " + clash.Name + " already exists")
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
+	}
+
+	before := fmt.Sprintf("%s at %s, acquired at %s", property.Type, property.Location, plainAmount(property.AcquisitionValue))
+
+	updates := map[string]any{
+		"name":               name,
+		"type":               propertyType,
+		"location":           location,
+		"title_number":       strings.TrimSpace(input.TitleNumber),
+		"lettable_area_sqft": round2(input.LettableAreaSqft),
+		"acquisition_date":   acquisitionDate,
+		"currency":           currencyOrBase(input.Currency),
+		"acquisition_value":  round2(input.AcquisitionValue),
+		"held_by":            heldBy,
+		"portfolio_id":       portfolioID,
+		"updated_at":         time.Now(),
+	}
+	if err := DB.Model(&models.Property{}).Where("id = ?", property.ID).Updates(updates).Error; err != nil {
+		return nil, err
+	}
+
+	updated, err := getProperty(property.ID)
+	if err != nil {
+		return nil, err
+	}
+
+	RecordAudit(actor, AuditModuleProperty, "Edited property", updated.Reference+" "+updated.Name,
+		before+" → "+fmt.Sprintf("%s at %s, acquired at %s", updated.Type, updated.Location, plainAmount(updated.AcquisitionValue)))
+	return updated, nil
+}
+
 func getProperty(propertyID string) (*models.Property, error) {
 	var property models.Property
 	if err := DB.Where("id = ?", propertyID).First(&property).Error; err != nil {

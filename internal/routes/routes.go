@@ -1341,6 +1341,14 @@ func registerOrderRoutes(r chi.Router) {
 			Post("/{orderID}/rate-changes", handlers.AddFixedDepositRateChangeHandler)
 		r.With(auth.RequirePermission(services.PermOrdersCreate)).
 			Delete("/{orderID}/rate-changes/{month}", handlers.RemoveFixedDepositRateChangeHandler)
+		// A deposit's own client/bank split, renegotiated from the month
+		// named onward — the same dated-change pattern as the rate changes
+		// just above and a facility's own profit split (profit-split). Months
+		// already scheduled or posted keep the split they were struck at.
+		r.With(auth.RequirePermission(services.PermOrdersCreate)).
+			Post("/{orderID}/share-changes", handlers.AddFixedDepositShareChangeHandler)
+		r.With(auth.RequirePermission(services.PermOrdersCreate)).
+			Delete("/{orderID}/share-changes/{month}", handlers.RemoveFixedDepositShareChangeHandler)
 		// Stricter than reject: removes the record entirely rather than
 		// leaving it on file with a decision against it.
 		r.With(auth.RequirePermission(services.PermOrdersApprove)).
@@ -1396,6 +1404,7 @@ func registerPropertyRoutes(r chi.Router) {
 
 		r.With(read).Get("/properties", handlers.ListPropertiesHandler)
 		r.With(write).Post("/properties", handlers.CreatePropertyHandler)
+		r.With(write).Patch("/properties/{propertyID}", handlers.UpdatePropertyHandler)
 		r.With(read).Get("/properties/{propertyID}/documents", handlers.ListPropertyDocumentsHandler)
 		r.With(write).Post("/properties/{propertyID}/documents", handlers.UploadPropertyDocumentHandler)
 		r.With(read).Get("/properties/{propertyID}/documents/{documentID}/download", handlers.DownloadPropertyDocumentHandler)

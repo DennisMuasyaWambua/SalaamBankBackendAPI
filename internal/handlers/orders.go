@@ -430,6 +430,51 @@ func RemoveFixedDepositRateChangeHandler(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, order)
 }
 
+// AddFixedDepositShareChangeHandler POST /api/orders/{orderID}/share-changes
+func AddFixedDepositShareChangeHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	var input struct {
+		ClientSharePct *float64 `json:"client_share_pct"`
+		EffectiveFrom  string   `json:"effective_from"`
+	}
+	if err := decode(r, &input); err != nil {
+		writeError(w, err)
+		return
+	}
+	if input.ClientSharePct == nil {
+		writeError(w, services.BadRequest("client_share_pct is required"))
+		return
+	}
+
+	order, err := services.AddFixedDepositShareChange(actor, chi.URLParam(r, "orderID"),
+		input.EffectiveFrom, *input.ClientSharePct)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, order)
+}
+
+// RemoveFixedDepositShareChangeHandler DELETE /api/orders/{orderID}/share-changes/{month}
+func RemoveFixedDepositShareChangeHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	order, err := services.RemoveFixedDepositShareChange(actor, chi.URLParam(r, "orderID"), chi.URLParam(r, "month"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, order)
+}
+
 // DeleteOrderHandler DELETE /api/orders/{orderID}
 func DeleteOrderHandler(w http.ResponseWriter, r *http.Request) {
 	actor, err := currentUser(r)

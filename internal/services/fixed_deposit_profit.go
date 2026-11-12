@@ -120,6 +120,11 @@ type ProfitScheduleTerms struct {
 	// the same dated-change pattern a lease's rent rate uses. Earlier months
 	// keep the rate they were struck at.
 	RateChanges []FixedDepositRateChange `json:"rate_changes,omitempty"`
+	// A renegotiated client/bank split, dated from the month it takes
+	// effect — the same pattern RateChanges above and a facility's own
+	// profit split use. Months before the change keep the split they were
+	// struck at; see fixedDepositShareAt.
+	ShareChanges []PrivateFinancingShareChange `json:"share_changes,omitempty"`
 	// True where the placement carries terms of its own rather than the
 	// firm defaults, so the screen can say so.
 	Overridden bool `json:"overridden"`
@@ -333,6 +338,10 @@ func termsFor(currency, custodian string, configuredClientSharePct *float64,
 	if len(terms.RateChanges) > 0 {
 		terms.Overridden = true
 	}
+	terms.ShareChanges = parseShareChanges(details[detailShareChanges])
+	if len(terms.ShareChanges) > 0 {
+		terms.Overridden = true
+	}
 	return terms
 }
 
@@ -393,6 +402,24 @@ func rateAt(base float64, changes []FixedDepositRateChange, period string) float
 		}
 	}
 	return rate
+}
+
+// fixedDepositShareAt is the client's share in force for a month window
+// ending on `period` ("2006-01"): the base split the placement was struck
+// at, unless a dated change on or before that month has since overtaken it
+// — the same "walk forward, latest applicable wins" rule rateAt above and a
+// facility's own profit split (shareAt) are read by. Months before a change
+// keep the split they were struck at; nothing already scheduled is restated.
+func fixedDepositShareAt(base float64, changes []PrivateFinancingShareChange, period string) float64 {
+	share := base
+	for _, change := range changes {
+		if change.EffectiveFrom <= period {
+			share = change.ClientSharePct
+		} else {
+			break
+		}
+	}
+	return share
 }
 
 /* ---- The schedule itself ---- */
@@ -538,7 +565,8 @@ func buildProfitMonths(principal, ratePct float64, start, maturity, asOf time.Ti
 		}
 		expenses := round2(wht + finalWHT + fee)
 		net := round2(gross - expenses)
-		clientShare := round2(net * terms.ClientSharePct / 100)
+		clientSharePct := fixedDepositShareAt(terms.ClientSharePct, terms.ShareChanges, w.end.Format("2006-01"))
+		clientShare := round2(net * clientSharePct / 100)
 		// What the bank actually pays into custody: gross less only the
 		// withholding it deducts at source — none of the firm's own
 		// downstream expenses, which are settled separately.
@@ -1182,5 +1210,116 @@ func RemoveFixedDepositRateChange(actor *models.User, orderID, month string) (*m
 
 	RecordOrderAudit(actor, "Removed a deposit rate change", order.ID, placementLabel(*order),
 		fmt.Sprintf("the %s change; that month onward now reverts to the rate in force before it", month))
+	return order, nil
+}
+
+/* ---- Renegotiating a placement's own client/bank split ---- */
+
+// AddFixedDepositShareChange renegotiates a placement's own client/bank
+// split from the month named onward — the same dated-change pattern this
+// placement's own rate uses (AddFixedDepositRateChange) and a facility's
+// profit split uses (UpdatePrivateFinancingSplit). Months before the change
+// keep the split they were struck at; see fixedDepositShareAt. Nothing
+// already scheduled or posted is restated.
+func AddFixedDepositShareChange(actor *models.User, orderID, effectiveFrom string, clientSharePct float64) (*models.Order, error) {
+	order, err := requireFixedDeposit(orderID)
+	if err != nil {
+		return nil, err
+	}
+	if clientSharePct < 0 || clientSharePct > 100 {
+		return nil, BadRequest("The client's share must be between 0 and 100 per cent")
+	}
+	if order.Status != OrderApproved {
+		return nil, Conflict("This placement is not open, so its split no longer decides anything")
+	}
+
+	month, err := resolveShareChangeMonth(effectiveFrom)
+	if err != nil {
+		return nil, err
+	}
+
+	existing := parseShareChanges(order.Details[detailShareChanges])
+	changes := make([]PrivateFinancingShareChange, 0, len(existing)+1)
+	for _, change := range existing {
+		if change.EffectiveFrom != month {
+			changes = append(changes, change)
+		}
+	}
+	changes = append(changes, PrivateFinancingShareChange{
+		EffectiveFrom:  month,
+		ClientSharePct: round2(clientSharePct),
+		FirmSharePct:   round2(100 - clientSharePct),
+	})
+	sort.SliceStable(changes, func(i, j int) bool {
+		return changes[i].EffectiveFrom < changes[j].EffectiveFrom
+	})
+
+	details := order.Details
+	if details == nil {
+		details = models.OrderDetails{}
+	}
+	details[detailShareChanges] = encodeShareChanges(changes)
+
+	if err := DB.Model(&models.Order{}).Where("id = ?", order.ID).
+		Update("details", details).Error; err != nil {
+		return nil, err
+	}
+	order.Details = details
+
+	// What the placement was dividing on immediately before the change takes
+	// effect — the figure the desk is actually moving away from, which on a
+	// placement renegotiated before is not necessarily its base split.
+	previous := fixedDepositShareAt(DefaultClientSharePct, existing, month)
+	if configured := configuredClientSharePctFor(order.AssetClass, order.PlacementDate); configured != nil {
+		previous = fixedDepositShareAt(*configured, existing, month)
+	}
+	if raw := strings.TrimSpace(order.Details[detailClientSharePct]); raw != "" {
+		if value, err := strconv.ParseFloat(strings.TrimSuffix(raw, "%"), 64); err == nil && value >= 0 && value <= 100 {
+			previous = fixedDepositShareAt(value, existing, month)
+		}
+	}
+
+	RecordOrderAudit(actor, "Renegotiated deposit profit split", order.ID, placementLabel(*order),
+		fmt.Sprintf("client share %.2f%% → %.2f%%, effective %s; months before then keep their original split",
+			previous, round2(clientSharePct), month))
+	return order, nil
+}
+
+// RemoveFixedDepositShareChange drops one dated split change, reverting that
+// month onward to whatever split was in force immediately before it.
+func RemoveFixedDepositShareChange(actor *models.User, orderID, month string) (*models.Order, error) {
+	order, err := requireFixedDeposit(orderID)
+	if err != nil {
+		return nil, err
+	}
+
+	existing := parseShareChanges(order.Details[detailShareChanges])
+	changes := make([]PrivateFinancingShareChange, 0, len(existing))
+	removed := false
+	for _, change := range existing {
+		if change.EffectiveFrom == month {
+			removed = true
+			continue
+		}
+		changes = append(changes, change)
+	}
+	if !removed {
+		return nil, NotFound("No split change is on file for that month")
+	}
+
+	details := order.Details
+	if details == nil {
+		details = models.OrderDetails{}
+	}
+	details[detailShareChanges] = encodeShareChanges(changes)
+
+	if err := DB.Model(&models.Order{}).Where("id = ?", order.ID).
+		Update("details", details).Error; err != nil {
+		return nil, err
+	}
+	order.Details = details
+
+	RecordOrderAudit(actor, "Removed a deposit split change", order.ID, placementLabel(*order),
+		fmt.Sprintf("the %s change; that month onward now reverts to the split in force before it", month))
 	return order, nil
 }
