@@ -259,15 +259,20 @@ type AssetClassInput struct {
 // SaveAssetClass creates or amends one class, then checks the universe still
 // admits a valid allocation.
 func SaveAssetClass(actor *models.User, id string, input AssetClassInput) (*models.AssetClass, error) {
-	class := models.AssetClass{ID: uuid.NewString(), Active: true, CreatedBy: actor.ID}
 	creating := id == ""
-	if !creating {
-		if err := DB.Where("id = ?", id).First(&class).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return nil, NotFound("Asset class not found")
-			}
-			return nil, err
+	// Built empty and only filled in below: GORM's First folds a non-zero
+	// primary key already on the destination into the query it runs, ANDed
+	// with the WHERE clause given it — a class struct pre-seeded with a
+	// fresh random ID here would turn every edit's own lookup into "id = ?
+	// AND id = <that random ID>", which a genuine row can never match.
+	var class models.AssetClass
+	if creating {
+		class = models.AssetClass{ID: uuid.NewString(), Active: true, CreatedBy: actor.ID}
+	} else if err := DB.Where("id = ?", id).First(&class).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, NotFound("Asset class not found")
 		}
+		return nil, err
 	}
 	before := class
 
