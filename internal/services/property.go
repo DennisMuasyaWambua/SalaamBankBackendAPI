@@ -525,10 +525,12 @@ func CreateProperty(actor *models.User, input CreatePropertyInput) (*models.Prop
 	return &property, nil
 }
 
-// UpdatePropertyInput carries the register's own descriptive and acquisition
-// fields — everything about a property except what it is currently worth,
-// which is changed only through RecordValuation so the valuation history and
-// the register never disagree about why CurrentValue moved.
+// UpdatePropertyInput carries every field CreatePropertyInput does — the
+// same form, correcting instead of registering. A later Add Valuation still
+// remains the way a *new* valuation is recorded over time, with its own
+// history row; this only corrects what the register currently reads,
+// including a first figure keyed in wrongly at registration. The valuation
+// history already on file is never rewritten — see RecordValuation.
 type UpdatePropertyInput struct {
 	Name        string `json:"name"`
 	Type        string `json:"type"`
@@ -538,21 +540,30 @@ type UpdatePropertyInput struct {
 	// against.
 	LettableAreaSqft float64 `json:"lettable_area_sqft"`
 
-	// The cost basis every return on the asset is measured from. Corrected
-	// here rather than left to drift once a figure was keyed in wrongly;
-	// the valuation history it is compared against is untouched.
+	// The cost basis every return on the asset is measured from.
 	AcquisitionDate  string  `json:"acquisition_date"`
 	Currency         string  `json:"currency"`
 	AcquisitionValue float64 `json:"acquisition_value"`
 	HeldBy           string  `json:"held_by"`
 	// Blank is the fund itself rather than any one mandate.
 	PortfolioID string `json:"portfolio_id"`
+
+	// What the property currently reads as being worth, and the valuation
+	// it was last read from. Defaults the same way CreatePropertyInput's do
+	// where left blank.
+	CurrentValue  float64 `json:"current_value"`
+	ValuationDate string  `json:"valuation_date"`
+	Valuer        string  `json:"valuer"`
+	NextValuation string  `json:"next_valuation"`
 }
 
-// UpdateProperty corrects the register's own details on a property already
-// on file. It never touches CurrentValue, ValuationDate, Valuer or
-// NextValuation — those move only through RecordValuation, which keeps its
-// own history of why.
+// UpdateProperty corrects every detail on a property already on file — the
+// same fields CreateProperty captures, including what it currently reads as
+// worth. It moves CurrentValue directly rather than through a new
+// PropertyValuation row: this is a correction of the register's own figure,
+// not a new valuation event, so the valuation history already on file is
+// left exactly as recorded. Recording an actual new valuation over time
+// still belongs to RecordValuation.
 func UpdateProperty(actor *models.User, propertyID string, input UpdatePropertyInput) (*models.Property, error) {
 	property, err := getProperty(propertyID)
 	if err != nil {
@@ -593,8 +604,38 @@ func UpdateProperty(actor *models.User, propertyID string, input UpdatePropertyI
 	if input.AcquisitionValue <= 0 {
 		return nil, BadRequest("The acquisition value must be greater than zero")
 	}
+	if input.CurrentValue < 0 {
+		return nil, BadRequest("Values cannot be negative")
+	}
 	if input.LettableAreaSqft < 0 {
 		return nil, BadRequest("Lettable area cannot be negative")
+	}
+
+	// A property is worth what was paid for it, on the day it was paid for,
+	// until a valuer says otherwise — the same default CreateProperty
+	// applies, for an edit that clears the current value rather than
+	// correcting it.
+	current := input.CurrentValue
+	if current == 0 {
+		current = input.AcquisitionValue
+	}
+	valuationDate := strings.TrimSpace(input.ValuationDate)
+	if valuationDate == "" {
+		valuationDate = acquisitionDate
+	}
+	valuationDate, err = requiredDate(valuationDate)
+	if err != nil {
+		return nil, err
+	}
+	nextValuationDate := strings.TrimSpace(input.NextValuation)
+	if nextValuationDate == "" {
+		if nextValuationDate, err = addMonths(valuationDate, 12); err != nil {
+			return nil, BadRequest("The valuation date is not a date a year can be counted from")
+		}
+	}
+	nextValuation, err := optionalDate(nextValuationDate)
+	if err != nil {
+		return nil, err
 	}
 
 	var portfolioID *string
@@ -618,7 +659,8 @@ func UpdateProperty(actor *models.User, propertyID string, input UpdatePropertyI
 		return nil, err
 	}
 
-	before := fmt.Sprintf("%s at %s, acquired at %s", property.Type, property.Location, plainAmount(property.AcquisitionValue))
+	before := fmt.Sprintf("%s at %s, acquired at %s, valued at %s",
+		property.Type, property.Location, plainAmount(property.AcquisitionValue), plainAmount(property.CurrentValue))
 
 	updates := map[string]any{
 		"name":               name,
@@ -631,6 +673,10 @@ func UpdateProperty(actor *models.User, propertyID string, input UpdatePropertyI
 		"acquisition_value":  round2(input.AcquisitionValue),
 		"held_by":            heldBy,
 		"portfolio_id":       portfolioID,
+		"current_value":      round2(current),
+		"valuation_date":     valuationDate,
+		"valuer":             strings.TrimSpace(input.Valuer),
+		"next_valuation":     nextValuation,
 		"updated_at":         time.Now(),
 	}
 	if err := DB.Model(&models.Property{}).Where("id = ?", property.ID).Updates(updates).Error; err != nil {
@@ -643,7 +689,8 @@ func UpdateProperty(actor *models.User, propertyID string, input UpdatePropertyI
 	}
 
 	RecordAudit(actor, AuditModuleProperty, "Edited property", updated.Reference+" "+updated.Name,
-		before+" → "+fmt.Sprintf("%s at %s, acquired at %s", updated.Type, updated.Location, plainAmount(updated.AcquisitionValue)))
+		before+" → "+fmt.Sprintf("%s at %s, acquired at %s, valued at %s",
+			updated.Type, updated.Location, plainAmount(updated.AcquisitionValue), plainAmount(updated.CurrentValue)))
 	return updated, nil
 }
 

@@ -1349,6 +1349,18 @@ func registerOrderRoutes(r chi.Router) {
 			Post("/{orderID}/share-changes", handlers.AddFixedDepositShareChangeHandler)
 		r.With(auth.RequirePermission(services.PermOrdersCreate)).
 			Delete("/{orderID}/share-changes/{month}", handlers.RemoveFixedDepositShareChangeHandler)
+		// A sukuk holding's own client/bank split, and a special fund's own
+		// — the same dated-change pattern as the deposit split just above.
+		// Coupons and distributions already recorded keep the split they
+		// were struck at.
+		r.With(auth.RequirePermission(services.PermOrdersCreate)).
+			Post("/{orderID}/sukuk-share-changes", handlers.AddSukukShareChangeHandler)
+		r.With(auth.RequirePermission(services.PermOrdersCreate)).
+			Delete("/{orderID}/sukuk-share-changes/{month}", handlers.RemoveSukukShareChangeHandler)
+		r.With(auth.RequirePermission(services.PermOrdersCreate)).
+			Post("/{orderID}/special-fund-share-changes", handlers.AddSpecialFundShareChangeHandler)
+		r.With(auth.RequirePermission(services.PermOrdersCreate)).
+			Delete("/{orderID}/special-fund-share-changes/{month}", handlers.RemoveSpecialFundShareChangeHandler)
 		// Stricter than reject: removes the record entirely rather than
 		// leaving it on file with a decision against it.
 		r.With(auth.RequirePermission(services.PermOrdersApprove)).

@@ -475,6 +475,96 @@ func RemoveFixedDepositShareChangeHandler(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, order)
 }
 
+// AddSukukShareChangeHandler POST /api/orders/{orderID}/sukuk-share-changes
+func AddSukukShareChangeHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	var input struct {
+		ClientSharePct *float64 `json:"client_share_pct"`
+		EffectiveFrom  string   `json:"effective_from"`
+	}
+	if err := decode(r, &input); err != nil {
+		writeError(w, err)
+		return
+	}
+	if input.ClientSharePct == nil {
+		writeError(w, services.BadRequest("client_share_pct is required"))
+		return
+	}
+
+	order, err := services.AddSukukShareChange(actor, chi.URLParam(r, "orderID"),
+		input.EffectiveFrom, *input.ClientSharePct)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, order)
+}
+
+// RemoveSukukShareChangeHandler DELETE /api/orders/{orderID}/sukuk-share-changes/{month}
+func RemoveSukukShareChangeHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	order, err := services.RemoveSukukShareChange(actor, chi.URLParam(r, "orderID"), chi.URLParam(r, "month"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, order)
+}
+
+// AddSpecialFundShareChangeHandler POST /api/orders/{orderID}/special-fund-share-changes
+func AddSpecialFundShareChangeHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	var input struct {
+		ClientSharePct *float64 `json:"client_share_pct"`
+		EffectiveFrom  string   `json:"effective_from"`
+	}
+	if err := decode(r, &input); err != nil {
+		writeError(w, err)
+		return
+	}
+	if input.ClientSharePct == nil {
+		writeError(w, services.BadRequest("client_share_pct is required"))
+		return
+	}
+
+	order, err := services.AddSpecialFundShareChange(actor, chi.URLParam(r, "orderID"),
+		input.EffectiveFrom, *input.ClientSharePct)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, order)
+}
+
+// RemoveSpecialFundShareChangeHandler DELETE /api/orders/{orderID}/special-fund-share-changes/{month}
+func RemoveSpecialFundShareChangeHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	order, err := services.RemoveSpecialFundShareChange(actor, chi.URLParam(r, "orderID"), chi.URLParam(r, "month"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, order)
+}
+
 // DeleteOrderHandler DELETE /api/orders/{orderID}
 func DeleteOrderHandler(w http.ResponseWriter, r *http.Request) {
 	actor, err := currentUser(r)

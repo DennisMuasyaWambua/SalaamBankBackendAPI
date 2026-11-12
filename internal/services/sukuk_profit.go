@@ -2,6 +2,8 @@ package services
 
 import (
 	"fmt"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -99,6 +101,25 @@ func SukukCouponScheduleFor(orderID, asOf string) (*SukukCouponSchedule, error) 
 	placement := normaliseDate(*row.PlacementDate)
 	maturity := normaliseDate(*row.MaturityDate)
 	terms := defaultProfitScheduleTerms(row.Currency, row.Custodian)
+	// The asset class's own approved default as of the month this holding
+	// was placed — frozen there, so a default approved afterwards never
+	// reaches back into paper already held. A holding's own override, flat
+	// or dated, stands over that; see detailClientSharePct and
+	// detailShareChanges, the same two-layer pattern a fixed deposit reads
+	// its split by.
+	if configured := configuredClientSharePctFor("Sukuk", &placement); configured != nil {
+		terms.ClientSharePct = *configured
+	}
+	if raw := strings.TrimSpace(details[detailClientSharePct]); raw != "" {
+		if value, err := strconv.ParseFloat(strings.TrimSuffix(raw, "%"), 64); err == nil && value >= 0 && value <= 100 {
+			terms.ClientSharePct = value
+			terms.Overridden = true
+		}
+	}
+	terms.ShareChanges = parseShareChanges(details[detailShareChanges])
+	if len(terms.ShareChanges) > 0 {
+		terms.Overridden = true
+	}
 
 	coupons := sukukCouponMonths(row, placement, maturity, ppy, terms, at)
 	total, earned := summariseMonths(coupons, 1)
@@ -139,15 +160,15 @@ func sukukCouponMonths(row scheduleOrderRow, placement, maturity string, ppy int
 	periodMonths := 12 / ppy
 	onProfit := terms.CustodyFeeBasis == CustodyFeeBasisProfit
 
-	clientPct := terms.ClientSharePct
-	if configured := configuredClientSharePctFor("Sukuk", &placement); configured != nil {
-		clientPct = *configured
-	}
-
 	months := make([]ProfitScheduleMonth, 0, len(dates))
 	start := placement
 	runningGross, runningDays := 0.0, 0
 	for _, end := range dates {
+		endDate, err := time.Parse(dateLayout, end)
+		if err != nil {
+			continue
+		}
+
 		gross := coupon
 		wht := round2(gross * terms.WithholdingTaxPct / 100)
 		finalWHT := round2(gross * terms.FinalWithholdingTaxPct / 100)
@@ -159,17 +180,18 @@ func sukukCouponMonths(row scheduleOrderRow, placement, maturity string, ppy int
 		}
 		expenses := round2(wht + finalWHT + fee)
 		net := round2(gross - expenses)
-		clientShare := round2(net * clientPct / 100)
+		// The split in force for the coupon falling due this period: the
+		// holding's own base (class default or its own flat override),
+		// moved on by any dated change effective this coupon's month or
+		// earlier. Coupons already fallen due keep the split they fell due
+		// on — nothing paid is restated by a change recorded afterwards.
+		sharePct := fixedDepositShareAt(terms.ClientSharePct, terms.ShareChanges, endDate.Format("2006-01"))
+		clientShare := round2(net * sharePct / 100)
 		receivable := round2(gross - wht)
 
 		days := sukukActualDays(start, end)
 		runningGross = round2(runningGross + gross)
 		runningDays += days
-
-		endDate, err := time.Parse(dateLayout, end)
-		if err != nil {
-			continue
-		}
 
 		months = append(months, ProfitScheduleMonth{
 			Period: endDate.Format("2006-01"),
@@ -188,6 +210,127 @@ func sukukCouponMonths(row scheduleOrderRow, placement, maturity string, ppy int
 		start = end
 	}
 	return months
+}
+
+/* ---- Renegotiating a holding's own client/bank split ---- */
+
+// requireSukuk loads an order and checks it is a sukuk — the one class a
+// coupon split renegotiation applies to.
+func requireSukuk(orderID string) (*models.Order, error) {
+	order, err := getOrder(orderID)
+	if err != nil {
+		return nil, err
+	}
+	if !strings.EqualFold(order.AssetClass, "sukuk") {
+		return nil, BadRequest("Only a sukuk holding carries a coupon split to renegotiate this way")
+	}
+	return order, nil
+}
+
+// AddSukukShareChange renegotiates a sukuk holding's own client/bank split
+// from the month named onward — the same dated-change pattern a fixed
+// deposit's own split and a facility's profit split use. Coupons already
+// fallen due keep the split they fell due on; nothing already paid is
+// restated.
+func AddSukukShareChange(actor *models.User, orderID, effectiveFrom string, clientSharePct float64) (*models.Order, error) {
+	order, err := requireSukuk(orderID)
+	if err != nil {
+		return nil, err
+	}
+	if clientSharePct < 0 || clientSharePct > 100 {
+		return nil, BadRequest("The client's share must be between 0 and 100 per cent")
+	}
+	if order.Status != OrderApproved {
+		return nil, Conflict("This holding is not open, so its split no longer decides anything")
+	}
+
+	month, err := resolveShareChangeMonth(effectiveFrom)
+	if err != nil {
+		return nil, err
+	}
+
+	existing := parseShareChanges(order.Details[detailShareChanges])
+	changes := make([]PrivateFinancingShareChange, 0, len(existing)+1)
+	for _, change := range existing {
+		if change.EffectiveFrom != month {
+			changes = append(changes, change)
+		}
+	}
+	changes = append(changes, PrivateFinancingShareChange{
+		EffectiveFrom:  month,
+		ClientSharePct: round2(clientSharePct),
+		FirmSharePct:   round2(100 - clientSharePct),
+	})
+	sort.SliceStable(changes, func(i, j int) bool {
+		return changes[i].EffectiveFrom < changes[j].EffectiveFrom
+	})
+
+	details := order.Details
+	if details == nil {
+		details = models.OrderDetails{}
+	}
+	details[detailShareChanges] = encodeShareChanges(changes)
+
+	if err := DB.Model(&models.Order{}).Where("id = ?", order.ID).
+		Update("details", details).Error; err != nil {
+		return nil, err
+	}
+	order.Details = details
+
+	base := DefaultClientSharePct
+	if configured := configuredClientSharePctFor(order.AssetClass, order.PlacementDate); configured != nil {
+		base = *configured
+	}
+	if raw := strings.TrimSpace(order.Details[detailClientSharePct]); raw != "" {
+		if value, err := strconv.ParseFloat(strings.TrimSuffix(raw, "%"), 64); err == nil && value >= 0 && value <= 100 {
+			base = value
+		}
+	}
+	previous := fixedDepositShareAt(base, existing, month)
+
+	RecordOrderAudit(actor, "Renegotiated sukuk coupon split", order.ID, placementLabel(*order),
+		fmt.Sprintf("client share %.2f%% → %.2f%%, effective %s; coupons falling due before then keep their original split",
+			previous, round2(clientSharePct), month))
+	return order, nil
+}
+
+// RemoveSukukShareChange drops one dated split change, reverting that month
+// onward to whatever split was in force immediately before it.
+func RemoveSukukShareChange(actor *models.User, orderID, month string) (*models.Order, error) {
+	order, err := requireSukuk(orderID)
+	if err != nil {
+		return nil, err
+	}
+
+	existing := parseShareChanges(order.Details[detailShareChanges])
+	changes := make([]PrivateFinancingShareChange, 0, len(existing))
+	removed := false
+	for _, change := range existing {
+		if change.EffectiveFrom == month {
+			removed = true
+			continue
+		}
+		changes = append(changes, change)
+	}
+	if !removed {
+		return nil, NotFound("No split change is on file for that month")
+	}
+
+	details := order.Details
+	if details == nil {
+		details = models.OrderDetails{}
+	}
+	details[detailShareChanges] = encodeShareChanges(changes)
+
+	if err := DB.Model(&models.Order{}).Where("id = ?", order.ID).
+		Update("details", details).Error; err != nil {
+		return nil, err
+	}
+	order.Details = details
+
+	RecordOrderAudit(actor, "Removed a sukuk split change", order.ID, placementLabel(*order),
+		fmt.Sprintf("the %s change; that month onward now reverts to the split in force before it", month))
+	return order, nil
 }
 
 /* ---- Collecting a coupon into cash ---- */

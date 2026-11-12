@@ -2,6 +2,8 @@ package services
 
 import (
 	"fmt"
+	"sort"
+	"strconv"
 	"strings"
 
 	"fundmanagementbackend/internal/models"
@@ -80,6 +82,17 @@ func RecordSpecialFundDistribution(actor *models.User, orderID string,
 	if configured := configuredClientSharePctFor("Special Fund", order.PlacementDate); configured != nil {
 		clientPct = *configured
 	}
+	// The fund's own override, flat or dated, stands over the asset class's
+	// approved default — the same two-layer pattern a fixed deposit and a
+	// sukuk holding read their split by. A distribution already recorded
+	// keeps the split it was posted on; only one dated from this change's
+	// month onward reads the new figure.
+	if raw := strings.TrimSpace(order.Details[detailClientSharePct]); raw != "" {
+		if value, err := strconv.ParseFloat(strings.TrimSuffix(raw, "%"), 64); err == nil && value >= 0 && value <= 100 {
+			clientPct = value
+		}
+	}
+	clientPct = fixedDepositShareAt(clientPct, parseShareChanges(order.Details[detailShareChanges]), date[:7])
 
 	gross := round2(input.Amount)
 	wht := round2(gross * terms.WithholdingTaxPct / 100)
@@ -128,4 +141,125 @@ func RecordSpecialFundDistribution(actor *models.User, orderID string,
 		fmt.Sprintf("%.2f %s gross, %.2f client share%s", gross, order.Currency, clientShare, notes))
 
 	return &SpecialFundDistributionResult{OrderID: order.ID, Date: date, Figures: figures}, nil
+}
+
+/* ---- Renegotiating a fund's own client/bank split ---- */
+
+// requireSpecialFund loads an order and checks it is a special fund — the
+// one class a distribution split renegotiation applies to.
+func requireSpecialFund(orderID string) (*models.Order, error) {
+	order, err := getOrder(orderID)
+	if err != nil {
+		return nil, err
+	}
+	if !strings.EqualFold(order.AssetClass, "special fund") {
+		return nil, BadRequest("Only a special fund carries a distribution split to renegotiate this way")
+	}
+	return order, nil
+}
+
+// AddSpecialFundShareChange renegotiates a fund's own client/bank split from
+// the month named onward — the same dated-change pattern a fixed deposit's
+// own split and a sukuk holding's coupon split use. A distribution already
+// recorded keeps the split it was posted on; only one dated from this
+// change's month onward reads the new figure.
+func AddSpecialFundShareChange(actor *models.User, orderID, effectiveFrom string, clientSharePct float64) (*models.Order, error) {
+	order, err := requireSpecialFund(orderID)
+	if err != nil {
+		return nil, err
+	}
+	if clientSharePct < 0 || clientSharePct > 100 {
+		return nil, BadRequest("The client's share must be between 0 and 100 per cent")
+	}
+	if order.Status != OrderApproved {
+		return nil, Conflict("This fund is not open, so its split no longer decides anything")
+	}
+
+	month, err := resolveShareChangeMonth(effectiveFrom)
+	if err != nil {
+		return nil, err
+	}
+
+	existing := parseShareChanges(order.Details[detailShareChanges])
+	changes := make([]PrivateFinancingShareChange, 0, len(existing)+1)
+	for _, change := range existing {
+		if change.EffectiveFrom != month {
+			changes = append(changes, change)
+		}
+	}
+	changes = append(changes, PrivateFinancingShareChange{
+		EffectiveFrom:  month,
+		ClientSharePct: round2(clientSharePct),
+		FirmSharePct:   round2(100 - clientSharePct),
+	})
+	sort.SliceStable(changes, func(i, j int) bool {
+		return changes[i].EffectiveFrom < changes[j].EffectiveFrom
+	})
+
+	details := order.Details
+	if details == nil {
+		details = models.OrderDetails{}
+	}
+	details[detailShareChanges] = encodeShareChanges(changes)
+
+	if err := DB.Model(&models.Order{}).Where("id = ?", order.ID).
+		Update("details", details).Error; err != nil {
+		return nil, err
+	}
+	order.Details = details
+
+	base := DefaultClientSharePct
+	if configured := configuredClientSharePctFor(order.AssetClass, order.PlacementDate); configured != nil {
+		base = *configured
+	}
+	if raw := strings.TrimSpace(order.Details[detailClientSharePct]); raw != "" {
+		if value, err := strconv.ParseFloat(strings.TrimSuffix(raw, "%"), 64); err == nil && value >= 0 && value <= 100 {
+			base = value
+		}
+	}
+	previous := fixedDepositShareAt(base, existing, month)
+
+	RecordOrderAudit(actor, "Renegotiated special fund split", order.ID, placementLabel(*order),
+		fmt.Sprintf("client share %.2f%% → %.2f%%, effective %s; distributions recorded before then keep their original split",
+			previous, round2(clientSharePct), month))
+	return order, nil
+}
+
+// RemoveSpecialFundShareChange drops one dated split change, reverting that
+// month onward to whatever split was in force immediately before it.
+func RemoveSpecialFundShareChange(actor *models.User, orderID, month string) (*models.Order, error) {
+	order, err := requireSpecialFund(orderID)
+	if err != nil {
+		return nil, err
+	}
+
+	existing := parseShareChanges(order.Details[detailShareChanges])
+	changes := make([]PrivateFinancingShareChange, 0, len(existing))
+	removed := false
+	for _, change := range existing {
+		if change.EffectiveFrom == month {
+			removed = true
+			continue
+		}
+		changes = append(changes, change)
+	}
+	if !removed {
+		return nil, NotFound("No split change is on file for that month")
+	}
+
+	details := order.Details
+	if details == nil {
+		details = models.OrderDetails{}
+	}
+	details[detailShareChanges] = encodeShareChanges(changes)
+
+	if err := DB.Model(&models.Order{}).Where("id = ?", order.ID).
+		Update("details", details).Error; err != nil {
+		return nil, err
+	}
+	order.Details = details
+
+	RecordOrderAudit(actor, "Removed a special fund split change", order.ID, placementLabel(*order),
+		fmt.Sprintf("the %s change; that month onward now reverts to the split in force before it", month))
+	return order, nil
 }
