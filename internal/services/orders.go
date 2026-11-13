@@ -367,9 +367,16 @@ func CreateOrder(actor *models.User, input CreateOrderInput) (*models.Order, err
 	if err != nil {
 		return nil, err
 	}
+	portfolio, err := GetPortfolio(input.PortfolioID)
+	if err != nil {
+		return nil, err
+	}
 
 	if err := DB.Transaction(func(tx *gorm.DB) error {
-		return insertApprovedOrder(tx, actor, order)
+		if err := insertApprovedOrder(tx, actor, order); err != nil {
+			return err
+		}
+		return recordOrderInvestmentJournal(tx, actor.ID, order, portfolio)
 	}); err != nil {
 		return nil, err
 	}
@@ -379,6 +386,87 @@ func CreateOrder(actor *models.User, input CreateOrderInput) (*models.Order, err
 			order.Amount, order.Currency, order.PriceRate,
 			orderDateLabel(order.PlacementDate), orderDateLabel(order.MaturityDate)))
 	return order, nil
+}
+
+// recordOrderInvestmentJournal posts the cash draw-down an order's own
+// approval represents: debit the asset class's own capitalisation account
+// (investmentAccount — a BOA-custodied Fixed Deposit capitalises onto its
+// own account, the same override resolveAccounts applies for a manual
+// capture), credit the portfolio's custody cash account in the order's own
+// currency. It is the TxnTypeInvestment posting rule already defined in
+// postingRules, raised automatically the instant an order is created
+// rather than left to a manual Transaction capture — CreateOrder commits
+// the order as fully approved in one step with no separate checker left to
+// post it by hand, so the draw-down is posted under that same authority.
+//
+// Property is never reached here: it is acquired into its own register,
+// not through an order (see property.go) — so cash placed into a property
+// deal still draws down nothing automatically, the one asset class this
+// does not yet cover.
+func recordOrderInvestmentJournal(tx *gorm.DB, actorID int64, order *models.Order, portfolio *models.Portfolio) error {
+	if round2(order.Amount) <= 0 {
+		return nil
+	}
+
+	debit := investmentAccount(order.AssetClass)
+	if isFixedDepositClass(order.AssetClass) && strings.Contains(strings.ToLower(portfolio.Custodian), "boa") {
+		debit = AccFixedDepositsBOA
+	}
+	credit, err := cashAccountFor(portfolio.Custodian, order.Currency)
+	if err != nil {
+		return err
+	}
+	if err := requireAccount(debit); err != nil {
+		return err
+	}
+	if err := requireAccount(credit); err != nil {
+		return err
+	}
+
+	date := time.Now().Format(dateLayout)
+	if order.PlacementDate != nil && strings.TrimSpace(*order.PlacementDate) != "" {
+		date = *order.PlacementDate
+	}
+
+	fxRate := 1.0
+	currency := strings.ToUpper(strings.TrimSpace(order.Currency))
+	if currency == "" {
+		currency = baseCurrency
+	} else if currency != baseCurrency {
+		rate, err := holdingExchangeRate(currency, date)
+		if err != nil {
+			return err
+		}
+		fxRate = rate
+	}
+
+	now := time.Now()
+	narration := fmt.Sprintf("Invested in %s — %s", order.AssetClass, placementLabel(*order))
+	txn := &models.Transaction{
+		ID:            uuid.NewString(),
+		Reference:     generateReference(models.TxnTypeInvestment),
+		TxnType:       models.TxnTypeInvestment,
+		TxnDate:       date,
+		PortfolioID:   &order.PortfolioID,
+		ClientID:      &portfolio.ClientID,
+		OrderID:       &order.ID,
+		Currency:      currency,
+		Amount:        round2(order.Amount),
+		FXRate:        fxRate,
+		BaseAmount:    round2(order.Amount * fxRate),
+		DebitAccount:  debit,
+		CreditAccount: credit,
+		Narration:     narration,
+		Status:        models.TxnPosted,
+		MakerID:       actorID,
+		CheckerID:     &actorID,
+		PostedAt:      &now,
+		CreatedAt:     now,
+	}
+	if err := tx.Create(txn).Error; err != nil {
+		return err
+	}
+	return writeJournalPair(tx, txn, narration)
 }
 
 // OrderDetailFor is one order exactly as it is on file — every field an

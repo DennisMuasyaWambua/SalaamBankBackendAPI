@@ -935,6 +935,13 @@ func registerPortfolioRoutes(r chi.Router) {
 			Post("/", handlers.NewPortfolioHandler)
 		r.With(auth.RequirePermission(services.PermPortfoliosRead)).
 			Get("/{portfolioID}", handlers.GetPortfolioHandler)
+		// Reach-back for a portfolio raised before its own placement posted
+		// an opening cash receipt automatically — see
+		// services.BackfillPortfolioOpeningCashReceipts. Takes the posting
+		// right, not the portfolio-write one: it puts a client position on
+		// the books the same as any other ledger entry does.
+		r.With(auth.RequirePermission(services.PermAccountingPost)).
+			Post("/backfill-opening-cash", handlers.BackfillPortfolioOpeningCashHandler)
 		// What the mandate is worth, and what it is being charged. Both hang
 		// off the portfolio because that is where a reader looking at one
 		// would expect them, and both are gated on their own grants rather

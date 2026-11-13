@@ -94,7 +94,7 @@ func absaStatementLegs() []models.JournalEntry {
 
 func TestCashStatementMatchesTheCustodiansOwn(t *testing.T) {
 	opening, lines, totalDebit, totalCredit, closing :=
-		buildCashStatementLines(absaStatementLegs(), map[string]string{}, "2026-01-01", "2026-06-01")
+		buildCashStatementLines(absaStatementLegs(), map[string]string{}, map[string]bool{}, "2026-01-01", "2026-06-01")
 
 	if opening != 10_710.53 {
 		t.Errorf("opening balance = %.2f, want 10710.53", opening)
@@ -148,7 +148,7 @@ func TestCashStatementReadsDebitAndCreditAsPosted(t *testing.T) {
 		leg("2026-01-05", "8381", models.SideDebit, 3_010.42),
 		leg("2026-01-21", "8987", models.SideCredit, 636.17),
 	}
-	_, lines, _, _, _ := buildCashStatementLines(legs, map[string]string{}, "", "")
+	_, lines, _, _, _ := buildCashStatementLines(legs, map[string]string{}, map[string]bool{}, "", "")
 
 	if lines[0].Debit != 3_010.42 || lines[0].Credit != 0 {
 		t.Errorf("a debit leg (a liquidation, profit received) should read as Debit 3010.42 / Credit 0, got Debit %.2f / Credit %.2f",
@@ -168,7 +168,7 @@ func TestCashStatementExcludesPostingsAfterTheWindow(t *testing.T) {
 		leg("2026-01-05", "IN1", models.SideDebit, 100),
 		leg("2026-07-01", "LATE", models.SideDebit, 999),
 	}
-	_, lines, totalDebit, _, closing := buildCashStatementLines(legs, map[string]string{}, "", "2026-06-01")
+	_, lines, totalDebit, _, closing := buildCashStatementLines(legs, map[string]string{}, map[string]bool{}, "", "2026-06-01")
 
 	if len(lines) != 1 {
 		t.Fatalf("got %d lines, want 1 — the late posting is outside the window", len(lines))
@@ -176,6 +176,36 @@ func TestCashStatementExcludesPostingsAfterTheWindow(t *testing.T) {
 	if totalDebit != 100 || closing != 100 {
 		t.Errorf("total debit = %.2f and closing = %.2f, want both 100 — the late posting must not count",
 			totalDebit, closing)
+	}
+}
+
+// A portfolio's own opening cash receipt folds into the opening balance
+// even on the account's full, unfiltered history (from and to both blank)
+// — it is always the account's starting position, never an ordinary line,
+// regardless of what window is open. See recordPortfolioOpeningCashReceipt
+// and transactionOpeningBalanceLookup.
+func TestCashStatementForcesAnOpeningReceiptIntoTheOpeningBalance(t *testing.T) {
+	legs := []models.JournalEntry{
+		leg("2026-09-09", "OPEN1", models.SideDebit, 620_000_000),
+		leg("2026-09-09", "OPEN2", models.SideDebit, 414_254_477.13),
+		leg("2026-11-13", "LATER", models.SideDebit, 1_457.99),
+	}
+	forceOpening := map[string]bool{"OPEN1": true, "OPEN2": true}
+
+	opening, lines, _, _, closing :=
+		buildCashStatementLines(legs, map[string]string{}, forceOpening, "", "")
+
+	if opening != 1_034_254_477.13 {
+		t.Errorf("opening balance = %.2f, want 1034254477.13 — both opening receipts, dated the same day as everything else", opening)
+	}
+	if len(lines) != 1 {
+		t.Fatalf("got %d lines, want 1 — the opening receipts are folded in, not listed", len(lines))
+	}
+	if lines[0].EntryNo != "LATER" {
+		t.Errorf("the only line should be the later posting, got %s", lines[0].EntryNo)
+	}
+	if closing != 1_034_255_935.12 {
+		t.Errorf("closing balance = %.2f, want 1034255935.12", closing)
 	}
 }
 

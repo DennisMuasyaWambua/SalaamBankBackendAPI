@@ -156,6 +156,40 @@ func cashAccountCurrency(accountCode string) string {
 	}
 }
 
+// openingBalanceNarrationPrefix marks a receipt as the opening cash balance
+// a portfolio's own placement raised the account with — see
+// recordPortfolioOpeningCashReceipt — rather than an ordinary client
+// receipt raised later (a top-up, say, captured the same way but never
+// meant to read as the account's own opening position).
+const openingBalanceNarrationPrefix = "Opening cash balance for "
+
+// transactionOpeningBalanceLookup is which of a set of transactions are a
+// portfolio's own opening cash receipt, keyed by transaction ID — read off
+// the one TxnTypeReceipt + narration shape recordPortfolioOpeningCashReceipt
+// ever posts, so a later, ordinary client receipt is never mistaken for one.
+func transactionOpeningBalanceLookup(transactionIDs []string) (map[string]bool, error) {
+	if len(transactionIDs) == 0 {
+		return map[string]bool{}, nil
+	}
+	var rows []struct {
+		ID        string `gorm:"column:id"`
+		TxnType   string `gorm:"column:txn_type"`
+		Narration string `gorm:"column:narration"`
+	}
+	if err := DB.Model(&models.Transaction{}).
+		Select("id, txn_type, narration").
+		Where("id IN ?", transactionIDs).
+		Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	opening := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		opening[row.ID] = row.TxnType == models.TxnTypeReceipt &&
+			strings.HasPrefix(row.Narration, openingBalanceNarrationPrefix)
+	}
+	return opening, nil
+}
+
 // buildCashStatementLines is the arithmetic half of a statement, kept free
 // of the database so it can be checked on its own: every leg already in
 // date order, folded into an opening balance, the lines in the window, and
@@ -165,8 +199,14 @@ func cashAccountCurrency(accountCode string) string {
 // end open. The opening balance always nets every posting before the
 // window starts regardless, so a statement for May opens on the account's
 // true position that day rather than on zero.
+//
+// forceOpening names the legs — by transaction ID — that fold into the
+// opening balance regardless of from: a portfolio's own opening cash
+// receipt (see transactionOpeningBalanceLookup) is always the account's
+// starting position, not a dated line within whatever window happens to be
+// open, including the account's own full, unfiltered history.
 func buildCashStatementLines(legs []models.JournalEntry, categories map[string]string,
-	from, to string) (opening float64, lines []CashStatementLine, totalDebit, totalCredit, closing float64) {
+	forceOpening map[string]bool, from, to string) (opening float64, lines []CashStatementLine, totalDebit, totalCredit, closing float64) {
 
 	lines = []CashStatementLine{}
 	running := 0.0
@@ -185,7 +225,7 @@ func buildCashStatementLines(legs []models.JournalEntry, categories map[string]s
 			out = leg.Amount
 		}
 
-		if from != "" && date < from {
+		if forceOpening[leg.TransactionID] || (from != "" && date < from) {
 			running = round2(running + in - out)
 			opening = running
 			continue
@@ -254,6 +294,10 @@ func BuildCashAccountStatement(accountCode, from, to string) (*CashAccountStatem
 	if err != nil {
 		return nil, err
 	}
+	openingReceipts, err := transactionOpeningBalanceLookup(txnIDs)
+	if err != nil {
+		return nil, err
+	}
 	for i, leg := range legs {
 		if amount, found := nativeAmounts[leg.TransactionID]; found {
 			legs[i].Amount = amount
@@ -263,7 +307,7 @@ func BuildCashAccountStatement(accountCode, from, to string) (*CashAccountStatem
 	fromDate := strings.TrimSpace(from)
 	toDate := strings.TrimSpace(to)
 	opening, lines, totalDebit, totalCredit, closing :=
-		buildCashStatementLines(legs, categories, fromDate, toDate)
+		buildCashStatementLines(legs, categories, openingReceipts, fromDate, toDate)
 
 	return &CashAccountStatement{
 		AccountCode:    accountCode,
