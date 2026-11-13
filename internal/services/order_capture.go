@@ -151,7 +151,8 @@ var orderCaptureSpecs = map[string]OrderCaptureSpec{
 				Hint: "How the fee below is struck. Blank follows the custodian: BOA prices on the " +
 					"profit each month earns, every other custodian on the principal."},
 			{Key: "custody_fee_pct", Label: "Custody fee %", Type: "number",
-				Hint: "Blank uses the custodian's own rate — BOA 1% of profit, every other custodian the firm's 0.1% p.a. on the principal."},
+				Hint: "Blank uses the custodian's own rate — BOA 1% of profit, every other custodian the firm's 0.1% p.a. on the principal, " +
+					"grossed up by 20% excise duty and then 16% VAT on the charge and that duty together, the way the custodian's own invoice totals it."},
 			{Key: "withholding_tax_pct", Label: "Withholding tax % at source", Type: "number",
 				Hint: "Deducted from gross profit by the bank. Blank uses the statutory 15% — BOA placements default to none, since what BOA pays over is already final."},
 			{Key: "final_withholding_tax_pct", Label: "Withholding tax % final", Type: "number",

@@ -136,12 +136,15 @@ func TestBuildProfitMonthsDeductionsAndSharing(t *testing.T) {
 	}{
 		{"withholding at source", january.WithholdingTax, 531.25},
 		{"final withholding", january.FinalWithholdingTax, 531.25},
-		{"custody fee", january.CustodyFee, 83.33},
+		// 83.33 base, +20% excise duty (16.67), +16% VAT on fee-and-excise
+		// (16.00) — Absa's own gross-up, not the base charge alone. See
+		// custodyFeeWithExciseAndVAT.
+		{"custody fee", january.CustodyFee, 116.00},
 		{"amount receivable", january.AmountReceivable, 3010.42},
-		{"total expenses", january.TotalExpenses, 1145.83},
-		{"net distributable", january.NetDistributable, 2395.84},
-		{"client share", january.ClientShare, 1916.67},
-		{"firm share", january.FirmShare, 479.17},
+		{"total expenses", january.TotalExpenses, 1178.50},
+		{"net distributable", january.NetDistributable, 2363.17},
+		{"client share", january.ClientShare, 1890.54},
+		{"firm share", january.FirmShare, 472.63},
 	} {
 		if check.got != check.want {
 			t.Errorf("January %s = %.2f, want %.2f", check.name, check.got, check.want)
@@ -193,8 +196,8 @@ func TestAmountReceivableIsUnaffectedByTheFirmsOwnExpenses(t *testing.T) {
 func TestBuildProfitMonthsChargesAFullCustodyFeeEachMonthExceptTheLast(t *testing.T) {
 	months := exampleMonths(t)
 	for _, month := range months[:len(months)-1] {
-		if month.CustodyFee != 83.33 {
-			t.Errorf("%s custody fee = %.2f, want 83.33", month.Label, month.CustodyFee)
+		if month.CustodyFee != 116.00 {
+			t.Errorf("%s custody fee = %.2f, want 116.00", month.Label, month.CustodyFee)
 		}
 	}
 	last := months[len(months)-1]
@@ -287,13 +290,24 @@ func TestBuildProfitMonthsChargesAFullCalendarMonthEvenAsTheOnlyOne(t *testing.T
 		t.Fatalf("want a single month, got %d", len(months))
 	}
 	only := months[0]
-	want := round2(500_000 * (terms.CustodyFeePct / 100) / 12)
+	want := custodyFeeWithExciseAndVAT(500_000 * (terms.CustodyFeePct / 100) / 12)
 	if only.CustodyFee != want {
 		t.Errorf("custody fee = %.2f, want %.2f — a full calendar month owes the fee even as the term's only one",
 			only.CustodyFee, want)
 	}
 	if only.CustodyFee == 0 {
 		t.Error("a complete calendar month should not be fee-exempt merely for being the term's last window")
+	}
+}
+
+// Absa's own gross-up: 20% excise duty on the base charge, then 16% VAT on
+// the charge and that excise duty together. USD 1,000,000 principal at
+// 0.1% p.a. is 83.33 a month; +20% excise is 16.67; +16% VAT on 100.00 is
+// 16.00; total 116.00.
+func TestCustodyFeeWithExciseAndVATGrossesUpTheBaseCharge(t *testing.T) {
+	got := custodyFeeWithExciseAndVAT(83.33)
+	if got != 116.00 {
+		t.Errorf("custody fee with excise and VAT = %.2f, want 116.00", got)
 	}
 }
 

@@ -59,6 +59,31 @@ const (
 	DefaultBOACustodyFeePct = 1.0
 )
 
+// Statutory Kenyan rates Absa's own custody fee is grossed up by: 20%
+// excise duty on the fee itself (KRA levies excise on a bank's own
+// charges, not on the deposit's profit), then 16% VAT on the fee and that
+// excise duty together — so the amount actually billed is more than the
+// 0.1% p.a. on the principal alone. Struck only on the principal basis
+// (every custodian but BOA — see CustodyFeeBasisPrincipal), never on
+// BOA's own profit-basis fee, which the custodian prices and settles on
+// its own terms with no such gross-up.
+const (
+	CustodyFeeExciseDutyPct = 20.0
+	CustodyFeeVATPct        = 16.0
+)
+
+// custodyFeeWithExciseAndVAT grosses up a principal-basis custody fee the
+// way Absa itself bills it: the 0.1% p.a. charge, then 20% excise duty on
+// that charge, then 16% VAT on the charge and the excise duty together —
+// so the amount owed is more than the base charge alone, in three steps
+// rather than one flat multiplier, the same shape the custodian's own
+// invoice totals in.
+func custodyFeeWithExciseAndVAT(base float64) float64 {
+	excise := round2(base * CustodyFeeExciseDutyPct / 100)
+	vat := round2((base + excise) * CustodyFeeVATPct / 100)
+	return round2(base + excise + vat)
+}
+
 // The two ways a custody fee is struck: a twelfth of an annual rate on the
 // principal every month the deposit is held (every custodian but BOA), or a
 // share of the profit that month itself actually earned (BOA).
@@ -635,7 +660,7 @@ func buildProfitMonths(principal, ratePct float64, start, maturity, asOf time.Ti
 			if onProfit {
 				fee = round2(gross * terms.CustodyFeePct / 100)
 			} else {
-				fee = round2(principal * (terms.CustodyFeePct / 100) / 12)
+				fee = custodyFeeWithExciseAndVAT(principal * (terms.CustodyFeePct / 100) / 12)
 			}
 		}
 		expenses := round2(wht + finalWHT + fee)
