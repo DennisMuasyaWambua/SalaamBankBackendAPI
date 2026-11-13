@@ -374,20 +374,21 @@ func PeriodComparisonHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, comparison)
 }
 
-// DrilldownHandler GET /api/accounting/drilldown?account=&side=&client_id=&portfolio_id=&order_id=&type=&from=&to=
+// DrilldownHandler GET /api/accounting/drilldown?account=&side=&transaction_id=&client_id=&portfolio_id=&order_id=&type=&from=&to=
 // The postings behind one figure on a statement.
 func DrilldownHandler(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 
 	drilldown, err := services.BuildDrilldown(services.DrilldownFilters{
-		Account:     query.Get("account"),
-		Side:        query.Get("side"),
-		ClientID:    query.Get("client_id"),
-		PortfolioID: query.Get("portfolio_id"),
-		OrderID:     query.Get("order_id"),
-		TxnType:     query.Get("type"),
-		From:        query.Get("from"),
-		To:          query.Get("to"),
+		Account:       query.Get("account"),
+		Side:          query.Get("side"),
+		TransactionID: query.Get("transaction_id"),
+		ClientID:      query.Get("client_id"),
+		PortfolioID:   query.Get("portfolio_id"),
+		OrderID:       query.Get("order_id"),
+		TxnType:       query.Get("type"),
+		From:          query.Get("from"),
+		To:            query.Get("to"),
 	})
 	if err != nil {
 		writeError(w, err)

@@ -1119,9 +1119,13 @@ func anyNonZero(values []float64) bool {
 // this client's funds", the firm's fee account and a client answer "what did
 // this client earn SIBK".
 type DrilldownFilters struct {
-	Account     string
-	Side        string // debit, credit, or blank for both
-	ClientID    string
+	Account string
+	Side    string // debit, credit, or blank for both
+	// Narrows to one posting's own two legs — following one line on a
+	// statement straight to where it came from, rather than every posting
+	// that ever touched the same account.
+	TransactionID string
+	ClientID      string
 	PortfolioID string
 	OrderID     string
 	TxnType     string
@@ -1243,6 +1247,9 @@ func BuildDrilldown(filters DrilldownFilters) (*Drilldown, error) {
 	query := DB.Model(&models.JournalEntry{})
 	if code := strings.TrimSpace(filters.Account); code != "" {
 		query = query.Where("account_code = ?", code)
+	}
+	if transactionID := strings.TrimSpace(filters.TransactionID); transactionID != "" {
+		query = query.Where("transaction_id = ?", transactionID)
 	}
 	side := strings.ToUpper(strings.TrimSpace(filters.Side))
 	switch side {

@@ -31,13 +31,18 @@ import (
 // debit — the asset rising. Nothing here is a special case keyed by
 // category: it is simply leg.Side, unflipped.
 type CashStatementLine struct {
-	Date     string  `json:"date"`
-	EntryNo  string  `json:"entry_no"`
-	Category string  `json:"category"`
-	Details  string  `json:"details"`
-	Debit    float64 `json:"debit"`  // money in — a liquidation, profit received
-	Credit   float64 `json:"credit"` // money out — a deposit, a placement, a fee
-	Balance  float64 `json:"balance"`
+	Date    string `json:"date"`
+	EntryNo string `json:"entry_no"`
+	// The transaction this leg is one side of — what a reader follows the
+	// line through to, via GET /api/accounting/drilldown?transaction_id=,
+	// to see both legs together with whichever order, portfolio and client
+	// caused them.
+	TransactionID string  `json:"transaction_id"`
+	Category      string  `json:"category"`
+	Details       string  `json:"details"`
+	Debit         float64 `json:"debit"`  // money in — a liquidation, profit received
+	Credit        float64 `json:"credit"` // money out — a deposit, a placement, a fee
+	Balance       float64 `json:"balance"`
 }
 
 // CashAccountStatement is one custody cash account's statement over a
@@ -54,21 +59,6 @@ type CashAccountStatement struct {
 	TotalDebit     float64             `json:"total_debit"`
 	TotalCredit    float64             `json:"total_credit"`
 	ClosingBalance float64             `json:"closing_balance"`
-}
-
-// cashAccountCurrency reads the currency a custody account is held in off
-// its own code — the same pairing cashAccountFor posts against, so the two
-// can never disagree: every code here names exactly one custodian and one
-// currency.
-func cashAccountCurrency(code string) string {
-	switch code {
-	case AccCashBOAKES, AccCashAbsaKES:
-		return "KES"
-	case AccCashBOAUSD, AccCashAbsaUSD:
-		return "USD"
-	default:
-		return baseCurrency
-	}
 }
 
 // cashStatementCategory is the short tag a posting carries on the
@@ -155,13 +145,14 @@ func buildCashStatementLines(legs []models.JournalEntry, categories map[string]s
 
 		running = round2(running + in - out)
 		lines = append(lines, CashStatementLine{
-			Date:     date,
-			EntryNo:  leg.EntryNo,
-			Category: categories[leg.TransactionID],
-			Details:  leg.Narrative,
-			Debit:    round2(in),
-			Credit:   round2(out),
-			Balance:  running,
+			Date:          date,
+			EntryNo:       leg.EntryNo,
+			TransactionID: leg.TransactionID,
+			Category:      categories[leg.TransactionID],
+			Details:       leg.Narrative,
+			Debit:         round2(in),
+			Credit:        round2(out),
+			Balance:       running,
 		})
 		totalDebit = round2(totalDebit + in)
 		totalCredit = round2(totalCredit + out)
@@ -174,6 +165,14 @@ func buildCashStatementLines(legs []models.JournalEntry, categories map[string]s
 // opening balance, every posting in the period in date order with a
 // running balance after each, and the period's totals — debit and credit
 // read exactly as our own books post them, not flipped for a reader.
+//
+// Always in the book's own base currency, never the account's nominal
+// one: every journal leg writeJournalPair ever posts is in baseCurrency,
+// against every account alike, so a KES-named custody account's own legs
+// are already base-currency amounts with no conversion of their own
+// behind them — labelling the statement "KES" off the account's name
+// alone would print those same base-currency figures under a currency
+// they were never actually struck in.
 func BuildCashAccountStatement(accountCode, from, to string) (*CashAccountStatement, error) {
 	accounts, err := accountLookup()
 	if err != nil {
@@ -207,7 +206,7 @@ func BuildCashAccountStatement(accountCode, from, to string) (*CashAccountStatem
 	return &CashAccountStatement{
 		AccountCode:    accountCode,
 		AccountName:    account.Name,
-		Currency:       cashAccountCurrency(accountCode),
+		Currency:       baseCurrency,
 		From:           fromDate,
 		To:             toDate,
 		OpeningBalance: opening,
