@@ -286,64 +286,52 @@ func computeBookAUM() (*bookAUM, error) {
 	return book, nil
 }
 
-// CustodianCashBalance is one custodian's share of the book's uninvested
-// cash: every portfolio it holds, summed from the live cash balance (see
-// bookAUM) rather than a figure recorded on the custodian itself.
+// CustodianCashBalance is one custodian bank's share of the book's cash:
+// the closing balance of every custody cash account it holds, read straight
+// off the Custody cash statement those accounts post to (see
+// CashUniverseStatements) — not a figure derived from AUM and approved
+// orders, which is a running total with no line-by-line record behind it
+// and can disagree with what has actually been posted. Grouping the
+// statements this way, rather than reading it off the portfolios' own
+// custodian field, means a figure here is always exactly what its own
+// statement, opened below it, adds up to.
 type CustodianCashBalance struct {
 	CustodianID string  `json:"custodian_id"`
 	Custodian   string  `json:"custodian"`
 	AmountKES   float64 `json:"amount_kes"`
 }
 
-// custodianCashBalances splits the book's uninvested cash by the custodian
-// each portfolio names, largest first. A portfolio with no custodian on file
-// is grouped under "Unassigned".
-func custodianCashBalances() ([]CustodianCashBalance, error) {
-	book, err := computeBookAUM()
-	if err != nil {
-		return nil, err
-	}
-
-	var portfolios []struct {
-		ID          string  `gorm:"column:id"`
-		CustodianID *string `gorm:"column:custodian_id"`
-		Custodian   string  `gorm:"column:custodian"`
-	}
-	if err := DB.Model(&models.Portfolio{}).
-		Select("id, custodian_id, custodian").
-		Scan(&portfolios).Error; err != nil {
-		return nil, err
-	}
-
+// custodianCashBalances splits the Cash segment's ledger by the bank each
+// custody cash account belongs to (see custodianBankLabel), largest first —
+// so "Cash by custodian" is always the sum of the Custody cash statements
+// shown alongside it, not a second, independent running total that can
+// drift from them. Takes the statements rather than building them itself,
+// so a caller that already has them — AssetClassPlacements, for one — need
+// not query the ledger twice for the same period.
+func custodianCashBalances(statements []CashAccountStatement) []CustodianCashBalance {
 	totals := map[string]float64{}
-	names := map[string]string{}
 	order := []string{}
-	for _, portfolio := range portfolios {
-		key := ""
-		if portfolio.CustodianID != nil {
-			key = *portfolio.CustodianID
+	for _, statement := range statements {
+		label := custodianBankLabel(statement.AccountCode)
+		if label == "" {
+			continue
 		}
-		name := "Unassigned"
-		if strings.TrimSpace(portfolio.Custodian) != "" {
-			name = portfolio.Custodian
+		if _, seen := totals[label]; !seen {
+			order = append(order, label)
 		}
-		if _, seen := names[key]; !seen {
-			order = append(order, key)
-		}
-		names[key] = name
-		totals[key] += book.CashByPortfolio[portfolio.ID]
+		totals[label] += statement.ClosingBalance
 	}
 
 	balances := make([]CustodianCashBalance, 0, len(order))
-	for _, key := range order {
+	for _, label := range order {
 		balances = append(balances, CustodianCashBalance{
-			CustodianID: key,
-			Custodian:   names[key],
-			AmountKES:   round2(totals[key]),
+			CustodianID: label,
+			Custodian:   label,
+			AmountKES:   round2(totals[label]),
 		})
 	}
 	sort.Slice(balances, func(i, j int) bool { return balances[i].AmountKES > balances[j].AmountKES })
-	return balances, nil
+	return balances
 }
 
 // propertyAUMByPortfolio is every registered property's total value at

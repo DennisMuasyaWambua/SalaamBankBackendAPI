@@ -278,6 +278,24 @@ func cashAccountFor(custodianName, currency string) (string, error) {
 		label, ccy))
 }
 
+// custodianBankLabel is cashAccountFor's own split read backwards: which
+// bank one of the firm's custody cash accounts belongs to, so the Cash
+// segment's by-custodian view can group the ledger's own accounts the same
+// way a posting was ever routed onto one in the first place. Blank for an
+// account cashAccountFor never resolves to — the house account — which the
+// by-custodian view has no place for either, for the reason given where it
+// is excluded elsewhere (see CashUniverseStatements).
+func custodianBankLabel(accountCode string) string {
+	switch accountCode {
+	case AccCashBOAKES, AccCashBOAUSD:
+		return "Bank of Africa"
+	case AccCashAbsaKES, AccCashAbsaUSD:
+		return "Absa"
+	default:
+		return ""
+	}
+}
+
 // clientFundsAccount finds — or, the first time, provisions — the client's
 // own Client Trust Funds account. The firm's chart keeps one per client
 // rather than a single blended liability, so a new client's first movement

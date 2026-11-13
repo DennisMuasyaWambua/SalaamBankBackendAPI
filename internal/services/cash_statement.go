@@ -7,7 +7,7 @@ package services
 //
 // This is deliberately built from the ledger (JournalEntry against the
 // 1100-group custody accounts) rather than from the simpler figure the
-// universe's Cash KPI itself uses (AUM less what is invested — see
+// dashboard's own Cash KPI uses (AUM less what is invested — see
 // computeBookAUM). That figure is a running total with no transaction
 // history behind it; it cannot be unpacked into a line-by-line statement.
 // The ledger can, because every posting that moved it — profit received,
@@ -16,6 +16,10 @@ package services
 // difference between the two is not a bug in either: it is exactly what
 // Custody & Reconciliation exists to catch, and seeing both is more useful
 // than hiding one.
+//
+// "Cash by custodian" within this segment (custodianCashBalances, aum.go)
+// is this same ledger, grouped by bank — not a third figure of its own —
+// so it always agrees with the statements below it.
 
 import (
 	"strings"

@@ -101,10 +101,6 @@ type assetClassPlacementRow struct {
 // user has marked cash-like.
 func AssetClassPlacements(assetClass string) (*AssetClassSummary, error) {
 	if class, err := assetClassByName(assetClass); err == nil && isCashAssetClass(*class) {
-		balances, err := custodianCashBalances()
-		if err != nil {
-			return nil, err
-		}
 		// Every posting against every custody cash account, as a statement —
 		// no date range given, so each opens on the account's inception and
 		// runs to today, the same as opening the account's full history.
@@ -112,6 +108,7 @@ func AssetClassPlacements(assetClass string) (*AssetClassSummary, error) {
 		if err != nil {
 			return nil, err
 		}
+		balances := custodianCashBalances(statements)
 		summary := &AssetClassSummary{
 			AssetClass:        assetClass,
 			Placements:        []AssetClassPlacement{},
