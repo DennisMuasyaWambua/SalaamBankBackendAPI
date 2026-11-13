@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"net/http"
+	"strings"
 
 	"fundmanagementbackend/internal/services"
 
@@ -374,13 +375,26 @@ func PeriodComparisonHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, comparison)
 }
 
-// DrilldownHandler GET /api/accounting/drilldown?account=&side=&transaction_id=&client_id=&portfolio_id=&order_id=&type=&from=&to=
-// The postings behind one figure on a statement.
+// DrilldownHandler GET /api/accounting/drilldown?account=&accounts=&side=&transaction_id=&client_id=&portfolio_id=&order_id=&type=&from=&to=
+// The postings behind one figure on a statement. accounts is a
+// comma-separated list, for a figure summed across more than one account at
+// once — "Cash by custodian"'s own total for one bank, say — and is ignored
+// when account is also given.
 func DrilldownHandler(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 
+	var accounts []string
+	if raw := strings.TrimSpace(query.Get("accounts")); raw != "" {
+		for _, code := range strings.Split(raw, ",") {
+			if code = strings.TrimSpace(code); code != "" {
+				accounts = append(accounts, code)
+			}
+		}
+	}
+
 	drilldown, err := services.BuildDrilldown(services.DrilldownFilters{
 		Account:       query.Get("account"),
+		Accounts:      accounts,
 		Side:          query.Get("side"),
 		TransactionID: query.Get("transaction_id"),
 		ClientID:      query.Get("client_id"),

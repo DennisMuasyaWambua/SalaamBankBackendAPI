@@ -320,6 +320,26 @@ func recordPortfolioOpeningCashReceipt(tx *gorm.DB, actorID int64, portfolio *mo
 		return "", err
 	}
 
+	// Not portfolio.FXRateAtCreation: that field is a snapshot taken once,
+	// at whatever moment the portfolio record was created, and can be
+	// stale or simply wrong on an older row seeded before correct FX
+	// handling existed. Every other posting in this package — a profit
+	// receipt, a principal repayment, an investment draw-down — looks up
+	// its own rate fresh rather than trusting a cached field, and this is
+	// no different.
+	currency := strings.ToUpper(strings.TrimSpace(portfolio.Currency))
+	if currency == "" {
+		currency = baseCurrency
+	}
+	fxRate := 1.0
+	if currency != baseCurrency {
+		rate, err := holdingExchangeRate(currency, date)
+		if err != nil {
+			return "", err
+		}
+		fxRate = rate
+	}
+
 	now := time.Now()
 	narration := fmt.Sprintf("Opening cash balance for %s on %s", portfolio.Name, custodian.Name)
 	txn := &models.Transaction{
@@ -329,10 +349,10 @@ func recordPortfolioOpeningCashReceipt(tx *gorm.DB, actorID int64, portfolio *mo
 		TxnDate:       date,
 		PortfolioID:   &portfolio.ID,
 		ClientID:      &portfolio.ClientID,
-		Currency:      portfolio.Currency,
+		Currency:      currency,
 		Amount:        round2(portfolio.PlacementAmount),
-		FXRate:        portfolio.FXRateAtCreation,
-		BaseAmount:    round2(portfolio.PlacementAmount * portfolio.FXRateAtCreation),
+		FXRate:        fxRate,
+		BaseAmount:    round2(portfolio.PlacementAmount * fxRate),
 		DebitAccount:  cashAccount,
 		CreditAccount: clientAccount,
 		Narration:     narration,

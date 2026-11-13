@@ -299,6 +299,14 @@ type CustodianCashBalance struct {
 	CustodianID string  `json:"custodian_id"`
 	Custodian   string  `json:"custodian"`
 	AmountKES   float64 `json:"amount_kes"`
+	// Every custody account summed into AmountKES — what a reader follows
+	// this figure through to, via GET /api/accounting/drilldown?accounts=,
+	// to see every posting behind it. Converted at today's rate for the
+	// figure above; the postings listed are each at the rate they were
+	// actually struck at, so a currency that has moved since a posting
+	// will not sum back to exactly the same total — the same gap Custody &
+	// Reconciliation exists to catch, not a bug in either figure.
+	AccountCodes []string `json:"account_codes"`
 }
 
 // custodianCashBalances splits the Cash segment's ledger by the bank each
@@ -323,6 +331,7 @@ func custodianCashBalances(statements []CashAccountStatement) ([]CustodianCashBa
 	}
 
 	totals := map[string]float64{}
+	codes := map[string][]string{}
 	order := []string{}
 	for _, statement := range statements {
 		label := custodianBankLabel(statement.AccountCode)
@@ -333,14 +342,16 @@ func custodianCashBalances(statements []CashAccountStatement) ([]CustodianCashBa
 			order = append(order, label)
 		}
 		totals[label] += toUSD(statement.ClosingBalance, statement.Currency, rates)
+		codes[label] = append(codes[label], statement.AccountCode)
 	}
 
 	balances := make([]CustodianCashBalance, 0, len(order))
 	for _, label := range order {
 		balances = append(balances, CustodianCashBalance{
-			CustodianID: label,
-			Custodian:   label,
-			AmountKES:   round2(totals[label]),
+			CustodianID:  label,
+			Custodian:    label,
+			AmountKES:    round2(totals[label]),
+			AccountCodes: codes[label],
 		})
 	}
 	sort.Slice(balances, func(i, j int) bool { return balances[i].AmountKES > balances[j].AmountKES })

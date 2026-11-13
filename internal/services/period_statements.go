@@ -1120,7 +1120,12 @@ func anyNonZero(values []float64) bool {
 // this client earn SIBK".
 type DrilldownFilters struct {
 	Account string
-	Side    string // debit, credit, or blank for both
+	// A figure summed across several accounts at once — "Cash by
+	// custodian"'s own total for one bank, say, which is more than one
+	// custody account added together — rather than one named by Account
+	// alone. The two are never both set by the same caller.
+	Accounts []string
+	Side     string // debit, credit, or blank for both
 	// Narrows to one posting's own two legs — following one line on a
 	// statement straight to where it came from, rather than every posting
 	// that ever touched the same account.
@@ -1247,6 +1252,8 @@ func BuildDrilldown(filters DrilldownFilters) (*Drilldown, error) {
 	query := DB.Model(&models.JournalEntry{})
 	if code := strings.TrimSpace(filters.Account); code != "" {
 		query = query.Where("account_code = ?", code)
+	} else if len(filters.Accounts) > 0 {
+		query = query.Where("account_code IN ?", filters.Accounts)
 	}
 	if transactionID := strings.TrimSpace(filters.TransactionID); transactionID != "" {
 		query = query.Where("transaction_id = ?", transactionID)
@@ -1310,6 +1317,21 @@ func BuildDrilldown(filters DrilldownFilters) (*Drilldown, error) {
 		Entries:     []DrilldownEntry{},
 	}
 
+	// Narrowed to one transaction's own two legs (see CashStatementLine's
+	// follow-through), both of them are necessarily struck in that one
+	// transaction's own currency — unlike an account or a period, which can
+	// span postings in more than one, and whose totals have to stay in base
+	// currency to mean anything summed together. Reading those two legs in
+	// the account alone would show the base-currency figure a reader just
+	// saw restated in whatever currency that account's own statement reads
+	// in, under a different number for the same money.
+	nativeTxnID := strings.TrimSpace(filters.TransactionID)
+	if nativeTxnID != "" {
+		if transaction, found := transactions[nativeTxnID]; found {
+			drilldown.Currency = transaction.Currency
+		}
+	}
+
 	wantClient := strings.TrimSpace(filters.ClientID)
 	wantPortfolio := strings.TrimSpace(filters.PortfolioID)
 	wantOrder := strings.TrimSpace(filters.OrderID)
@@ -1354,9 +1376,13 @@ func BuildDrilldown(filters DrilldownFilters) (*Drilldown, error) {
 			break
 		}
 
-		signed := entry.Amount
+		amount := entry.Amount
+		if nativeTxnID != "" {
+			amount = transaction.Amount
+		}
+		signed := amount
 		if entry.Side == models.SideCredit {
-			signed = -entry.Amount
+			signed = -amount
 		}
 		label := labels[orderID]
 
@@ -1377,14 +1403,14 @@ func BuildDrilldown(filters DrilldownFilters) (*Drilldown, error) {
 			OrderID:       orderID,
 			OrderNumber:   label.OrderNumber,
 			Counterparty:  label.Counterparty,
-			Amount:        round2(entry.Amount),
+			Amount:        round2(amount),
 			Signed:        round2(signed),
 		})
 
 		if entry.Side == models.SideDebit {
-			drilldown.TotalDebit += entry.Amount
+			drilldown.TotalDebit += amount
 		} else {
-			drilldown.TotalCredit += entry.Amount
+			drilldown.TotalCredit += amount
 		}
 	}
 
