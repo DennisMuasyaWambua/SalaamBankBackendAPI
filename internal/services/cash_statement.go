@@ -93,17 +93,28 @@ func transactionCategoryLookup(transactionIDs []string) (map[string]string, erro
 		return map[string]string{}, nil
 	}
 	var rows []struct {
-		ID      string `gorm:"column:id"`
-		TxnType string `gorm:"column:txn_type"`
+		ID           string `gorm:"column:id"`
+		TxnType      string `gorm:"column:txn_type"`
+		DebitAccount string `gorm:"column:debit_account"`
 	}
 	if err := DB.Model(&models.Transaction{}).
-		Select("id, txn_type").
+		Select("id, txn_type, debit_account").
 		Where("id IN ?", transactionIDs).
 		Scan(&rows).Error; err != nil {
 		return nil, err
 	}
 	categories := make(map[string]string, len(rows))
 	for _, row := range rows {
+		// A custody fee the custodian takes out of the account is posted as
+		// a journal on purpose — TxnTypeFee means the management fee
+		// charged to a client, and carries reporting weight a custody fee
+		// must not (see settleCustodyFeeFromCash). It still reads as a fee
+		// here, which is what it is: the payable it clears is what names
+		// it, not the transaction type.
+		if row.TxnType == models.TxnTypeJournal && row.DebitAccount == AccCustodyFeePayable {
+			categories[row.ID] = "Fees"
+			continue
+		}
 		categories[row.ID] = cashStatementCategory(row.TxnType)
 	}
 	return categories, nil
@@ -209,31 +220,33 @@ func buildCashStatementLines(legs []models.JournalEntry, categories map[string]s
 	forceOpening map[string]bool, from, to string) (opening float64, lines []CashStatementLine, totalDebit, totalCredit, closing float64) {
 
 	lines = []CashStatementLine{}
-	running := 0.0
+
+	// The opening position is settled in full before a single line is
+	// drawn. It has to be: a leg that belongs to the opening balance
+	// whatever its date — a portfolio's own opening receipt — can fall
+	// anywhere in date order, and a balance that only picked it up on
+	// reaching it would be understated on every line above and the
+	// opening itself would quietly absorb the movements already listed.
 	for _, leg := range legs {
-		date := normaliseDate(leg.EntryDate)
-
-		// Read exactly as the leg's own side — a debit (money in: a
-		// liquidation, profit received) rises the asset, a credit (money
-		// out: a deposit, a placement, a fee) falls it. See
-		// CashStatementLine's own comment: nothing here is flipped for a
-		// reader.
-		var in, out float64
-		if leg.Side == models.SideDebit {
-			in = leg.Amount
-		} else {
-			out = leg.Amount
-		}
-
-		if forceOpening[leg.TransactionID] || (from != "" && date < from) {
-			running = round2(running + in - out)
-			opening = running
+		if !belongsToOpeningBalance(leg, forceOpening, from) {
 			continue
 		}
+		in, out := cashLegSides(leg)
+		opening = round2(opening + in - out)
+	}
+
+	// Then the movements in the window, running on from that opening.
+	running := opening
+	for _, leg := range legs {
+		if belongsToOpeningBalance(leg, forceOpening, from) {
+			continue
+		}
+		date := normaliseDate(leg.EntryDate)
 		if to != "" && date > to {
 			continue
 		}
 
+		in, out := cashLegSides(leg)
 		running = round2(running + in - out)
 		lines = append(lines, CashStatementLine{
 			Date:          date,
@@ -250,6 +263,28 @@ func buildCashStatementLines(legs []models.JournalEntry, categories map[string]s
 	}
 	closing = running
 	return
+}
+
+// cashLegSides splits one leg into money in and money out, read exactly as
+// the leg's own side — a debit (a liquidation, profit received) rises the
+// custody asset, a credit (a deposit, a placement, a fee) falls it. See
+// CashStatementLine's own comment: nothing here is flipped for a reader.
+func cashLegSides(leg models.JournalEntry) (in, out float64) {
+	if leg.Side == models.SideDebit {
+		return leg.Amount, 0
+	}
+	return 0, leg.Amount
+}
+
+// belongsToOpeningBalance reports whether a leg makes up the position a
+// statement opens on rather than a movement within it: anything before the
+// window starts, and a portfolio's own opening cash receipt whatever its
+// date (see transactionOpeningBalanceLookup).
+func belongsToOpeningBalance(leg models.JournalEntry, forceOpening map[string]bool, from string) bool {
+	if forceOpening[leg.TransactionID] {
+		return true
+	}
+	return from != "" && normaliseDate(leg.EntryDate) < from
 }
 
 // BuildCashAccountStatement is one custody cash account's statement: an

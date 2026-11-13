@@ -126,7 +126,90 @@ func postAccrualLegs(tx *gorm.DB, actorID int64, portfolioID, clientID, orderID,
 			return err
 		}
 	}
-	return nil
+
+	return settleCustodyFeeFromCash(tx, actorID, portfolioID, clientID, orderID, date,
+		currency, fxRate, custodyFeeAmongLegs(posting))
+}
+
+// custodyFeeAmongLegs is the custody fee a run of accrual legs carries, if
+// any — picked out by the account it is charged to rather than by its
+// position, so it stays found if the legs are ever reordered.
+func custodyFeeAmongLegs(legs []accrualLeg) float64 {
+	for _, leg := range legs {
+		if leg.Debit == AccCustodyFeeExpense {
+			return round2(leg.Amount)
+		}
+	}
+	return 0
+}
+
+// settleCustodyFeeFromCash takes the custody fee out of the custody account
+// it is charged against, clearing the payable the accrual just raised.
+//
+// Accruing the fee alone only ever recognised it — debit the expense,
+// credit a payable — and left it sitting there, so the payable grew every
+// month and the cash account never showed a fee at all. The custodian does
+// not wait: it debits the account it holds, which is exactly how its own
+// statement reads it (see the fixture cash_statement_test.go is pinned
+// against, where every custody fee is money out). This is the "settled
+// separately" half the accrual's own comment always pointed at.
+//
+// It is posted as a journal rather than a FEE. TxnTypeFee means the
+// management fee charged to a client: it carries a −1 in fundsMovementSign
+// and reports sum it as the firm's own fee income. A custody fee paid out
+// to the custodian moves neither, and typing it as one would quietly
+// overstate fee income and understate the client-funds control by the same
+// amount. What it reads as on a statement is a labelling question, settled
+// in cashStatementCategory, not a reason to mistype the posting.
+func settleCustodyFeeFromCash(tx *gorm.DB, actorID int64, portfolioID, clientID, orderID,
+	date, currency string, fxRate, fee float64) error {
+
+	if round2(fee) <= 0 {
+		return nil
+	}
+
+	portfolio, err := GetPortfolio(portfolioID)
+	if err != nil {
+		return err
+	}
+	cashAccount, err := cashAccountFor(portfolio.Custodian, currency)
+	if err != nil {
+		return err
+	}
+	if err := requireAccount(cashAccount); err != nil {
+		return err
+	}
+	if err := requireAccount(AccCustodyFeePayable); err != nil {
+		return err
+	}
+
+	now := time.Now()
+	narration := fmt.Sprintf("Custody fee taken from %s", portfolio.Custodian)
+	txn := &models.Transaction{
+		ID:            uuid.NewString(),
+		Reference:     generateReference(models.TxnTypeJournal),
+		TxnType:       models.TxnTypeJournal,
+		TxnDate:       date,
+		PortfolioID:   &portfolioID,
+		ClientID:      &clientID,
+		OrderID:       &orderID,
+		Currency:      currency,
+		Amount:        round2(fee),
+		FXRate:        fxRate,
+		BaseAmount:    round2(fee * fxRate),
+		DebitAccount:  AccCustodyFeePayable,
+		CreditAccount: cashAccount,
+		Narration:     narration,
+		Status:        models.TxnPosted,
+		MakerID:       actorID,
+		CheckerID:     &actorID,
+		PostedAt:      &now,
+		CreatedAt:     now,
+	}
+	if err := tx.Create(txn).Error; err != nil {
+		return err
+	}
+	return writeJournalPair(tx, txn, narration)
 }
 
 // investmentIncomeAccount maps an asset class onto the income account its

@@ -209,6 +209,41 @@ func TestCashStatementForcesAnOpeningReceiptIntoTheOpeningBalance(t *testing.T) 
 	}
 }
 
+// An opening receipt dated after movements that are already on the
+// statement still makes up the opening position — it does not get picked
+// up partway down the running balance. A portfolio captured late, or
+// backfilled, lands exactly here: the receipt carries a date of its own
+// that can fall anywhere, and every line's balance has to stand on the
+// full opening position regardless.
+func TestCashStatementOpeningReceiptCountsWhereverItFallsInDateOrder(t *testing.T) {
+	legs := []models.JournalEntry{
+		leg("2026-03-02", "PLACE", models.SideCredit, 400),
+		leg("2026-09-09", "OPEN", models.SideDebit, 1_000),
+		leg("2026-10-01", "PROFIT", models.SideDebit, 50),
+	}
+	forceOpening := map[string]bool{"OPEN": true}
+
+	opening, lines, totalDebit, totalCredit, closing :=
+		buildCashStatementLines(legs, map[string]string{}, forceOpening, "", "")
+
+	if opening != 1_000 {
+		t.Errorf("opening = %.2f, want 1000.00 — the receipt, undiluted by the movements listed", opening)
+	}
+	if len(lines) != 2 {
+		t.Fatalf("got %d lines, want 2 — the receipt is folded in, not listed", len(lines))
+	}
+	if lines[0].Balance != 600 {
+		t.Errorf("first line's balance = %.2f, want 600.00 — it opens on 1000, not on nothing", lines[0].Balance)
+	}
+	if closing != 650 {
+		t.Errorf("closing = %.2f, want 650.00", closing)
+	}
+	// The whole point of a statement: it has to tie.
+	if tie := round2(opening + totalDebit - totalCredit); tie != closing {
+		t.Errorf("opening + in − out = %.2f, want it to equal the closing balance %.2f", tie, closing)
+	}
+}
+
 // Each custody cash account's statement reads in the currency it actually
 // holds, not the book's base currency every journal leg is netted in.
 func TestCashAccountCurrencyMatchesTheCodeItIsPostedUnder(t *testing.T) {

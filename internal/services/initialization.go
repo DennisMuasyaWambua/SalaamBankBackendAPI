@@ -2,8 +2,10 @@ package services
 
 import (
 	"fmt"
+	"log"
 	"log/slog"
 	"os"
+	"time"
 
 	"fundmanagementbackend/internal/models"
 
@@ -11,6 +13,7 @@ import (
 
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
+	gormlogger "gorm.io/gorm/logger"
 )
 
 var DB *gorm.DB
@@ -23,13 +26,38 @@ func LoadConfiguration() {
 	}
 
 }
+// databaseLogger is the query logger the service runs on.
+//
+// "Record not found" is an answer, not a fault, and a great deal of this
+// package asks questions that expect it: whether the chart of accounts
+// already holds a code before seeding it, whether a client has a trust-funds
+// account yet, whether a rate was published on a given day. Every one of
+// those handles the miss deliberately. GORM's default logger reports each as
+// an error regardless, which on this system meant a boot printed a screenful
+// of alarming "record not found" lines that all described the seed working
+// exactly as intended — and would have buried a real error among them.
+//
+// Slow queries and genuine failures still log. Only the expected miss is
+// quiet.
+func databaseLogger() gormlogger.Interface {
+	return gormlogger.New(
+		log.New(os.Stdout, "\r\n", log.LstdFlags),
+		gormlogger.Config{
+			SlowThreshold:             200 * time.Millisecond,
+			LogLevel:                  gormlogger.Warn,
+			IgnoreRecordNotFoundError: true,
+			Colorful:                  false,
+		},
+	)
+}
+
 func ConnectToDatabase() {
 	dsn := os.Getenv("DB_DSN_URL")
 	if dsn == "" {
 		slog.Error("Database DSN not found in environment variables")
 	}
 	var err error
-	DB, err = gorm.Open(postgres.Open(dsn), &gorm.Config{})
+	DB, err = gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: databaseLogger()})
 	if err != nil {
 		slog.Error("Failed to connect to database", "error", err)
 	}

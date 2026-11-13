@@ -362,6 +362,24 @@ func FirmStatementHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, statement)
 }
 
+// CashControlAccountHandler GET /api/accounting/cash-control?as_at=&to=
+//
+// The Cash segment's control account: every custody cash account
+// consolidated into one running statement from the position as at as_at,
+// each movement labelled with the asset class behind it. See
+// services.BuildCashControlAccount for why it reads in base currency where
+// the per-account statements read in their own.
+func CashControlAccountHandler(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+
+	control, err := services.BuildCashControlAccount(query.Get("as_at"), query.Get("to"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, control)
+}
+
 // PeriodComparisonHandler GET /api/accounting/comparison?from=&to=&period=
 func PeriodComparisonHandler(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()

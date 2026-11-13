@@ -184,6 +184,10 @@ func registerAccountingRoutes(r chi.Router) {
 		r.With(read).Get("/investments", handlers.InvestmentAccountingHandler)
 		r.With(read).Get("/journal", handlers.GeneralLedgerHandler)
 		r.With(read).Get("/cash-statements", handlers.CashStatementsHandler)
+		// The Cash segment's control account: every custody cash account
+		// consolidated from a stated opening position, each movement
+		// labelled with the asset class that caused it.
+		r.With(read).Get("/cash-control", handlers.CashControlAccountHandler)
 		r.With(read).Get("/trial-balance", handlers.TrialBalanceHandler)
 		r.With(read).Get("/profit-and-loss", handlers.ProfitAndLossHandler)
 		r.With(read).Get("/balance-sheet", handlers.BalanceSheetHandler)

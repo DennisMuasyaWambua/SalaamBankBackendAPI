@@ -404,28 +404,78 @@ func CreateOrder(actor *models.User, input CreateOrderInput) (*models.Order, err
 // deal still draws down nothing automatically, the one asset class this
 // does not yet cover.
 func recordOrderInvestmentJournal(tx *gorm.DB, actorID int64, order *models.Order, portfolio *models.Portfolio) error {
+	date := time.Now().Format(dateLayout)
+	if order.PlacementDate != nil && strings.TrimSpace(*order.PlacementDate) != "" {
+		date = *order.PlacementDate
+	}
+	narration := fmt.Sprintf("Invested in %s — %s", order.AssetClass, placementLabel(*order))
+	return postOrderPrincipalMovement(tx, actorID, order, portfolio, date, narration, false)
+}
+
+// recordOrderPrincipalReleasedJournal is recordOrderInvestmentJournal run
+// backwards: the principal comes back out of the asset it was capitalised
+// into and lands in custody cash, which is what a liquidation actually does
+// to the money. The two are deliberately the one function — a release that
+// resolved its accounts even slightly differently from the draw-down it
+// reverses would strand a balance on whichever account the two disagreed
+// about.
+//
+// A placement that never drew down never releases: everything raised before
+// the draw-down existed carries no TxnTypeInvestment posting of its own, and
+// crediting cash for one would be inventing money the ledger never saw
+// leave. So the release mirrors the draw-down's own existence, not merely
+// its arithmetic.
+func recordOrderPrincipalReleasedJournal(tx *gorm.DB, actorID int64, order *models.Order,
+	portfolio *models.Portfolio, date string) error {
+
+	var drawnDown int64
+	if err := tx.Model(&models.Transaction{}).
+		Where("order_id = ? AND txn_type = ?", order.ID, models.TxnTypeInvestment).
+		Count(&drawnDown).Error; err != nil {
+		return err
+	}
+	if drawnDown == 0 {
+		return nil
+	}
+
+	narration := fmt.Sprintf("Principal released from %s — %s", order.AssetClass, placementLabel(*order))
+	return postOrderPrincipalMovement(tx, actorID, order, portfolio, date, narration, true)
+}
+
+// postOrderPrincipalMovement posts a placement's principal moving between
+// custody cash and the asset class's own capitalisation account — out of
+// cash when it is placed, back into cash when it is released. releasing
+// swaps which side each account takes; everything else about the two is the
+// same posting, which is the point.
+//
+// The asset side is investmentAccount's own answer, with the one override
+// resolveAccounts applies for a manual capture: a BOA-custodied Fixed
+// Deposit capitalises onto its own account.
+func postOrderPrincipalMovement(tx *gorm.DB, actorID int64, order *models.Order,
+	portfolio *models.Portfolio, date, narration string, releasing bool) error {
+
 	if round2(order.Amount) <= 0 {
 		return nil
 	}
 
-	debit := investmentAccount(order.AssetClass)
+	asset := investmentAccount(order.AssetClass)
 	if isFixedDepositClass(order.AssetClass) && strings.Contains(strings.ToLower(portfolio.Custodian), "boa") {
-		debit = AccFixedDepositsBOA
+		asset = AccFixedDepositsBOA
 	}
-	credit, err := cashAccountFor(portfolio.Custodian, order.Currency)
+	cash, err := cashAccountFor(portfolio.Custodian, order.Currency)
 	if err != nil {
 		return err
 	}
-	if err := requireAccount(debit); err != nil {
+	if err := requireAccount(asset); err != nil {
 		return err
 	}
-	if err := requireAccount(credit); err != nil {
+	if err := requireAccount(cash); err != nil {
 		return err
 	}
 
-	date := time.Now().Format(dateLayout)
-	if order.PlacementDate != nil && strings.TrimSpace(*order.PlacementDate) != "" {
-		date = *order.PlacementDate
+	debit, credit := asset, cash
+	if releasing {
+		debit, credit = cash, asset
 	}
 
 	fxRate := 1.0
@@ -441,7 +491,6 @@ func recordOrderInvestmentJournal(tx *gorm.DB, actorID int64, order *models.Orde
 	}
 
 	now := time.Now()
-	narration := fmt.Sprintf("Invested in %s — %s", order.AssetClass, placementLabel(*order))
 	txn := &models.Transaction{
 		ID:            uuid.NewString(),
 		Reference:     generateReference(models.TxnTypeInvestment),
@@ -879,10 +928,19 @@ func ReverseRollover(ctx context.Context, actor *models.User, successorOrderID s
 
 // LiquidateOrder cashes out a fixed-deposit placement, before or at its own
 // maturity: the placement is closed with nothing to replace it, so what it
-// held joins the portfolio's cash rather than staying invested — Cash is
-// worked out fresh from what is still Approved, so nothing else needs to
-// change for the balance to move. Irreversible: once liquidated, a placement
-// is not reopened, only rolled over or raised afresh.
+// held joins the portfolio's cash rather than staying invested — both the
+// principal, released back out of the asset it was capitalised into, and
+// whatever profit it had earned and not yet had pushed.
+//
+// The principal leg matters because a placement now draws cash down when it
+// is raised (see recordOrderInvestmentJournal). Before that, the Cash figure
+// was worked out fresh from whatever was still Approved, so liquidating
+// moved it simply by leaving that set and nothing needed posting. Cash is
+// read off the ledger now, so money that went out on placement has to come
+// back on liquidation or it never comes back at all.
+//
+// Irreversible: once liquidated, a placement is not reopened, only rolled
+// over or raised afresh.
 //
 // effectiveDate is the day the cash-out is dated — today if left blank, or
 // any other day, past or future: it decides how much profit has accrued to
@@ -905,13 +963,21 @@ func LiquidateOrder(actor *models.User, orderID string, effectiveDate string) (*
 		return nil, err
 	}
 
+	portfolio, err := GetPortfolio(order.PortfolioID)
+	if err != nil {
+		return nil, err
+	}
+
 	if err := DB.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Model(&models.Order{}).Where("id = ?", order.ID).
 			Update("status", OrderLiquidated).Error; err != nil {
 			return err
 		}
-		_, err := postFixedDepositProfitReceived(tx, actor, *order, asOf)
-		return err
+		if _, err := postFixedDepositProfitReceived(tx, actor, *order, asOf); err != nil {
+			return err
+		}
+		return recordOrderPrincipalReleasedJournal(tx, actor.ID, order, portfolio,
+			asOf.Format(dateLayout))
 	}); err != nil {
 		return nil, err
 	}
