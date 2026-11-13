@@ -347,6 +347,29 @@ func custodianCashBalances(statements []CashAccountStatement) ([]CustodianCashBa
 	return balances, nil
 }
 
+// custodyCashTotalUSD is the investment universe's own answer to "how much
+// cash is there": every custody cash account's closing balance, across
+// every bank, converted to USD — custodianCashBalances' own total. Used
+// wherever a figure needs to read what the custodian accounts actually
+// hold rather than computeBookAUM's derived running total (AUM less what
+// has been invested), which can run ahead of the ledger whenever a
+// placement or receipt is recorded before its own cash movement is.
+func custodyCashTotalUSD() (float64, error) {
+	statements, err := CashUniverseStatements("", "")
+	if err != nil {
+		return 0, err
+	}
+	balances, err := custodianCashBalances(statements)
+	if err != nil {
+		return 0, err
+	}
+	total := 0.0
+	for _, balance := range balances {
+		total += balance.AmountKES
+	}
+	return round2(total), nil
+}
+
 // propertyAUMByPortfolio is every registered property's total value at
 // acquisition (see propertyTotalValue), converted to USD at its own
 // currency's published rate and bucketed by the portfolio that funded it —

@@ -95,7 +95,21 @@ func BuildDashboardSummary() (*DashboardSummary, error) {
 	summary.TotalAUM = book.Total()
 	summary.PlacementAmount = summary.TotalAUM
 	summary.InvestedAmount = book.Invested
-	summary.CashBalance = book.Cash
+
+	// Not book.Cash — AUM less what has been invested, a derived running
+	// total with no line-by-line record of its own — but what the custody
+	// cash accounts in the investment universe's own Cash segment actually
+	// hold, the same figure "Cash by custodian" there totals to. The two
+	// can disagree (a placement or receipt recognised before its own cash
+	// movement reaches the ledger, say); where they do, TotalAUM is left
+	// exactly as computed above — the gap falls into the allocation ring's
+	// own "Unallocated" line below rather than quietly resizing AUM to
+	// match a lagging ledger.
+	cashUSD, err := custodyCashTotalUSD()
+	if err != nil {
+		return nil, err
+	}
+	summary.CashBalance = cashUSD
 
 	if err := DB.Model(&models.ClientProfile{}).Count(&summary.ClientCount).Error; err != nil {
 		return nil, err
