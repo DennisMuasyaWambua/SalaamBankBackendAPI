@@ -109,6 +109,53 @@ func transactionCategoryLookup(transactionIDs []string) (map[string]string, erro
 	return categories, nil
 }
 
+// transactionNativeAmountLookup is each transaction's own Amount — struck
+// in whichever currency it was actually captured in, Currency alongside it
+// — keyed by transaction ID. JournalEntry.Amount, by contrast, is always
+// transaction.BaseAmount (see writeJournalPair): the general ledger nets
+// everything in one currency, which is right for the ledger itself but
+// wrong for a custody cash account's own statement, which is read in
+// whatever currency that account actually holds. Every posting against a
+// given cash account is in that account's own currency by construction —
+// cashAccountFor is what chose the account by the transaction's currency
+// in the first place — so this is always the figure to show there.
+func transactionNativeAmountLookup(transactionIDs []string) (map[string]float64, error) {
+	if len(transactionIDs) == 0 {
+		return map[string]float64{}, nil
+	}
+	var rows []struct {
+		ID     string  `gorm:"column:id"`
+		Amount float64 `gorm:"column:amount"`
+	}
+	if err := DB.Model(&models.Transaction{}).
+		Select("id, amount").
+		Where("id IN ?", transactionIDs).
+		Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	amounts := make(map[string]float64, len(rows))
+	for _, row := range rows {
+		amounts[row.ID] = row.Amount
+	}
+	return amounts, nil
+}
+
+// cashAccountCurrency is the currency a custody cash account itself holds
+// — not the book's own base currency every journal leg is netted in, but
+// what the account is actually named and funded in, which is what
+// transactionNativeAmountLookup's figures are struck in for every posting
+// against it.
+func cashAccountCurrency(accountCode string) string {
+	switch accountCode {
+	case AccCashBOAKES, AccCashAbsaKES:
+		return "KES"
+	case AccCashBOAUSD, AccCashAbsaUSD:
+		return "USD"
+	default:
+		return baseCurrency
+	}
+}
+
 // buildCashStatementLines is the arithmetic half of a statement, kept free
 // of the database so it can be checked on its own: every leg already in
 // date order, folded into an opening balance, the lines in the window, and
@@ -170,13 +217,15 @@ func buildCashStatementLines(legs []models.JournalEntry, categories map[string]s
 // running balance after each, and the period's totals — debit and credit
 // read exactly as our own books post them, not flipped for a reader.
 //
-// Always in the book's own base currency, never the account's nominal
-// one: every journal leg writeJournalPair ever posts is in baseCurrency,
-// against every account alike, so a KES-named custody account's own legs
-// are already base-currency amounts with no conversion of their own
-// behind them — labelling the statement "KES" off the account's name
-// alone would print those same base-currency figures under a currency
-// they were never actually struck in.
+// In the account's own currency, not the book's base currency every
+// journal leg is netted in: each leg's amount is substituted for its own
+// transaction's native Amount (see transactionNativeAmountLookup) before
+// the arithmetic runs, so a KES-named custody account's statement actually
+// reads in KES — what it holds — rather than in the USD every ledger leg
+// is otherwise recorded in. A leg whose transaction has since been removed
+// keeps its own JournalEntry.Amount (base currency) rather than vanishing
+// from the statement — see buildCashStatementLines' own reasoning for why
+// a gone transaction still stands.
 func BuildCashAccountStatement(accountCode, from, to string) (*CashAccountStatement, error) {
 	accounts, err := accountLookup()
 	if err != nil {
@@ -201,6 +250,15 @@ func BuildCashAccountStatement(accountCode, from, to string) (*CashAccountStatem
 	if err != nil {
 		return nil, err
 	}
+	nativeAmounts, err := transactionNativeAmountLookup(txnIDs)
+	if err != nil {
+		return nil, err
+	}
+	for i, leg := range legs {
+		if amount, found := nativeAmounts[leg.TransactionID]; found {
+			legs[i].Amount = amount
+		}
+	}
 
 	fromDate := strings.TrimSpace(from)
 	toDate := strings.TrimSpace(to)
@@ -210,7 +268,7 @@ func BuildCashAccountStatement(accountCode, from, to string) (*CashAccountStatem
 	return &CashAccountStatement{
 		AccountCode:    accountCode,
 		AccountName:    account.Name,
-		Currency:       baseCurrency,
+		Currency:       cashAccountCurrency(accountCode),
 		From:           fromDate,
 		To:             toDate,
 		OpeningBalance: opening,

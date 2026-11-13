@@ -308,7 +308,20 @@ type CustodianCashBalance struct {
 // drift from them. Takes the statements rather than building them itself,
 // so a caller that already has them — AssetClassPlacements, for one — need
 // not query the ledger twice for the same period.
-func custodianCashBalances(statements []CashAccountStatement) []CustodianCashBalance {
+//
+// Each statement is now read in its own account's native currency (see
+// BuildCashAccountStatement) rather than uniformly in the book's base
+// currency, so a bank holding both a KES and a USD account — every one of
+// them does — cannot simply have its statements' closing balances added:
+// that would add unlike currencies together. Each is converted to USD
+// first, at today's published rate, the same as every other figure this
+// segment totals in it.
+func custodianCashBalances(statements []CashAccountStatement) ([]CustodianCashBalance, error) {
+	rates, err := kesRates()
+	if err != nil {
+		return nil, err
+	}
+
 	totals := map[string]float64{}
 	order := []string{}
 	for _, statement := range statements {
@@ -319,7 +332,7 @@ func custodianCashBalances(statements []CashAccountStatement) []CustodianCashBal
 		if _, seen := totals[label]; !seen {
 			order = append(order, label)
 		}
-		totals[label] += statement.ClosingBalance
+		totals[label] += toUSD(statement.ClosingBalance, statement.Currency, rates)
 	}
 
 	balances := make([]CustodianCashBalance, 0, len(order))
@@ -331,7 +344,7 @@ func custodianCashBalances(statements []CashAccountStatement) []CustodianCashBal
 		})
 	}
 	sort.Slice(balances, func(i, j int) bool { return balances[i].AmountKES > balances[j].AmountKES })
-	return balances
+	return balances, nil
 }
 
 // propertyAUMByPortfolio is every registered property's total value at

@@ -179,6 +179,22 @@ func TestCashStatementExcludesPostingsAfterTheWindow(t *testing.T) {
 	}
 }
 
+// Each custody cash account's statement reads in the currency it actually
+// holds, not the book's base currency every journal leg is netted in.
+func TestCashAccountCurrencyMatchesTheCodeItIsPostedUnder(t *testing.T) {
+	for code, want := range map[string]string{
+		AccCashBOAKES:  "KES",
+		AccCashBOAUSD:  "USD",
+		AccCashAbsaKES: "KES",
+		AccCashAbsaUSD: "USD",
+		AccCashHouse:   baseCurrency,
+	} {
+		if got := cashAccountCurrency(code); got != want {
+			t.Errorf("%s currency = %s, want %s", code, got, want)
+		}
+	}
+}
+
 func TestCashStatementCategoryLabelsEveryTxnType(t *testing.T) {
 	for txnType, want := range map[string]string{
 		models.TxnTypeReceipt:        "Client Funds",

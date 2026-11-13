@@ -464,6 +464,16 @@ func buildProfitMonths(principal, ratePct float64, start, maturity, asOf time.Ti
 		// rateAt: a deposit rolling over monthly can be repriced between
 		// legs without being closed out and reraised each time.
 		rate float64
+		// Whether this window ran its own full period — a whole calendar
+		// month (Monthly) or a whole anniversary month (otherwise) — rather
+		// than being cut short by maturity landing inside it. See the
+		// custody fee below: a principal-basis fee exempts only a window
+		// maturity actually cut short, not every term's last window
+		// regardless, since a term that lands exactly on a period boundary
+		// (a one-month Wakala deposit placed on the 1st, say) completes
+		// that period in full and owes the custodian for it the same as
+		// any other.
+		complete bool
 	}
 	windows := make([]window, 0, 12)
 
@@ -490,7 +500,8 @@ func buildProfitMonths(principal, ratePct float64, start, maturity, asOf time.Ti
 		cursor := start
 		for len(windows) < maxScheduleMonths && cursor.Before(maturity) {
 			firstOfNextMonth := time.Date(cursor.Year(), cursor.Month()+1, 1, 0, 0, 0, 0, cursor.Location())
-			to := firstOfNextMonth.AddDate(0, 0, -1)
+			naturalEnd := firstOfNextMonth.AddDate(0, 0, -1)
+			to := naturalEnd
 			if !to.Before(maturity) {
 				to = maturity
 			}
@@ -502,7 +513,7 @@ func buildProfitMonths(principal, ratePct float64, start, maturity, asOf time.Ti
 				days = 0
 			}
 			rate := rateAt(ratePct, terms.RateChanges, cursor.Format("2006-01"))
-			windows = append(windows, window{start: cursor, end: to, days: days, rate: rate})
+			windows = append(windows, window{start: cursor, end: to, days: days, rate: rate, complete: to.Equal(naturalEnd)})
 			if !to.Before(maturity) {
 				break
 			}
@@ -519,12 +530,13 @@ func buildProfitMonths(principal, ratePct float64, start, maturity, asOf time.Ti
 		for len(windows) < maxScheduleMonths && cursor.Before(maturity) {
 			next := cursor.AddDate(0, 1, 0)
 			from := cursor
+			naturalEnd := next.AddDate(0, 0, -1)
 			var to time.Time
-			if next.Before(maturity) && next.AddDate(0, 0, -1).Format("2006-01") != maturity.Format("2006-01") {
+			if next.Before(maturity) && naturalEnd.Format("2006-01") != maturity.Format("2006-01") {
 				// Another rollover follows: this window hands off to it the day
 				// before that one starts, the same "month-end day left for
 				// nobody" convention a calendar-month window always ran on.
-				to = next.AddDate(0, 0, -1)
+				to = naturalEnd
 			} else {
 				// This is the last rollover of the term — it runs all the way to
 				// maturity, whether or not that date happens to fall exactly on
@@ -561,7 +573,10 @@ func buildProfitMonths(principal, ratePct float64, start, maturity, asOf time.Ti
 				days = 0
 			}
 			rate := rateAt(ratePct, terms.RateChanges, from.Format("2006-01"))
-			windows = append(windows, window{start: from, end: to, days: days, rate: rate})
+			windows = append(windows, window{
+				start: from, end: to, days: days, rate: rate,
+				complete: !maturity.Before(naturalEnd),
+			})
 			if !to.Before(maturity) {
 				// This window reached maturity, so the term is fully covered —
 				// whether it ended on an anniversary or ran past one to get
@@ -605,16 +620,18 @@ func buildProfitMonths(principal, ratePct float64, start, maturity, asOf time.Ti
 		// itself actually earned — see CustodyFeeBasis. A month with nothing
 		// held in it earns no fee either way.
 		//
-		// The month running to maturity is exempt only on the principal
+		// A month maturity cuts short is exempt only on the principal
 		// basis, where the fee is a twelfth of an annual charge for holding
-		// the asset through a month the deposit does not complete. A fee
-		// struck on the month's own profit needs no such relief — it already
-		// scales with what was earned — and exempting it there charged BOA
-		// nothing at all on a Wakala deposit that runs a single month to its
-		// rollover, which is how every one of them is placed.
+		// the asset through a month the deposit does not complete — see
+		// window.complete. It is not exempt merely for being the term's
+		// last window: a one-month Wakala deposit placed on the 1st
+		// completes that month in full and owes the fee for it the same
+		// as any other, it is simply the only month there is. A fee struck
+		// on the month's own profit needs no such relief either way — it
+		// already scales with what was earned.
 		var fee float64
 		onProfit := terms.CustodyFeeBasis == CustodyFeeBasisProfit
-		if w.days > 0 && (onProfit || i != len(windows)-1) {
+		if w.days > 0 && (onProfit || w.complete || i != len(windows)-1) {
 			if onProfit {
 				fee = round2(gross * terms.CustodyFeePct / 100)
 			} else {

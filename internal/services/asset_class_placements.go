@@ -108,7 +108,10 @@ func AssetClassPlacements(assetClass string) (*AssetClassSummary, error) {
 		if err != nil {
 			return nil, err
 		}
-		balances := custodianCashBalances(statements)
+		balances, err := custodianCashBalances(statements)
+		if err != nil {
+			return nil, err
+		}
 		summary := &AssetClassSummary{
 			AssetClass:        assetClass,
 			Placements:        []AssetClassPlacement{},

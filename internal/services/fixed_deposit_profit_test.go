@@ -255,8 +255,10 @@ func TestBuildProfitMonthsFinalMonthCarriesNoFeeButStillWithholds(t *testing.T) 
 	}
 }
 
-// A term of a single month is entirely its own final month, so it too is
-// fee-exempt rather than charged a fee it would otherwise never repeat.
+// A term of a single month that matures before completing it — placed on
+// the 1st but called away on the 20th — is still entirely a stub, so it is
+// fee-exempt on the principal basis the same as any other month maturity
+// cuts short.
 func TestBuildProfitMonthsSingleMonthTermIsFeeExempt(t *testing.T) {
 	terms := defaultProfitScheduleTerms("KES", "")
 	months := buildProfitMonths(1_000_000, 10, day("2026-03-01"), day("2026-03-20"), day("2026-03-31"), terms)
@@ -265,6 +267,33 @@ func TestBuildProfitMonthsSingleMonthTermIsFeeExempt(t *testing.T) {
 	}
 	if months[0].CustodyFee != 0 {
 		t.Errorf("custody fee = %.2f, want 0", months[0].CustodyFee)
+	}
+}
+
+// A one-month Wakala placement struck exactly on the calendar — 1st to
+// month-end — completes that month in full even though it is also the
+// term's only one: unlike the stub above, maturity does not cut it short,
+// it is simply the whole of what there is. The principal basis's relief is
+// for a month the deposit does not complete, not for every term's last
+// window regardless, so this one is charged like any other — the exact
+// shape of ODR000093/ODR000096 on the test server, where the custody fee
+// basis was Principal (% p.a.), and both were silently never charged a fee
+// for being single-month placements.
+func TestBuildProfitMonthsChargesAFullCalendarMonthEvenAsTheOnlyOne(t *testing.T) {
+	terms := defaultProfitScheduleTerms("USD", "")
+	terms.DayCount = DayCountMonthly
+	months := buildProfitMonths(500_000, 4, day("2026-09-01"), day("2026-09-30"), day("2026-10-01"), terms)
+	if len(months) != 1 {
+		t.Fatalf("want a single month, got %d", len(months))
+	}
+	only := months[0]
+	want := round2(500_000 * (terms.CustodyFeePct / 100) / 12)
+	if only.CustodyFee != want {
+		t.Errorf("custody fee = %.2f, want %.2f — a full calendar month owes the fee even as the term's only one",
+			only.CustodyFee, want)
+	}
+	if only.CustodyFee == 0 {
+		t.Error("a complete calendar month should not be fee-exempt merely for being the term's last window")
 	}
 }
 
