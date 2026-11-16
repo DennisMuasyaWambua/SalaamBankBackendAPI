@@ -49,6 +49,27 @@ type CashControlLine struct {
 	TransactionID string `json:"transaction_id"`
 	AccountCode   string `json:"account_code"`
 	AccountName   string `json:"account_name"`
+	// The account on the other side of this posting — where a credit went
+	// to, or where a debit came from. Cash is only ever one half of an
+	// entry, so naming the other half is what makes the line a movement
+	// rather than a figure: a 400,000 credit against Wakala Fixed Deposits
+	// is a placement, the same credit against Client Trust Funds is a
+	// client taking their money back, and the column is what tells them
+	// apart at a glance. Blank where the transaction behind the posting has
+	// since been removed and there is no other half left to name.
+	ContraAccountCode string `json:"contra_account_code,omitempty"`
+	ContraAccountName string `json:"contra_account_name,omitempty"`
+	// The order the movement was raised against — what a credit for a
+	// placement actually bought, named the way the blotter names it
+	// ("ODR000022") rather than by a UUID a reader cannot say out loud.
+	// Together with AssetClass this is what turns the credit column into a
+	// list of the orders placed into each class: narrow the movements to
+	// Fixed Deposit and every credit there is a deposit actually placed,
+	// by its own order number. Blank on a movement no order raised — a
+	// client's own placement arriving, a custody fee, a transfer — which
+	// is exactly the set of credits that bought nothing.
+	OrderID     string `json:"order_id,omitempty"`
+	OrderNumber string `json:"order_number,omitempty"`
 	// The class of asset the movement was raised against, or — where it was
 	// raised against no order — what the movement itself is.
 	AssetClass string `json:"asset_class"`
@@ -73,6 +94,13 @@ type CashControlAssetClassTotal struct {
 	Out        float64 `json:"out"`
 	Net        float64 `json:"net"`
 	Postings   int     `json:"postings"`
+	// The distinct orders this class's cash actually bought — every order
+	// with a credit of custody cash against it, counted once however many
+	// postings it took. Out says how much the class drew down; this says
+	// how many placements that was, and the credit lines under it name
+	// them. Nought on a class whose movements bought nothing, which is
+	// what a fee or a transfer is.
+	OrdersPlaced int `json:"orders_placed"`
 }
 
 // CashControlAccount is the control account over one period.
@@ -98,16 +126,43 @@ type CashControlAccount struct {
 }
 
 // cashMovementSource is everything a movement needs to be described the way
-// a custodian's own statement describes it: what kind of posting it was,
-// and — where an order raised it — the instrument's own terms.
+// a custodian's own statement describes it: what kind of posting it was, the
+// two accounts it was struck between, and — where an order raised it — the
+// instrument's own terms.
 type cashMovementSource struct {
-	ID           string  `gorm:"column:id"`
-	TxnType      string  `gorm:"column:txn_type"`
-	DebitAccount string  `gorm:"column:debit_account"`
+	ID      string `gorm:"column:id"`
+	TxnType string `gorm:"column:txn_type"`
+	// Both halves of the entry. Every posting is written as a strict pair —
+	// one debit leg against DebitAccount and one credit leg against
+	// CreditAccount, see writeJournalPair — so whichever of the two is not
+	// the cash account is the contra side of a cash movement, and
+	// contraAccountOf is what picks it.
+	DebitAccount  string `gorm:"column:debit_account"`
+	CreditAccount string `gorm:"column:credit_account"`
+	// The order the movement was raised against, where one was. Blank on
+	// every movement that no order caused — a client's own placement
+	// arriving, a custody fee, a transfer between accounts.
+	OrderID      string  `gorm:"column:order_id"`
+	OrderNumber  string  `gorm:"column:order_number"`
 	AssetClass   string  `gorm:"column:asset_class"`
 	Counterparty string  `gorm:"column:counterparty"`
 	PriceRate    float64 `gorm:"column:price_rate"`
 	MaturityDate string  `gorm:"column:maturity_date"`
+}
+
+// contraAccountOf is the account on the other side of a cash posting: a leg
+// sitting on the debit side was paired with the transaction's credit account
+// and the other way round. A transfer between two custody accounts names
+// each as the other's contra, which is exactly right — the control account
+// shows both legs, since both are movements of the cash it controls.
+//
+// Blank where the transaction behind the leg is gone, the same way the rest
+// of the statement leaves such a posting standing rather than dropping it.
+func contraAccountOf(source cashMovementSource, side string) string {
+	if side == models.SideDebit {
+		return source.CreditAccount
+	}
+	return source.DebitAccount
 }
 
 // cashMovementLookup reads what each of a set of transactions actually was,
@@ -126,6 +181,9 @@ func cashMovementLookup(transactionIDs []string) (map[string]cashMovementSource,
 		Select(`transactions.id,
 			transactions.txn_type,
 			transactions.debit_account,
+			transactions.credit_account,
+			COALESCE(orders.id, '') AS order_id,
+			COALESCE(orders.order_number, '') AS order_number,
 			COALESCE(orders.asset_class, '') AS asset_class,
 			COALESCE(orders.counterparty, '') AS counterparty,
 			COALESCE(orders.price_rate, 0) AS price_rate,
@@ -260,19 +318,24 @@ func foldCashControlLines(legs []models.JournalEntry, accounts map[string]models
 			assetClass = categories[leg.TransactionID]
 		}
 
+		contra := contraAccountOf(source, leg.Side)
 		lines = append(lines, CashControlLine{
-			Date:          date,
-			EntryNo:       leg.EntryNo,
-			TransactionID: leg.TransactionID,
-			AccountCode:   leg.AccountCode,
-			AccountName:   accounts[leg.AccountCode].Name,
-			AssetClass:    assetClass,
-			Movement:      cashMovementVerb(source, moneyIn),
-			Category:      categories[leg.TransactionID],
-			Details:       cashMovementDescription(source, leg.Narrative, moneyIn),
-			Debit:         round2(in),
-			Credit:        round2(out),
-			Balance:       running,
+			Date:              date,
+			EntryNo:           leg.EntryNo,
+			TransactionID:     leg.TransactionID,
+			AccountCode:       leg.AccountCode,
+			AccountName:       accounts[leg.AccountCode].Name,
+			ContraAccountCode: contra,
+			ContraAccountName: accounts[contra].Name,
+			OrderID:           source.OrderID,
+			OrderNumber:       source.OrderNumber,
+			AssetClass:        assetClass,
+			Movement:          cashMovementVerb(source, moneyIn),
+			Category:          categories[leg.TransactionID],
+			Details:           cashMovementDescription(source, leg.Narrative, moneyIn),
+			Debit:             round2(in),
+			Credit:            round2(out),
+			Balance:           running,
 		})
 		totalDebit = round2(totalDebit + in)
 		totalCredit = round2(totalCredit + out)
@@ -287,6 +350,9 @@ func foldCashControlLines(legs []models.JournalEntry, accounts map[string]models
 func summariseCashControlByAssetClass(lines []CashControlLine) []CashControlAssetClassTotal {
 	index := map[string]*CashControlAssetClassTotal{}
 	order := []string{}
+	// Which orders a class has already been credited for, so a placement
+	// settled over two postings counts as the one order it is.
+	placed := map[string]map[string]bool{}
 	for _, line := range lines {
 		class := line.AssetClass
 		if class == "" {
@@ -296,11 +362,19 @@ func summariseCashControlByAssetClass(lines []CashControlLine) []CashControlAsse
 		if !seen {
 			total = &CashControlAssetClassTotal{AssetClass: class}
 			index[class] = total
+			placed[class] = map[string]bool{}
 			order = append(order, class)
 		}
 		total.In = round2(total.In + line.Debit)
 		total.Out = round2(total.Out + line.Credit)
 		total.Postings++
+		// Credit only: money out of custody is what bought the order. The
+		// debit that comes back on liquidation is the same order returning
+		// cash, not a second placement into the class.
+		if line.Credit > 0 && line.OrderID != "" && !placed[class][line.OrderID] {
+			placed[class][line.OrderID] = true
+			total.OrdersPlaced++
+		}
 	}
 
 	totals := make([]CashControlAssetClassTotal, 0, len(order))

@@ -216,6 +216,8 @@ A KYC override needs ≥20 chars of justification, a risk-acceptance tick, an ap
 | `sukuk_order_detail.go` | sukuk pricing sheet: clean/dirty bridge, accrued profit, coupon schedule, YTM by bisection |
 | `allocations.go` | allocation versions: pure band validator, `balanceToHundred` suggester, approve workflow |
 | `asset_classes.go`, `asset_class_placements.go` | the investment universe and the IPS document register; per-class drill-down |
+| `universe_segments.go` | the universe's non-class segments (Cash Control) — listed beside the register, never seeded as classes, so no band of theirs joins the Σmin ≤ 100 ≤ Σmax arithmetic |
+| `cash_statement.go`, `cash_control_account.go` | the Cash segment's per-account custody statements, and the Cash Control segment: every custody cash debit and credit consolidated in base currency, each named by the asset class behind it and the contra account facing it |
 | `portfolios.go`, `portfolio_create.go`, `portfolio_edit.go` | read/summary/delete-guard; the creation wizard + activation gate; amendment rules |
 | `aum.go` | **the single source of truth for every AUM/cash/allocation figure** |
 | `rent_schedule.go` | one lease's rent over its term: quarterly invoices billed in advance, escalating each anniversary, with the rent (never the service charge) divided client/SIBK on the share in force each month |
@@ -242,6 +244,7 @@ A KYC override needs ≥20 chars of justification, a risk-acceptance tick, an ap
 | `profit_accrual.go` | the GL recognition legs behind each profit period |
 | `profit_report.go` | period re-bucketing of the FD schedule (monthly/quarterly/semi/annual) |
 | `private_financing.go` | facility repayment schedules (flat or declining balance) and their accounting treatment |
+| `special_fund_schedule.go`, `special_fund.go` | **the special fund monthly schedule** — the one class whose profit the firm does not compute. The manager declares the gross profit and the month-end market value; both are recorded per fund per month, the custodian charges 0.1% p.a. ÷ 12 on the declared value (+20% excise, +16% VAT on the two together), and the net divides 70% client / remainder SIBK. Arithmetic is DB-free in `special_fund_schedule.go`; the register, recording and closing are in `special_fund.go`. Closing posts through `accrualLegsFor` (no withholding tax) and freezes a snapshot that later rate changes never reach |
 | `private_credit_universe.go` | the universe's private-credit section: a line per facility worked out from its schedule |
 | `billing.go` | AR/AP sub-ledgers posting through the same double-entry engine |
 | `fx.go` | CBK rate ingestion, cross-through-KES conversion |

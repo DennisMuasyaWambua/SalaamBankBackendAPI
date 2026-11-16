@@ -30,6 +30,13 @@ func ListAssetClassesHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"asset_classes": classes,
 		"feasibility":   feasibility,
+		// The universe's own segments that are not classes on the register —
+		// Cash Control today. Returned here so whatever renders the universe
+		// lists them from the one response the classes come from rather than
+		// keeping a hardcoded copy that eventually drifts from it. See
+		// services.UniverseSegments for why these cannot simply be seeded as
+		// asset classes.
+		"segments": services.UniverseSegments(),
 	})
 }
 

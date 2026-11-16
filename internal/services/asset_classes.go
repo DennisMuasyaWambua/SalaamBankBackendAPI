@@ -454,6 +454,15 @@ func isUniqueViolation(err error) bool {
 	return err != nil && strings.Contains(strings.ToLower(err.Error()), "duplicate key")
 }
 
+// errorIsNotFound reports whether a query simply found nothing, which is
+// routinely an answer rather than a failure — a fund with no settings row
+// yet is on the firm's defaults, not broken. Named alongside
+// isUniqueViolation above since both exist to keep callers from reading
+// GORM's sentinels directly.
+func errorIsNotFound(err error) bool {
+	return errors.Is(err, gorm.ErrRecordNotFound)
+}
+
 /* ---- Investment Policy Statement ---- */
 
 var ipsDocuments = documentOwner{

@@ -268,11 +268,20 @@ func accrualLegsFor(assetClass string, figures ProfitScheduleFigures, label, per
 	}
 	income := investmentIncomeAccount(assetClass)
 
+	// Only say tax was withheld where some actually was. Plenty of income
+	// bears none — a special fund bears no withholding at all, and nor do
+	// BOA's own Wakala placements (see defaultProfitScheduleTerms) — and a
+	// narration claiming a deduction that was never made is a statement
+	// about tax that happens to be false.
+	netOfTax := ""
+	if round2(figures.WithholdingTax) > 0 {
+		netOfTax = ", net of withholding tax deducted at source"
+	}
+
 	return []accrualLeg{
 		{
 			Debit: AccAccruedIncome, Credit: income, Amount: figures.AmountReceivable,
-			Detail: fmt.Sprintf("Profit earned on %s%s, net of withholding tax deducted at source",
-				label, when),
+			Detail: fmt.Sprintf("Profit earned on %s%s%s", label, when, netOfTax),
 		},
 		{
 			Debit: AccWithholdingTaxAtSource, Credit: income, Amount: figures.WithholdingTax,

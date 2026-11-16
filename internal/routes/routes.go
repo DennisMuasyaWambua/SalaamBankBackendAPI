@@ -29,6 +29,7 @@ func RegisterRoutes(r *chi.Mux) {
 		registerPortfolioRoutes(r)
 		registerCustodianRoutes(r)
 		registerOrderRoutes(r)
+		registerSpecialFundRoutes(r)
 		registerPropertyRoutes(r)
 		registerOperationsRoutes(r)
 		registerAccountingRoutes(r)
@@ -1041,6 +1042,21 @@ func registerPortfolioRoutes(r chi.Router) {
 		r.With(auth.RequirePermission(services.PermAssetClassesWrite)).
 			Patch("/{classID}", handlers.SaveAssetClassHandler)
 
+		// The universe's Cash Control segment — every debit and credit on
+		// the custody cash accounts, consolidated. Not a class on the
+		// register (see services.UniverseSegments), so it is addressed by
+		// its own stable key rather than through {classID}.
+		//
+		// Read under orders:read, the permission every other segment's
+		// detail is read under (see /orders/asset-class-summary), not the
+		// accounting hub's own: this is the universe, and whoever can open
+		// the Cash segment beside it already reads these very postings
+		// there as that segment's custody cash statements. The same control
+		// account stays on the accounting hub under accounting:read, where
+		// it is read as a ledger control rather than as a segment.
+		r.With(auth.RequirePermission(services.PermOrdersRead)).
+			Get("/"+services.UniverseSegmentCashControl, handlers.CashControlAccountHandler)
+
 		// Each class's default client/firm split: proposed by one user,
 		// approved by another — the same maker-checker as every other
 		// financial control, gated by the same permission the register
@@ -1335,11 +1351,12 @@ func registerOrderRoutes(r chi.Router) {
 			Post("/{orderID}/collect-coupon", handlers.CollectSukukCouponHandler)
 		r.With(auth.RequirePermission(services.PermOrdersCreate)).
 			Post("/{orderID}/collect-all-coupons", handlers.CollectAllSukukCouponsHandler)
-		// A special fund's own equivalent: recording whatever the fund
-		// manager actually distributed — there is no schedule to push
-		// against, only the advice. See RecordSpecialFundDistribution.
-		r.With(auth.RequirePermission(services.PermOrdersCreate)).
-			Post("/{orderID}/special-fund-distribution", handlers.RecordSpecialFundDistributionHandler)
+		// A special fund has no equivalent here on purpose. Its profit is
+		// declared by the fund manager for the whole holding, one month at a
+		// time, never against a single subscription — so it is recorded and
+		// posted through the fund's own monthly schedule under
+		// /api/special-fund, not through an order.
+		//
 		// The same three moves over a financing facility's life: collecting a
 		// repayment as it falls due, closing the facility out once it is
 		// settled early or written off, and renegotiating how its profit
@@ -1368,18 +1385,18 @@ func registerOrderRoutes(r chi.Router) {
 			Post("/{orderID}/share-changes", handlers.AddFixedDepositShareChangeHandler)
 		r.With(auth.RequirePermission(services.PermOrdersCreate)).
 			Delete("/{orderID}/share-changes/{month}", handlers.RemoveFixedDepositShareChangeHandler)
-		// A sukuk holding's own client/bank split, and a special fund's own
-		// — the same dated-change pattern as the deposit split just above.
-		// Coupons and distributions already recorded keep the split they
-		// were struck at.
+		// A sukuk holding's own client/bank split — the same dated-change
+		// pattern as the deposit split just above. Coupons already
+		// collected keep the split they were struck at.
+		//
+		// A special fund's split is not here: it is one of the four rates
+		// its own schedule is worked out under, held per fund under
+		// /api/special-fund/settings, where a change reaches only the
+		// months not yet closed.
 		r.With(auth.RequirePermission(services.PermOrdersCreate)).
 			Post("/{orderID}/sukuk-share-changes", handlers.AddSukukShareChangeHandler)
 		r.With(auth.RequirePermission(services.PermOrdersCreate)).
 			Delete("/{orderID}/sukuk-share-changes/{month}", handlers.RemoveSukukShareChangeHandler)
-		r.With(auth.RequirePermission(services.PermOrdersCreate)).
-			Post("/{orderID}/special-fund-share-changes", handlers.AddSpecialFundShareChangeHandler)
-		r.With(auth.RequirePermission(services.PermOrdersCreate)).
-			Delete("/{orderID}/special-fund-share-changes/{month}", handlers.RemoveSpecialFundShareChangeHandler)
 		// Stricter than reject: removes the record entirely rather than
 		// leaving it on file with a decision against it.
 		r.With(auth.RequirePermission(services.PermOrdersApprove)).
@@ -1401,12 +1418,6 @@ func registerOrderRoutes(r chi.Router) {
 		// universe opens into when a sukuk placement is clicked.
 		r.With(auth.RequirePermission(services.PermOrdersRead)).
 			Get("/{orderID}/sukuk", handlers.SukukOrderDetailHandler)
-		// A special fund's own equivalent of the deposit/sukuk terms above:
-		// what it currently divides its profit on, for the split editor to
-		// show before the next dated change replaces it.
-		r.With(auth.RequirePermission(services.PermOrdersRead)).
-			Get("/{orderID}/special-fund-terms", handlers.SpecialFundTermsHandler)
-
 		r.With(auth.RequirePermission(services.PermOrdersRead)).
 			Get("/{orderID}/documents", handlers.ListOrderDocumentsHandler)
 		r.With(auth.RequirePermission(services.PermOrdersCreate)).
@@ -1421,6 +1432,50 @@ func registerOrderRoutes(r chi.Router) {
 		r.Use(auth.Authenticate)
 		r.With(auth.RequirePermission(services.PermApprovalsRead)).
 			Get("/", handlers.ListApprovalsHandler)
+	})
+}
+
+// registerSpecialFundRoutes wires the special fund register and its monthly
+// schedule.
+//
+// A special fund is the one class whose profit the firm does not compute:
+// the fund manager declares what the holding earned and what it is worth,
+// and the custodian charges on that declared value. So the two figures are
+// recorded against the fund month by month rather than derived from an
+// order, which is why this is its own group and not another verb on the
+// blotter.
+//
+// Three permissions, deliberately apart. Reading is the blotter's own, since
+// a schedule is a view of placements already on it. Recording a month is
+// desk capture, so it takes the same permission raising an order does.
+// Closing a month posts to the general ledger — income recognised, the
+// custodian's charge accrued, SIBK's share taken — so it takes the ledger's
+// own posting permission, and whoever records a month cannot thereby sign it
+// off. The four rates a fund is worked out under are commercial terms, so
+// they sit behind the same permission as the asset-class profit-share
+// register they mirror.
+func registerSpecialFundRoutes(r chi.Router) {
+	r.Route("/special-fund", func(r chi.Router) {
+		r.Use(auth.Authenticate)
+
+		r.With(auth.RequirePermission(services.PermOrdersRead)).
+			Get("/", handlers.ListSpecialFundsHandler)
+		r.With(auth.RequirePermission(services.PermOrdersRead)).
+			Get("/schedule", handlers.SpecialFundScheduleHandler)
+
+		r.With(auth.RequirePermission(services.PermOrdersCreate)).
+			Post("/months", handlers.RecordSpecialFundMonthHandler)
+		// Closing is an accounting act, not a capture: it posts the month
+		// and freezes it. A month already closed is never reopened here —
+		// undoing one is reversing a posted entry, which the ledger's own
+		// reversal is for.
+		r.With(auth.RequirePermission(services.PermAccountingPost)).
+			Post("/months/close", handlers.CloseSpecialFundMonthHandler)
+
+		r.With(auth.RequirePermission(services.PermOrdersRead)).
+			Get("/settings", handlers.SpecialFundSettingsHandler)
+		r.With(auth.RequirePermission(services.PermAssetClassesWrite)).
+			Put("/settings", handlers.SaveSpecialFundSettingsHandler)
 	})
 }
 

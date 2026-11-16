@@ -143,6 +143,12 @@ var migrationOrder = []any{
 	&models.ConflictOfInterest{},
 	&models.Issuer{},
 	&models.Security{},
+	// The special fund monthly schedule: the rates a fund is worked out
+	// under, and the month-by-month profit and market value recorded
+	// against it. Neither can be derived from the placement — the fund
+	// manager declares both — so both are stored.
+	&models.SpecialFundSettings{},
+	&models.SpecialFundMonth{},
 	&models.HolidayCalendar{},
 	&models.HolidayDate{},
 	&models.SettlementRule{},

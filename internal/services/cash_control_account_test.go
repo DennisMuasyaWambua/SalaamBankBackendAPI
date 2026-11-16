@@ -229,3 +229,127 @@ func TestCashControlAssetClassSummaryRanksHeaviestDrawdownFirst(t *testing.T) {
 			totals[2].AssetClass, totals[2].Out)
 	}
 }
+
+// A credit of custody cash is what actually bought a placement, so the
+// class summary counts the orders its credits paid for — once each, however
+// many postings a settlement took, and never counting the debit that comes
+// back on liquidation as a second placement.
+func TestCashControlCountsTheOrdersEachClassPlaced(t *testing.T) {
+	lines := []CashControlLine{
+		{AssetClass: "Fixed Deposit", OrderID: "o1", OrderNumber: "ODR000012", Credit: 42_000},
+		// The same order settled in two tranches: one placement, not two.
+		{AssetClass: "Fixed Deposit", OrderID: "o1", OrderNumber: "ODR000012", Credit: 8_000},
+		{AssetClass: "Fixed Deposit", OrderID: "o2", OrderNumber: "ODR000021", Credit: 34_833},
+		// Money coming back on the same order — not a placement into the class.
+		{AssetClass: "Fixed Deposit", OrderID: "o1", OrderNumber: "ODR000012", Debit: 1_200},
+		{AssetClass: "Sukuk", OrderID: "o3", OrderNumber: "ODR000022", Credit: 135_767},
+		// A custody fee buys nothing, so it places no order.
+		{AssetClass: "Fees", Credit: 24.66},
+	}
+	totals := summariseCashControlByAssetClass(lines)
+
+	byClass := map[string]CashControlAssetClassTotal{}
+	for _, total := range totals {
+		byClass[total.AssetClass] = total
+	}
+	if got := byClass["Fixed Deposit"].OrdersPlaced; got != 2 {
+		t.Errorf("fixed deposit placed %d orders, want 2 — two orders over four postings", got)
+	}
+	if got := byClass["Fixed Deposit"].Postings; got != 4 {
+		t.Errorf("fixed deposit postings = %d, want 4 — orders placed is not a posting count", got)
+	}
+	if got := byClass["Sukuk"].OrdersPlaced; got != 1 {
+		t.Errorf("sukuk placed %d orders, want 1", got)
+	}
+	if got := byClass["Fees"].OrdersPlaced; got != 0 {
+		t.Errorf("a custody fee placed %d orders, want 0 — it bought nothing", got)
+	}
+}
+
+// Cash is only ever one half of an entry, so every debit and credit names
+// the account on the other side of it: the same figure leaving custody is a
+// placement against Wakala Fixed Deposits and a client taking their money
+// back against Client Trust Funds, and nothing but the contra account tells
+// the two apart.
+func TestCashControlLinesNameTheAccountOnTheOtherSide(t *testing.T) {
+	legs := []models.JournalEntry{
+		controlLeg("2026-02-10", "FD1", AccCashBOAUSD, "fd-1", models.SideCredit, 400_000),
+		controlLeg("2026-02-20", "WD1", AccCashBOAUSD, "wd-1", models.SideCredit, 50_000),
+		controlLeg("2026-03-01", "PR1", AccCashBOAUSD, "pr-1", models.SideDebit, 12_000),
+		// Both legs of a transfer between two custody accounts: the control
+		// account controls both, so both are movements on it.
+		controlLeg("2026-03-05", "TR1", AccCashBOAUSD, "tr-1", models.SideCredit, 100_000),
+		controlLeg("2026-03-05", "TR1", AccCashAbsaUSD, "tr-1", models.SideDebit, 100_000),
+		// The transaction behind this one is gone, so there is no other half
+		// left to name — the posting still stands.
+		controlLeg("2026-03-09", "ORPH", AccCashBOAUSD, "gone-1", models.SideCredit, 75),
+	}
+	accounts := map[string]models.LedgerAccount{
+		AccCashBOAUSD:            {Code: AccCashBOAUSD, Name: "BOA Custody Account — USD"},
+		AccCashAbsaUSD:           {Code: AccCashAbsaUSD, Name: "Absa Custody Account — USD"},
+		AccFixedDeposits:         {Code: AccFixedDeposits, Name: "Wakala Fixed Deposits — Absa"},
+		AccClientTrustFundsGroup: {Code: AccClientTrustFundsGroup, Name: "Client Trust Funds"},
+		AccAccruedIncome:         {Code: AccAccruedIncome, Name: "Accrued Income"},
+	}
+	sources := map[string]cashMovementSource{
+		"fd-1": {TxnType: models.TxnTypeInvestment, AssetClass: "Fixed Deposit",
+			OrderID: "o-fd-1", OrderNumber: "ODR000012",
+			DebitAccount: AccFixedDeposits, CreditAccount: AccCashBOAUSD},
+		"wd-1": {TxnType: models.TxnTypeWithdrawal,
+			DebitAccount: AccClientTrustFundsGroup, CreditAccount: AccCashBOAUSD},
+		"pr-1": {TxnType: models.TxnTypeProfitReceived,
+			DebitAccount: AccCashBOAUSD, CreditAccount: AccAccruedIncome},
+		"tr-1": {TxnType: models.TxnTypeTransfer,
+			DebitAccount: AccCashAbsaUSD, CreditAccount: AccCashBOAUSD},
+	}
+
+	_, lines, _, _, _ := foldCashControlLines(legs, accounts,
+		map[string]string{}, sources, map[string]bool{}, "", "")
+
+	if len(lines) != 6 {
+		t.Fatalf("got %d lines, want 6 — every debit and credit on the accounts controlled", len(lines))
+	}
+	for index, want := range []struct {
+		code string
+		name string
+	}{
+		{AccFixedDeposits, "Wakala Fixed Deposits — Absa"},
+		{AccClientTrustFundsGroup, "Client Trust Funds"},
+		{AccAccruedIncome, "Accrued Income"},
+		{AccCashAbsaUSD, "Absa Custody Account — USD"},
+		{AccCashBOAUSD, "BOA Custody Account — USD"},
+		{"", ""},
+	} {
+		if lines[index].ContraAccountCode != want.code {
+			t.Errorf("line %d (%s) contra = %q, want %q", index, lines[index].EntryNo,
+				lines[index].ContraAccountCode, want.code)
+		}
+		if lines[index].ContraAccountName != want.name {
+			t.Errorf("line %d (%s) contra name = %q, want %q", index, lines[index].EntryNo,
+				lines[index].ContraAccountName, want.name)
+		}
+	}
+
+	// A placement and a withdrawal are the same money leaving the same
+	// account: only the contra separates them, which is the whole reason it
+	// is on the line.
+	if lines[0].Credit != 400_000 || lines[1].Credit != 50_000 {
+		t.Errorf("both movements should be credits of cash, got %.2f and %.2f",
+			lines[0].Credit, lines[1].Credit)
+	}
+	if lines[0].ContraAccountCode == lines[1].ContraAccountCode {
+		t.Error("a placement and a withdrawal both read against the same account — the contra tells them apart")
+	}
+
+	// The credit that bought the placement names the order it bought, so
+	// the credit column reads as the orders placed into each class rather
+	// than as bare figures. The withdrawal beside it bought nothing and
+	// names no order.
+	if lines[0].OrderNumber != "ODR000012" || lines[0].OrderID != "o-fd-1" {
+		t.Errorf("the placement credit names order %q/%q, want ODR000012/o-fd-1",
+			lines[0].OrderNumber, lines[0].OrderID)
+	}
+	if lines[1].OrderNumber != "" {
+		t.Errorf("the withdrawal names order %q, want none — it bought nothing", lines[1].OrderNumber)
+	}
+}
