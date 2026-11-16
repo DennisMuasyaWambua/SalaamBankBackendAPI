@@ -3557,6 +3557,68 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/Forbidden" }
 
+  /api/accounting/lineage-integrity:
+    get:
+      tags: [Accounting]
+      summary: Whether every figure still traces back to a transaction
+      description: |
+        Requires `accounting:read`. Reports figures that have lost their
+        lineage: postings whose transaction has gone, transactions marked
+        posted that never reached the journal, transactions whose legs do not
+        balance, postings against an account the chart does not define, and
+        references pointing at an order, portfolio or client that no longer
+        exists.
+
+        Every check is listed with how many rows it looked at, so a clean
+        result can be told apart from a check that never reached anything.
+        Reports only — it never repairs.
+      responses:
+        "200":
+          description: What the run found
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ran_at: { type: string, format: date-time }
+                  clean:
+                    description: True only when every check ran and none found anything.
+                    type: boolean
+                  issue_count: { type: integer }
+                  checks:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        kind: { type: string }
+                        checked: { type: integer }
+                        found: { type: integer }
+                        capped:
+                          description: True where more were found than are listed.
+                          type: boolean
+                  issues:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        kind:
+                          type: string
+                          enum:
+                            - ORPHANED_JOURNAL_LEG
+                            - TRANSACTION_NOT_IN_LEDGER
+                            - TRANSACTION_DOES_NOT_BALANCE
+                            - POSTING_TO_UNKNOWN_ACCOUNT
+                            - REFERENCES_MISSING_ORDER
+                            - REFERENCES_MISSING_PORTFOLIO
+                            - REFERENCES_MISSING_CLIENT
+                        reference: { type: string }
+                        id: { type: string }
+                        date: { type: string, format: date }
+                        account: { type: string }
+                        amount: { type: number, format: double }
+                        detail: { type: string }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
   /api/asset-classes:
     get:
       tags: [Portfolios]
@@ -6610,6 +6672,15 @@ components:
           enum: [Profit less custody fees, Custody fees only]
         closed: { type: boolean }
         closed_at: { type: string, format: date-time }
+        posted_transaction_ids:
+          description: |
+            The ledger transactions this month's close actually posted — the
+            month's own link into the raw transaction log, so a signed-off
+            figure can be followed to the postings behind it rather than
+            matched to them by date and narration. Absent on an open month,
+            and on a month closed before the link was recorded.
+          type: array
+          items: { type: string, format: uuid }
         rates:
           description: |
             The rates this row was worked out under — the fund's current ones
@@ -6704,6 +6775,14 @@ components:
           type: array
           items: { type: string }
         opening_balance: { type: number, format: double }
+        opening_lines:
+          description: |
+            The postings the opening balance is made of, in date order with a
+            running balance — so the period's starting figure can be followed
+            to the ledger rather than taken on trust. Each carries its own
+            `transaction_id` exactly as a movement does.
+          type: array
+          items: { $ref: "#/components/schemas/CashControlLine" }
         lines:
           type: array
           items: { $ref: "#/components/schemas/CashControlLine" }

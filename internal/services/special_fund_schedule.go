@@ -136,6 +136,12 @@ type SpecialFundMonthRow struct {
 
 	Closed   bool       `json:"closed"`
 	ClosedAt *time.Time `json:"closed_at,omitempty"`
+	// The ledger entries this month's close actually posted. A closed
+	// month's figures are a reported number; these are the raw transactions
+	// behind them, so the row can be followed to the postings rather than
+	// merely asserted. Empty on an open month — nothing has been posted yet
+	// — and on a month closed before the link was recorded.
+	PostedTransactionIDs []string `json:"posted_transaction_ids,omitempty"`
 	// The rates this row was actually worked out under — the fund's current
 	// ones on an open month, the ones it was closed on once it is closed.
 	Rates SpecialFundRates `json:"rates"`

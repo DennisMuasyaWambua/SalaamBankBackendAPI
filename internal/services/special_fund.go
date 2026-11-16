@@ -562,21 +562,22 @@ func specialFundSnapshotRow(month models.SpecialFundMonth) SpecialFundMonthRow {
 		basis = specialFundBasisFeesOnly
 	}
 	return SpecialFundMonthRow{
-		Month:         month.Month,
-		PlacedInMonth: month.ClosedPlacedInMonth,
-		PlacedToDate:  month.ClosedPlacedToDate,
-		GrossProfit:   month.GrossProfit,
-		MarketValue:   month.ClosedMarketValue,
-		CustodyFee:    month.ClosedCustodyFee,
-		ExciseDuty:    month.ClosedExciseDuty,
-		VAT:           month.ClosedVAT,
-		TotalCustody:  month.ClosedTotalCustody,
-		NetProfit:     month.ClosedNetProfit,
-		ClientShare:   month.ClosedClientShare,
-		FirmShare:     month.ClosedFirmShare,
-		Basis:         basis,
-		Closed:        true,
-		ClosedAt:      month.ClosedAt,
+		Month:                month.Month,
+		PlacedInMonth:        month.ClosedPlacedInMonth,
+		PlacedToDate:         month.ClosedPlacedToDate,
+		GrossProfit:          month.GrossProfit,
+		MarketValue:          month.ClosedMarketValue,
+		CustodyFee:           month.ClosedCustodyFee,
+		ExciseDuty:           month.ClosedExciseDuty,
+		VAT:                  month.ClosedVAT,
+		TotalCustody:         month.ClosedTotalCustody,
+		NetProfit:            month.ClosedNetProfit,
+		ClientShare:          month.ClosedClientShare,
+		FirmShare:            month.ClosedFirmShare,
+		Basis:                basis,
+		Closed:               true,
+		ClosedAt:             month.ClosedAt,
+		PostedTransactionIDs: splitSpecialFundTransactionIDs(month.ClosedTransactionIDs),
 		Rates: SpecialFundRates{
 			CustodyRatePct: month.ClosedCustodyRatePct,
 			ExciseDutyPct:  month.ClosedExciseDutyPct,
@@ -758,13 +759,14 @@ func CloseSpecialFundMonth(actor *models.User, portfolioID, fundName, month stri
 
 	if err := DB.Transaction(func(tx *gorm.DB) error {
 		legs := accrualLegsFor(specialFundAssetClass, figures, fund.FundName, month)
-		if err := postAccrualLegs(tx, actor.ID, portfolioID, portfolio.ClientID, anchor,
-			closingDate, baseCurrency, legs); err != nil {
+		posted, err := postAccrualLegs(tx, actor.ID, portfolioID, portfolio.ClientID, anchor,
+			closingDate, baseCurrency, legs)
+		if err != nil {
 			return err
 		}
 
 		var stored models.SpecialFundMonth
-		err := tx.Where("portfolio_id = ? AND fund_name = ? AND month = ?", portfolioID, fundName, month).
+		err = tx.Where("portfolio_id = ? AND fund_name = ? AND month = ?", portfolioID, fundName, month).
 			First(&stored).Error
 		switch {
 		case err == nil:
@@ -793,6 +795,12 @@ func CloseSpecialFundMonth(actor *models.User, portfolioID, fundName, month stri
 		stored.ClosedNetProfit = row.NetProfit
 		stored.ClosedClientShare = row.ClientShare
 		stored.ClosedFirmShare = row.FirmShare
+		// The link back to the ledger. Without it a signed-off month's
+		// figures could only be matched to the postings they produced by
+		// date and narration, which is a guess rather than a reference —
+		// and the one thing a closed month must be able to do is show
+		// exactly what it put on the books.
+		stored.ClosedTransactionIDs = strings.Join(posted, ",")
 		stored.ClosedCustodyRatePct = row.Rates.CustodyRatePct
 		stored.ClosedExciseDutyPct = row.Rates.ExciseDutyPct
 		stored.ClosedVATPct = row.Rates.VATPct
@@ -837,4 +845,22 @@ func specialFundMonthEnd(month string) string {
 		return time.Now().Format(dateLayout)
 	}
 	return parsed.AddDate(0, 1, -1).Format(dateLayout)
+}
+
+// splitSpecialFundTransactionIDs reads the comma-separated link a closed
+// month stores back into the list the schedule reports. A month closed
+// before the link was recorded simply has none, which reads as an absent
+// list rather than an empty-string entry that would look like a reference
+// to nothing.
+func splitSpecialFundTransactionIDs(stored string) []string {
+	ids := []string{}
+	for _, id := range strings.Split(stored, ",") {
+		if id = strings.TrimSpace(id); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	return ids
 }

@@ -65,8 +65,12 @@ type accrualLeg struct {
 // Every account is checked before anything posts: a chart missing one of the
 // accounts an accrual needs fails the whole push rather than booking the
 // half of it that happens to resolve.
+// Returns the id of every transaction it actually posted, in the order it
+// posted them, so a caller that has to be able to show where a figure came
+// from can record the link rather than leave the two to be matched up by
+// date and narration later.
 func postAccrualLegs(tx *gorm.DB, actorID int64, portfolioID, clientID, orderID, date, currency string,
-	legs []accrualLeg) error {
+	legs []accrualLeg) ([]string, error) {
 
 	currency = strings.ToUpper(strings.TrimSpace(currency))
 	if currency == "" {
@@ -76,7 +80,7 @@ func postAccrualLegs(tx *gorm.DB, actorID int64, portfolioID, clientID, orderID,
 	if currency != baseCurrency {
 		rate, err := holdingExchangeRate(currency, date)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		fxRate = rate
 	}
@@ -87,15 +91,16 @@ func postAccrualLegs(tx *gorm.DB, actorID int64, portfolioID, clientID, orderID,
 			continue
 		}
 		if err := requireAccount(leg.Debit); err != nil {
-			return err
+			return nil, err
 		}
 		if err := requireAccount(leg.Credit); err != nil {
-			return err
+			return nil, err
 		}
 		posting = append(posting, leg)
 	}
 
 	now := time.Now()
+	posted := make([]string, 0, len(posting))
 	for _, leg := range posting {
 		amount := round2(leg.Amount)
 		txn := &models.Transaction{
@@ -120,15 +125,19 @@ func postAccrualLegs(tx *gorm.DB, actorID int64, portfolioID, clientID, orderID,
 			CreatedAt:     now,
 		}
 		if err := tx.Create(txn).Error; err != nil {
-			return err
+			return nil, err
 		}
 		if err := writeJournalPair(tx, txn, leg.Detail); err != nil {
-			return err
+			return nil, err
 		}
+		posted = append(posted, txn.ID)
 	}
 
-	return settleCustodyFeeFromCash(tx, actorID, portfolioID, clientID, orderID, date,
-		currency, fxRate, custodyFeeAmongLegs(posting))
+	if err := settleCustodyFeeFromCash(tx, actorID, portfolioID, clientID, orderID, date,
+		currency, fxRate, custodyFeeAmongLegs(posting)); err != nil {
+		return nil, err
+	}
+	return posted, nil
 }
 
 // custodyFeeAmongLegs is the custody fee a run of accrual legs carries, if
@@ -318,7 +327,7 @@ func accrueScheduledProfit(tx *gorm.DB, actorID int64, order models.Order, clien
 			date = time.Now().Format(dateLayout)
 		}
 		legs := accrualLegsFor(order.AssetClass, month.ProfitScheduleFigures, label, month.Period)
-		if err := postAccrualLegs(tx, actorID, order.PortfolioID, clientID, order.ID,
+		if _, err := postAccrualLegs(tx, actorID, order.PortfolioID, clientID, order.ID,
 			date, order.Currency, legs); err != nil {
 			return err
 		}

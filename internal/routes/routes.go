@@ -193,6 +193,11 @@ func registerAccountingRoutes(r chi.Router) {
 		r.With(read).Get("/profit-and-loss", handlers.ProfitAndLossHandler)
 		r.With(read).Get("/balance-sheet", handlers.BalanceSheetHandler)
 		r.With(read).Get("/reconciliation", handlers.AccountingReconciliationHandler)
+		// Whether every figure still traces back to the transaction that
+		// made it. Reconciliation above asks whether the books agree with
+		// each other; this asks whether anything on them has lost its
+		// lineage altogether — see services.BuildLineageIntegrityReport.
+		r.With(read).Get("/lineage-integrity", handlers.LineageIntegrityHandler)
 	})
 }
 

@@ -155,3 +155,76 @@ func TestPeriodStatementsAgainstDB(t *testing.T) {
 	}
 	t.Logf("drill-down ties to all %d trial balance rows", len(trial.Rows))
 }
+
+// A drill-down narrowed to one placement has to find that placement's own
+// postings wherever they sit in the ledger's history, not only among the
+// most recent ones.
+//
+// The cap on a drill-down is applied by the database. While the identity
+// filters — client, portfolio, placement, kind — were applied in Go after
+// the rows came back, the query took the newest thousand postings first and
+// the filter then searched inside that slice: a placement older than them
+// came back short, or empty, and nothing on the answer said so. The figure
+// a reader clicked simply failed to account for itself.
+//
+// Reads only, like the rest of this file.
+func TestDrilldownByOrderFindsEveryPostingAgainstDB(t *testing.T) {
+	dsn := os.Getenv("SMOKE_DSN")
+	if dsn == "" {
+		t.Skip("SMOKE_DSN not set")
+	}
+	database, err := gorm.Open(postgres.Open(dsn), &gorm.Config{
+		Logger: logger.Default.LogMode(logger.Silent),
+	})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	DB = database
+
+	// The placement carrying the most postings — the one most likely to sit
+	// outside any recent window, and so the one the old behaviour was most
+	// likely to lose.
+	var busiest struct {
+		OrderID string `gorm:"column:order_id"`
+		Legs    int64  `gorm:"column:legs"`
+	}
+	if err := DB.Table("journal_entries").
+		Select("transactions.order_id AS order_id, count(*) AS legs").
+		Joins("JOIN transactions ON transactions.id = journal_entries.transaction_id").
+		Where("transactions.order_id IS NOT NULL AND transactions.order_id <> ''").
+		Group("transactions.order_id").
+		Order("legs DESC").
+		Limit(1).Scan(&busiest).Error; err != nil {
+		t.Fatalf("find busiest placement: %v", err)
+	}
+	if busiest.OrderID == "" {
+		t.Skip("no placement on this book carries a posting")
+	}
+
+	drill, err := BuildDrilldown(DrilldownFilters{OrderID: busiest.OrderID})
+	if err != nil {
+		t.Fatalf("drilldown by order: %v", err)
+	}
+
+	want := busiest.Legs
+	if want > int64(maxDrilldownEntries) {
+		want = int64(maxDrilldownEntries)
+		if !drill.Truncated {
+			t.Errorf("the placement has %d postings against a cap of %d, but the answer does not say it was truncated",
+				busiest.Legs, maxDrilldownEntries)
+		}
+	}
+	if int64(drill.Count) != want {
+		t.Errorf("drilldown on placement %s listed %d postings, the ledger holds %d",
+			busiest.OrderID, drill.Count, want)
+	}
+
+	// Everything listed must actually belong to the placement asked for.
+	for _, entry := range drill.Entries {
+		if entry.OrderID != busiest.OrderID {
+			t.Fatalf("drilldown on placement %s returned a posting against %s",
+				busiest.OrderID, entry.OrderID)
+		}
+	}
+	t.Logf("placement %s: %d postings, all accounted for", busiest.OrderID, drill.Count)
+}

@@ -1812,8 +1812,9 @@ func writeOffFacility(tx *gorm.DB, actor *models.User, order models.Order, clien
 		Amount: round2(outstanding),
 		Detail: narration,
 	}}
-	return postAccrualLegs(tx, actor.ID, order.PortfolioID, clientID, order.ID,
+	_, err := postAccrualLegs(tx, actor.ID, order.PortfolioID, clientID, order.ID,
 		date, order.Currency, legs)
+	return err
 }
 
 func nextEntryNo(tx *gorm.DB) (string, error) {

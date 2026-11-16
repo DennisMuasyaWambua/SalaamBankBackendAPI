@@ -1186,6 +1186,14 @@ type Drilldown struct {
 	Movement      float64 `json:"movement"`
 	MovementLabel string  `json:"movement_label"`
 	Count         int     `json:"count"`
+	// True where there were more postings behind the figure than one
+	// answer carries, so the list — and every total struck from it — is
+	// of what is listed, not of the figure that was clicked. Said outright
+	// because the alternative is a drill-down that silently disagrees with
+	// the number it was opened from and gives a reader no way to tell.
+	// Narrow the range or the account to bring it back under the cap.
+	Truncated bool `json:"truncated"`
+	Limit     int  `json:"limit"`
 }
 
 // movementOf is the figure a drill-down's own postings come to:
@@ -1273,10 +1281,46 @@ func BuildDrilldown(filters DrilldownFilters) (*Drilldown, error) {
 		query = query.Where("entry_date <= ?", normaliseDate(value))
 	}
 
+	wantClient := strings.TrimSpace(filters.ClientID)
+	wantPortfolio := strings.TrimSpace(filters.PortfolioID)
+	wantOrder := strings.TrimSpace(filters.OrderID)
+	wantType := strings.ToUpper(strings.TrimSpace(filters.TxnType))
+
+	// Who a posting was for lives on the transaction, not on the journal
+	// entry, so narrowing by client, portfolio, placement or kind has to
+	// reach the query itself rather than the rows it comes back with. The
+	// cap below is applied by the database: filtering after it would take
+	// the newest thousand postings on the account and *then* look for the
+	// placement inside them, so drilling into anything older would come
+	// back short — or empty — with nothing on the answer to say so. The
+	// figure a reader clicked would simply fail to account for itself.
+	if wantClient != "" || wantPortfolio != "" || wantOrder != "" || wantType != "" {
+		owners := DB.Model(&models.Transaction{}).Select("id")
+		if wantClient != "" {
+			owners = owners.Where("client_id = ?", wantClient)
+		}
+		if wantPortfolio != "" {
+			owners = owners.Where("portfolio_id = ?", wantPortfolio)
+		}
+		if wantOrder != "" {
+			owners = owners.Where("order_id = ?", wantOrder)
+		}
+		if wantType != "" {
+			owners = owners.Where("txn_type = ?", wantType)
+		}
+		query = query.Where("transaction_id IN (?)", owners)
+	}
+
+	// One row past the cap, so a list that had to stop can say it stopped
+	// rather than quietly present a part of the answer as the whole of it.
 	var entries []models.JournalEntry
 	if err := query.Order("entry_date DESC, entry_no DESC").
 		Limit(maxDrilldownEntries + 1).Find(&entries).Error; err != nil {
 		return nil, err
+	}
+	truncated := len(entries) > maxDrilldownEntries
+	if truncated {
+		entries = entries[:maxDrilldownEntries]
 	}
 
 	accounts, err := accountLookup()
@@ -1332,11 +1376,10 @@ func BuildDrilldown(filters DrilldownFilters) (*Drilldown, error) {
 		}
 	}
 
-	wantClient := strings.TrimSpace(filters.ClientID)
-	wantPortfolio := strings.TrimSpace(filters.PortfolioID)
-	wantOrder := strings.TrimSpace(filters.OrderID)
-	wantType := strings.ToUpper(strings.TrimSpace(filters.TxnType))
-
+	// The same four narrowings the query above already applied, re-checked
+	// here on what came back: an entry whose transaction has since gone
+	// cannot answer any of them, and the query cannot see that from the
+	// journal side alone.
 	for _, entry := range entries {
 		transaction, found := transactions[entry.TransactionID]
 		// An entry whose transaction is gone still stands in the ledger, and
@@ -1420,6 +1463,11 @@ func BuildDrilldown(filters DrilldownFilters) (*Drilldown, error) {
 	drilldown.Movement, drilldown.MovementLabel =
 		movementOf(drilldown, accounts[strings.TrimSpace(filters.Account)])
 	drilldown.Count = len(drilldown.Entries)
+	// Either the database had more than the cap, or the loop above stopped
+	// on reaching it. Both mean the same thing to a reader: this is part of
+	// the answer.
+	drilldown.Truncated = truncated || drilldown.Count >= maxDrilldownEntries
+	drilldown.Limit = maxDrilldownEntries
 	return drilldown, nil
 }
 

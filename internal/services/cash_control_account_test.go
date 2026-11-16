@@ -353,3 +353,58 @@ func TestCashControlLinesNameTheAccountOnTheOtherSide(t *testing.T) {
 		t.Errorf("the withdrawal names order %q, want none — it bought nothing", lines[1].OrderNumber)
 	}
 }
+
+// The opening balance has to be accountable: the postings listed for it
+// must add up to exactly the figure stated, or the one number on the
+// statement a reader cannot check is also the one most likely to be wrong.
+func TestCashControlOpeningBalanceIsMadeOfItsOwnPostings(t *testing.T) {
+	legs := []models.JournalEntry{
+		// Before the window — these are the opening position.
+		controlLeg("2025-06-01", "OPEN", AccCashBOAUSD, "open-1", models.SideDebit, 1_000_000),
+		controlLeg("2025-11-30", "PRIOR", AccCashBOAUSD, "prior-1", models.SideDebit, 5_000),
+		controlLeg("2025-12-02", "FEE0", AccCashBOAUSD, "fee-0", models.SideCredit, 300),
+		// Inside the window — these are movements, not opening.
+		controlLeg("2026-02-10", "FD1", AccCashBOAUSD, "fd-1", models.SideCredit, 400_000),
+	}
+	accounts := map[string]models.LedgerAccount{
+		AccCashBOAUSD: {Code: AccCashBOAUSD, Name: "BOA Custody Account — USD"},
+	}
+
+	fold := foldCashControl(legs, accounts, map[string]string{},
+		map[string]cashMovementSource{}, map[string]bool{}, "2026-01-01", "")
+
+	if len(fold.OpeningLines) != 3 {
+		t.Fatalf("got %d opening postings, want 3 — everything before the window opens it",
+			len(fold.OpeningLines))
+	}
+	if len(fold.Lines) != 1 {
+		t.Errorf("got %d movements, want 1 — an opening posting is not a movement in the period",
+			len(fold.Lines))
+	}
+
+	// The listed postings must come to the stated figure.
+	var sum float64
+	for _, line := range fold.OpeningLines {
+		sum = round2(sum + line.Debit - line.Credit)
+	}
+	if sum != fold.Opening {
+		t.Errorf("the opening postings add to %.2f but the opening balance reads %.2f", sum, fold.Opening)
+	}
+	if fold.Opening != 1_004_700 {
+		t.Errorf("opening = %.2f, want 1004700.00 (1,000,000 + 5,000 − 300)", fold.Opening)
+	}
+
+	// The last opening posting's running balance is the opening balance
+	// itself, so the column a reader follows lands exactly on the figure.
+	if last := fold.OpeningLines[len(fold.OpeningLines)-1].Balance; last != fold.Opening {
+		t.Errorf("the last opening posting leaves %.2f, want it to land on the opening balance %.2f",
+			last, fold.Opening)
+	}
+
+	// And every one of them must be followable to its own transaction.
+	for _, line := range fold.OpeningLines {
+		if line.TransactionID == "" {
+			t.Errorf("opening posting %s carries no transaction to follow it to", line.EntryNo)
+		}
+	}
+}

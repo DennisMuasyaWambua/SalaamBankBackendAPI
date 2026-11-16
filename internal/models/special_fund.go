@@ -94,6 +94,13 @@ type SpecialFundMonth struct {
 	ClosedClientShare   float64 `gorm:"type:decimal(18,2)" json:"closed_client_share"`
 	ClosedFirmShare     float64 `gorm:"type:decimal(18,2)" json:"closed_firm_share"`
 
+	// The transactions the close actually posted, comma-separated, in the
+	// order they were written. This is the month's own link into the raw
+	// ledger: without it a signed-off figure could only be matched to the
+	// postings behind it by date and narration, which is a guess, not a
+	// reference. Empty on a month closed before this was recorded.
+	ClosedTransactionIDs string `gorm:"type:text" json:"closed_transaction_ids,omitempty"`
+
 	ClosedCustodyRatePct float64 `gorm:"type:decimal(9,6)" json:"closed_custody_rate_pct"`
 	ClosedExciseDutyPct  float64 `gorm:"type:decimal(9,6)" json:"closed_excise_duty_pct"`
 	ClosedVATPct         float64 `gorm:"type:decimal(9,6)" json:"closed_vat_pct"`

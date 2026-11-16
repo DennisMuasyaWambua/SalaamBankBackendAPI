@@ -450,3 +450,21 @@ func transactionFilters(r *http.Request) services.TransactionFilters {
 		To:          query.Get("to"),
 	}
 }
+
+// LineageIntegrityHandler GET /api/accounting/lineage-integrity
+//
+// Whether every figure on the books can still be traced back to the
+// transaction that made it: postings whose transaction is gone, transactions
+// that never reached the ledger, legs that do not balance, postings to an
+// account the chart does not define, and references pointing at records that
+// no longer exist.
+//
+// Reports; never repairs. See services.BuildLineageIntegrityReport.
+func LineageIntegrityHandler(w http.ResponseWriter, r *http.Request) {
+	report, err := services.BuildLineageIntegrityReport()
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, report)
+}

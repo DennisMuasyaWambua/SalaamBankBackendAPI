@@ -116,8 +116,14 @@ type CashControlAccount struct {
 	Currency string `json:"currency"`
 	// Exactly which accounts this controls, so the tie is checkable rather
 	// than assumed.
-	AccountCodes   []string                     `json:"account_codes"`
-	OpeningBalance float64                      `json:"opening_balance"`
+	AccountCodes   []string `json:"account_codes"`
+	OpeningBalance float64  `json:"opening_balance"`
+	// The postings the opening balance is made of, in date order with a
+	// running balance — what the period started from, rather than a figure
+	// to be taken on trust. Every other number on this statement can be
+	// followed to the ledger; without these the opening balance would be
+	// the one that could not, and it is usually the largest.
+	OpeningLines   []CashControlLine            `json:"opening_lines"`
 	Lines          []CashControlLine            `json:"lines"`
 	ByAssetClass   []CashControlAssetClassTotal `json:"by_asset_class"`
 	TotalDebit     float64                      `json:"total_debit"`
@@ -282,20 +288,49 @@ func foldCashControlLines(legs []models.JournalEntry, accounts map[string]models
 	categories map[string]string, sources map[string]cashMovementSource, forceOpening map[string]bool,
 	from, to string) (opening float64, lines []CashControlLine, totalDebit, totalCredit, closing float64) {
 
-	lines = []CashControlLine{}
+	fold := foldCashControl(legs, accounts, categories, sources, forceOpening, from, to)
+	return fold.Opening, fold.Lines, fold.TotalDebit, fold.TotalCredit, fold.Closing
+}
+
+// cashControlFold is everything folding a run of legs comes to — including
+// the postings the opening position is made of, which the figure alone
+// cannot show.
+type cashControlFold struct {
+	Opening float64
+	// The postings that add up to Opening, in date order with a running
+	// balance, so the opening figure can be accounted for rather than
+	// asserted. Carried separately from Lines because they are not
+	// movements in the period: they are what the period started from.
+	OpeningLines []CashControlLine
+	Lines        []CashControlLine
+	TotalDebit   float64
+	TotalCredit  float64
+	Closing      float64
+}
+
+func foldCashControl(legs []models.JournalEntry, accounts map[string]models.LedgerAccount,
+	categories map[string]string, sources map[string]cashMovementSource, forceOpening map[string]bool,
+	from, to string) cashControlFold {
+
+	fold := cashControlFold{OpeningLines: []CashControlLine{}, Lines: []CashControlLine{}}
 
 	// The opening position first, in full, before any line is drawn — see
 	// buildCashStatementLines for why a leg that belongs to the opening
-	// cannot be picked up partway down a running balance.
+	// cannot be picked up partway down a running balance. Each of those
+	// legs is kept as its own line too: an opening balance a reader cannot
+	// open is the one figure on the statement that has to be taken on
+	// trust, and there is no reason for it to be.
 	for _, leg := range legs {
 		if !belongsToOpeningBalance(leg, forceOpening, from) {
 			continue
 		}
 		in, out := cashLegSides(leg)
-		opening = round2(opening + in - out)
+		fold.Opening = round2(fold.Opening + in - out)
+		fold.OpeningLines = append(fold.OpeningLines,
+			cashControlLineOf(leg, accounts, categories, sources, fold.Opening))
 	}
 
-	running := opening
+	running := fold.Opening
 	for _, leg := range legs {
 		if belongsToOpeningBalance(leg, forceOpening, from) {
 			continue
@@ -307,41 +342,53 @@ func foldCashControlLines(legs []models.JournalEntry, accounts map[string]models
 
 		in, out := cashLegSides(leg)
 		running = round2(running + in - out)
-
-		source := sources[leg.TransactionID]
-		moneyIn := in > 0
-		assetClass := strings.TrimSpace(source.AssetClass)
-		if assetClass == "" {
-			// Raised against no order, so there is no class to name: it
-			// reads as whatever the movement itself is — client funds
-			// placed, a custody fee, a transfer out.
-			assetClass = categories[leg.TransactionID]
-		}
-
-		contra := contraAccountOf(source, leg.Side)
-		lines = append(lines, CashControlLine{
-			Date:              date,
-			EntryNo:           leg.EntryNo,
-			TransactionID:     leg.TransactionID,
-			AccountCode:       leg.AccountCode,
-			AccountName:       accounts[leg.AccountCode].Name,
-			ContraAccountCode: contra,
-			ContraAccountName: accounts[contra].Name,
-			OrderID:           source.OrderID,
-			OrderNumber:       source.OrderNumber,
-			AssetClass:        assetClass,
-			Movement:          cashMovementVerb(source, moneyIn),
-			Category:          categories[leg.TransactionID],
-			Details:           cashMovementDescription(source, leg.Narrative, moneyIn),
-			Debit:             round2(in),
-			Credit:            round2(out),
-			Balance:           running,
-		})
-		totalDebit = round2(totalDebit + in)
-		totalCredit = round2(totalCredit + out)
+		fold.Lines = append(fold.Lines,
+			cashControlLineOf(leg, accounts, categories, sources, running))
+		fold.TotalDebit = round2(fold.TotalDebit + in)
+		fold.TotalCredit = round2(fold.TotalCredit + out)
 	}
-	closing = running
-	return
+	fold.Closing = running
+	return fold
+}
+
+// cashControlLineOf reads one leg into the line the statement shows for it,
+// at the running balance it leaves behind. Shared by the opening block and
+// the period's own movements so the two are described identically — an
+// opening posting that read differently from the same posting a day later
+// would be the same money told two ways.
+func cashControlLineOf(leg models.JournalEntry, accounts map[string]models.LedgerAccount,
+	categories map[string]string, sources map[string]cashMovementSource, balance float64) CashControlLine {
+
+	in, out := cashLegSides(leg)
+	source := sources[leg.TransactionID]
+	moneyIn := in > 0
+	assetClass := strings.TrimSpace(source.AssetClass)
+	if assetClass == "" {
+		// Raised against no order, so there is no class to name: it
+		// reads as whatever the movement itself is — client funds
+		// placed, a custody fee, a transfer out.
+		assetClass = categories[leg.TransactionID]
+	}
+
+	contra := contraAccountOf(source, leg.Side)
+	return CashControlLine{
+		Date:              normaliseDate(leg.EntryDate),
+		EntryNo:           leg.EntryNo,
+		TransactionID:     leg.TransactionID,
+		AccountCode:       leg.AccountCode,
+		AccountName:       accounts[leg.AccountCode].Name,
+		ContraAccountCode: contra,
+		ContraAccountName: accounts[contra].Name,
+		OrderID:           source.OrderID,
+		OrderNumber:       source.OrderNumber,
+		AssetClass:        assetClass,
+		Movement:          cashMovementVerb(source, moneyIn),
+		Category:          categories[leg.TransactionID],
+		Details:           cashMovementDescription(source, leg.Narrative, moneyIn),
+		Debit:             round2(in),
+		Credit:            round2(out),
+		Balance:           balance,
+	}
 }
 
 // summariseCashControlByAssetClass totals what each class did to cash over
@@ -455,8 +502,9 @@ func BuildCashControlAccount(asAt, to string) (*CashControlAccount, error) {
 		return nil, BadRequest("The period ends before it opens")
 	}
 
-	opening, lines, totalDebit, totalCredit, closing := foldCashControlLines(
-		legs, accounts, categories, sources, openingReceipts, from, toDate)
+	fold := foldCashControl(legs, accounts, categories, sources, openingReceipts, from, toDate)
+	opening, lines := fold.Opening, fold.Lines
+	totalDebit, totalCredit, closing := fold.TotalDebit, fold.TotalCredit, fold.Closing
 
 	return &CashControlAccount{
 		AsAt:           asAtDate,
@@ -465,6 +513,7 @@ func BuildCashControlAccount(asAt, to string) (*CashControlAccount, error) {
 		Currency:       baseCurrency,
 		AccountCodes:   codes,
 		OpeningBalance: opening,
+		OpeningLines:   fold.OpeningLines,
 		Lines:          lines,
 		ByAssetClass:   summariseCashControlByAssetClass(lines),
 		TotalDebit:     totalDebit,
