@@ -137,11 +137,13 @@ func GetPortfolioSummary(portfolioID string) (*PortfolioSummary, error) {
 	aumUSD := toUSD(portfolio.PlacementAmount, portfolio.Currency, rates)
 	cashUSD := aumUSD - investedFromOrders(portfolio.Orders, rates)
 
+	allocationSaved := portfolio.CurrentAllocationVersion > 0
 	receiptPosted, err := portfolioOpeningReceiptPosted(portfolio.ID)
 	if err != nil {
 		return nil, err
 	}
-	portfolio.FinancialsLocked = portfolio.CurrentAllocationVersion > 0 || receiptPosted
+	portfolio.CurrencyLocked = allocationSaved || receiptPosted
+	portfolio.PlacementAmountLocked = allocationSaved
 
 	return &PortfolioSummary{
 		Portfolio:          *portfolio,

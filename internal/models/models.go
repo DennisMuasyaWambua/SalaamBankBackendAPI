@@ -561,15 +561,26 @@ type Portfolio struct {
 	CreatedBy                int64      `json:"created_by"`
 	CreatedAt                time.Time  `json:"created_at"`
 
-	// True once the currency and placement amount can no longer move
-	// through a plain edit — either an allocation has been saved against
-	// them (its own lines freeze an absolute amount struck from the
-	// placement at the time, which a later change would silently disagree
-	// with) or the client's own opening cash receipt has already posted in
-	// the ledger at the figure as it then stood. Not persisted: computed
-	// fresh by GetPortfolioSummary, the one place it is worth knowing. See
-	// UpdatePortfolio.
-	FinancialsLocked bool `gorm:"-" json:"financials_locked,omitempty"`
+	// True once the currency can no longer move through a plain edit —
+	// either an allocation has been saved (its own lines are struck in that
+	// currency) or the client's own opening cash receipt has already
+	// posted in the ledger in it. A currency change once real cash has
+	// moved would need every historical FX conversion redone, not just one
+	// entry, so there is no correcting path for this the way there is for
+	// PlacementAmount below. Not persisted: computed fresh by
+	// GetPortfolioSummary. See UpdatePortfolio.
+	CurrencyLocked bool `gorm:"-" json:"currency_locked,omitempty"`
+
+	// True once the placement amount can no longer move at all, even by a
+	// correcting entry — an allocation has been saved against it, whose
+	// own lines freeze an absolute amount per asset class (see
+	// models.PortfolioAllocation.Amount) that a later change would leave
+	// disagreeing with. Unlike CurrencyLocked, this is NOT also set once
+	// the opening cash receipt has posted: that is the common case (the
+	// receipt posts in the same transaction as the portfolio's own
+	// creation), and a correction there is posted as its own ledger entry
+	// rather than refused outright. See applyPortfolioFinancials.
+	PlacementAmountLocked bool `gorm:"-" json:"placement_amount_locked,omitempty"`
 
 	// Relations
 	IPS         IPSMandate            `gorm:"foreignKey:PortfolioID" json:"ips"`
