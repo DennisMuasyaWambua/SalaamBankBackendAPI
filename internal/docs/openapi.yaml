@@ -6543,6 +6543,9 @@ components:
           description: How the holding is addressed — the portfolio and the fund name together.
           type: string
         fund_name: { type: string }
+        fund_type:
+          description: Mansa X, a private equity fund, and so on — as captured on the earliest subscription.
+          type: string
         portfolio_id: { type: string, format: uuid }
         portfolio_name: { type: string }
         client_id: { type: string, format: uuid }
@@ -6559,6 +6562,16 @@ components:
         first_placed: { type: string, format: date }
         open_months: { type: integer }
         closed_months: { type: integer }
+        gross_profit:
+          description: Rolled up from the holding's own monthly schedule, so this never disagrees with it.
+          type: number
+          format: double
+        custody_fees: { type: number, format: double }
+        net_profit: { type: number, format: double }
+        current_value:
+          description: Total placed plus net profit — what the holding is worth after custody fees.
+          type: number
+          format: double
 
     SpecialFundMonthRow:
       type: object

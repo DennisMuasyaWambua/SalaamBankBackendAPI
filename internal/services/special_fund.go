@@ -39,8 +39,13 @@ type SpecialFundPlacement struct {
 // SpecialFund is one holding — a fund within a portfolio — and everything
 // that has gone into it.
 type SpecialFund struct {
-	Key           string `json:"key"`
-	FundName      string `json:"fund_name"`
+	Key      string `json:"key"`
+	FundName string `json:"fund_name"`
+	// The special fund type captured on the earliest subscription — Mansa
+	// X, a private equity fund, an infrastructure fund, and so on. Read off
+	// the order rather than held here, so it is whatever the desk actually
+	// captured rather than a second place that could drift from it.
+	FundType      string `json:"fund_type,omitempty"`
 	PortfolioID   string `json:"portfolio_id"`
 	PortfolioName string `json:"portfolio_name"`
 	ClientID      string `json:"client_id"`
@@ -53,6 +58,14 @@ type SpecialFund struct {
 	FirstPlaced  string                 `json:"first_placed,omitempty"`
 	OpenMonths   int                    `json:"open_months"`
 	ClosedMonths int                    `json:"closed_months"`
+
+	// The holding's own schedule, rolled up to now — the same totals its
+	// monthly schedule foots to, so the register and the schedule can never
+	// disagree about what a fund has made. See specialFundRowsAndTotals.
+	GrossProfit  float64 `json:"gross_profit"`
+	CustodyFees  float64 `json:"custody_fees"`
+	NetProfit    float64 `json:"net_profit"`
+	CurrentValue float64 `json:"current_value"`
 }
 
 // specialFundKey addresses one holding in a URL. The portfolio goes first
@@ -74,9 +87,12 @@ func ParseSpecialFundKey(key string) (portfolioID, fundName string, err error) {
 
 // specialFundOrderRow is what the register's own join returns.
 type specialFundOrderRow struct {
-	OrderID       string  `gorm:"column:order_id"`
-	OrderNumber   string  `gorm:"column:order_number"`
-	FundName      string  `gorm:"column:fund_name"`
+	OrderID     string `gorm:"column:order_id"`
+	OrderNumber string `gorm:"column:order_number"`
+	FundName    string `gorm:"column:fund_name"`
+	// The special fund type captured at subscription — Mansa X, a private
+	// equity fund, and so on. See order_capture.go's own "fund_type" field.
+	FundType      string  `gorm:"column:fund_type"`
 	Amount        float64 `gorm:"column:amount"`
 	Currency      string  `gorm:"column:currency"`
 	PlacementDate *string `gorm:"column:placement_date"`
@@ -97,6 +113,7 @@ type specialFundOrderRow struct {
 func specialFundOrders(portfolioID, fundName string) ([]specialFundOrderRow, error) {
 	query := DB.Table("orders").
 		Select("orders.id AS order_id, orders.order_number, orders.instrument_id AS fund_name, "+
+			"COALESCE(orders.details->>'fund_type', '') AS fund_type, "+
 			"orders.amount, orders.currency, orders.placement_date, orders.maturity_date, "+
 			"portfolios.id AS portfolio_id, portfolios.name AS portfolio_name, portfolios.client_id, "+
 			"COALESCE(NULLIF(portfolios.custodian, ''), 'Unassigned') AS custodian").
@@ -170,7 +187,7 @@ func collectSpecialFunds(rows []specialFundOrderRow, names map[string]string) []
 		fund, seen := index[key]
 		if !seen {
 			fund = &SpecialFund{
-				Key: key, FundName: fundName,
+				Key: key, FundName: fundName, FundType: strings.TrimSpace(row.FundType),
 				PortfolioID: row.PortfolioID, PortfolioName: row.PortfolioName,
 				ClientID: row.ClientID, ClientName: names[row.ClientID],
 				Custodian: row.Custodian, Currency: baseCurrency,
@@ -178,6 +195,10 @@ func collectSpecialFunds(rows []specialFundOrderRow, names map[string]string) []
 			index[key] = fund
 			order = append(order, key)
 		}
+		// Rows arrive oldest-first (specialFundOrders' own order), so a
+		// later subscription's type — if a desk ever recorded one
+		// differently from the first — never overwrites what the fund was
+		// originally subscribed as.
 		placement, err := toSpecialFundPlacement(row)
 		if err != nil {
 			// A rate that cannot be read leaves the subscription at its own
@@ -250,6 +271,23 @@ func ListSpecialFunds() ([]SpecialFund, error) {
 	for i := range funds {
 		counts := progress[funds[i].Key]
 		funds[i].OpenMonths, funds[i].ClosedMonths = counts[0], counts[1]
+
+		// Rolled up from the holding's own schedule, so the register's
+		// summary never disagrees with what the schedule itself foots to —
+		// gross profit and custody fees over every month recorded so far,
+		// the net of the two, and what the holding is worth after it.
+		_, _, totals, _, err := specialFundRowsAndTotals(funds[i])
+		if err != nil {
+			// A fund with nothing dated to run a schedule from (see
+			// firstSpecialFundMonth) is left at its placement figures
+			// alone rather than failing the whole register for every
+			// other holding on it.
+			continue
+		}
+		funds[i].GrossProfit = totals.GrossProfit
+		funds[i].CustodyFees = totals.TotalCustody
+		funds[i].NetProfit = totals.NetProfit
+		funds[i].CurrentValue = round2(funds[i].TotalPlaced + totals.NetProfit)
 	}
 	return funds, nil
 }
@@ -399,14 +437,34 @@ func BuildSpecialFundSchedule(portfolioID, fundName string) (*SpecialFundSchedul
 	if err != nil {
 		return nil, err
 	}
-	rates, err := SpecialFundSettingsFor(portfolioID, fundName)
+	rates, rows, totals, nextToClose, err := specialFundRowsAndTotals(*fund)
 	if err != nil {
 		return nil, err
 	}
+	return &SpecialFundSchedule{
+		Fund: *fund, Rates: rates, Currency: baseCurrency,
+		Months: rows, Totals: totals, NextToClose: nextToClose,
+	}, nil
+}
 
-	start, ok := monthIndex(firstSpecialFundMonth(*fund))
+// specialFundRowsAndTotals is the month-by-month arithmetic half of
+// BuildSpecialFundSchedule, taking an already-loaded fund rather than
+// reloading one — what ListSpecialFunds needs to enrich the register with
+// each holding's own totals without the register and the schedule calling
+// each other in a circle.
+func specialFundRowsAndTotals(fund SpecialFund) (
+	rates SpecialFundRates, rows []SpecialFundMonthRow, totals SpecialFundScheduleTotals,
+	nextToClose string, err error) {
+
+	rates, err = SpecialFundSettingsFor(fund.PortfolioID, fund.FundName)
+	if err != nil {
+		return
+	}
+
+	start, ok := monthIndex(firstSpecialFundMonth(fund))
 	if !ok {
-		return nil, BadRequest("This fund has no dated subscription to run a schedule from")
+		err = BadRequest("This fund has no dated subscription to run a schedule from")
+		return
 	}
 	now, _ := monthIndex(time.Now().Format("2006-01"))
 	if now < start {
@@ -437,9 +495,9 @@ func BuildSpecialFundSchedule(portfolioID, fundName string) (*SpecialFundSchedul
 	}
 
 	var stored []models.SpecialFundMonth
-	if err := DB.Where("portfolio_id = ? AND fund_name = ?", portfolioID, fundName).
+	if err = DB.Where("portfolio_id = ? AND fund_name = ?", fund.PortfolioID, fund.FundName).
 		Find(&stored).Error; err != nil {
-		return nil, err
+		return
 	}
 	recorded := map[string]models.SpecialFundMonth{}
 	for _, month := range stored {
@@ -462,18 +520,15 @@ func BuildSpecialFundSchedule(portfolioID, fundName string) (*SpecialFundSchedul
 		inputs = append(inputs, input)
 	}
 
-	rows := buildSpecialFundSchedule(start, inputs, rates)
-	schedule := &SpecialFundSchedule{
-		Fund: *fund, Rates: rates, Currency: baseCurrency,
-		Months: rows, Totals: totalSpecialFundSchedule(rows),
-	}
+	rows = buildSpecialFundSchedule(start, inputs, rates)
+	totals = totalSpecialFundSchedule(rows)
 	for _, row := range rows {
 		if !row.Closed {
-			schedule.NextToClose = row.Month
+			nextToClose = row.Month
 			break
 		}
 	}
-	return schedule, nil
+	return
 }
 
 // firstSpecialFundMonth is the month the schedule opens on: the earliest
