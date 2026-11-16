@@ -1131,33 +1131,42 @@ type DrilldownFilters struct {
 	// that ever touched the same account.
 	TransactionID string
 	ClientID      string
-	PortfolioID string
-	OrderID     string
-	TxnType     string
-	From        string
-	To          string
+	PortfolioID   string
+	OrderID       string
+	TxnType       string
+	From          string
+	To            string
 }
 
 // DrilldownEntry is one posting behind a figure, with everything needed to
 // recognise it and to open the record it came from.
 type DrilldownEntry struct {
-	EntryNo       string  `json:"entry_no"`
-	TransactionID string  `json:"transaction_id"`
-	Date          string  `json:"date"`
-	Reference     string  `json:"reference"`
-	TxnType       string  `json:"txn_type"`
-	Narrative     string  `json:"narrative"`
-	AccountCode   string  `json:"account_code"`
-	AccountName   string  `json:"account_name"`
-	Side          string  `json:"side"`
-	ClientID      string  `json:"client_id"`
-	ClientName    string  `json:"client_name"`
-	PortfolioID   string  `json:"portfolio_id"`
-	PortfolioName string  `json:"portfolio_name"`
-	OrderID       string  `json:"order_id"`
-	OrderNumber   string  `json:"order_number"`
-	Counterparty  string  `json:"counterparty"`
-	Amount        float64 `json:"amount"`
+	EntryNo       string `json:"entry_no"`
+	TransactionID string `json:"transaction_id"`
+	Date          string `json:"date"`
+	Reference     string `json:"reference"`
+	TxnType       string `json:"txn_type"`
+	Narrative     string `json:"narrative"`
+	AccountCode   string `json:"account_code"`
+	AccountName   string `json:"account_name"`
+	// The account on the other side of this posting — where a credit went
+	// to, or where a debit came from. A journal leg on its own says how much
+	// moved and which account it touched, never which way the money
+	// actually went; naming the other half is what turns the row from a
+	// figure into a movement, and is what a reader follows to find where it
+	// originated. Blank where the transaction behind the posting has since
+	// been removed and there is no other half left to name.
+	ContraAccountCode string  `json:"contra_account_code,omitempty"`
+	ContraAccountName string  `json:"contra_account_name,omitempty"`
+	Side              string  `json:"side"`
+	ClientID          string  `json:"client_id"`
+	ClientName        string  `json:"client_name"`
+	PortfolioID       string  `json:"portfolio_id"`
+	PortfolioName     string  `json:"portfolio_name"`
+	OrderID           string  `json:"order_id"`
+	OrderNumber       string  `json:"order_number"`
+	Counterparty      string  `json:"counterparty"`
+	Amount            float64 `json:"amount"`
 	// Debits positive and credits negative, the convention every statement
 	// above nets on, so the entries add up to the figure drilled into.
 	Signed float64 `json:"signed"`
@@ -1429,25 +1438,36 @@ func BuildDrilldown(filters DrilldownFilters) (*Drilldown, error) {
 		}
 		label := labels[orderID]
 
+		// The other half of the pair this leg belongs to. Every posting is
+		// written as one debit against one credit (see writeJournalPair), so
+		// whichever of the transaction's two accounts is not this leg's own
+		// is where the money came from or went to.
+		contra := transaction.CreditAccount
+		if entry.Side == models.SideCredit {
+			contra = transaction.DebitAccount
+		}
+
 		drilldown.Entries = append(drilldown.Entries, DrilldownEntry{
-			EntryNo:       entry.EntryNo,
-			TransactionID: entry.TransactionID,
-			Date:          normaliseDate(entry.EntryDate),
-			Reference:     transaction.Reference,
-			TxnType:       transaction.TxnType,
-			Narrative:     entry.Narrative,
-			AccountCode:   entry.AccountCode,
-			AccountName:   accounts[entry.AccountCode].Name,
-			Side:          entry.Side,
-			ClientID:      clientID,
-			ClientName:    clientNames[clientID],
-			PortfolioID:   portfolioID,
-			PortfolioName: portfolioNames[portfolioID],
-			OrderID:       orderID,
-			OrderNumber:   label.OrderNumber,
-			Counterparty:  label.Counterparty,
-			Amount:        round2(amount),
-			Signed:        round2(signed),
+			EntryNo:           entry.EntryNo,
+			TransactionID:     entry.TransactionID,
+			Date:              normaliseDate(entry.EntryDate),
+			Reference:         transaction.Reference,
+			TxnType:           transaction.TxnType,
+			Narrative:         entry.Narrative,
+			AccountCode:       entry.AccountCode,
+			AccountName:       accounts[entry.AccountCode].Name,
+			ContraAccountCode: contra,
+			ContraAccountName: accounts[contra].Name,
+			Side:              entry.Side,
+			ClientID:          clientID,
+			ClientName:        clientNames[clientID],
+			PortfolioID:       portfolioID,
+			PortfolioName:     portfolioNames[portfolioID],
+			OrderID:           orderID,
+			OrderNumber:       label.OrderNumber,
+			Counterparty:      label.Counterparty,
+			Amount:            round2(amount),
+			Signed:            round2(signed),
 		})
 
 		if entry.Side == models.SideDebit {
