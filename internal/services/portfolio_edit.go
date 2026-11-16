@@ -122,9 +122,28 @@ func UpdatePortfolio(actor *models.User, portfolioID string, input PortfolioUpda
 // Both feed the allocation and every order raised against the portfolio: the
 // allocation's amounts are struck from the placement at the moment it is
 // saved, and an order's own figures are keyed against what the portfolio was
-// understood to hold. Moving either under an allocation or an order that
-// already exists would leave those figures answering a question that has
-// since changed, with nothing to say they no longer do.
+// understood to hold. Moving either once something has actually been
+// struck from the figure as it then stood would leave that thing answering
+// a question that has since changed, with nothing to say it no longer does.
+//
+// Two separate things can strike that, and both still gate this — neither
+// "an order exists" does on its own, which used to be the broader, blunter
+// check here. An order carries its own amount; nothing about raising one
+// assumes a fixed total for the portfolio it sits in, so an order existing
+// is not, by itself, a reason the placement amount can no longer move:
+//
+//   - An allocation has been saved. Its own lines freeze an absolute amount
+//     per asset class, computed from the placement amount at the time (see
+//     models.PortfolioAllocation.Amount) — not only the percentage. Moving
+//     the total afterwards would leave those frozen amounts answering a
+//     split that no longer adds up to it.
+//   - The client's own opening cash receipt has posted. That receipt (see
+//     recordPortfolioOpeningCashReceipt) put the placement amount, as it
+//     stood that day, into the ledger — Dr custody cash, Cr Client Trust
+//     Funds. Changing the figure afterwards would leave the portfolio's own
+//     record disagreeing with what the books already show was received,
+//     exactly the history-rewriting UpdateOrder refuses for the same reason
+//     once a placement's own draw-down has posted.
 func applyPortfolioFinancials(portfolio *models.Portfolio, input PortfolioUpdateInput) error {
 	currency := strings.ToUpper(strings.TrimSpace(input.Currency))
 	changingCurrency := currency != "" && currency != portfolio.Currency
@@ -137,11 +156,14 @@ func applyPortfolioFinancials(portfolio *models.Portfolio, input PortfolioUpdate
 		return Conflict("An allocation has been saved against this placement; the currency and " +
 			"placement amount are frozen once one has. Save a new allocation instead.")
 	}
-	// GetPortfolio preloads Orders, so what is already on the record is used
-	// rather than a second query for the same count.
-	if len(portfolio.Orders) > 0 {
-		return Conflict("Orders have been raised against this portfolio; the currency and " +
-			"placement amount are frozen once they have.")
+	receiptPosted, err := portfolioOpeningReceiptPosted(portfolio.ID)
+	if err != nil {
+		return err
+	}
+	if receiptPosted {
+		return Conflict("The opening cash receipt for this placement has already posted in the " +
+			"ledger, so the currency and placement amount it was struck at can no longer move. " +
+			"Post a transfer or a withdrawal to correct the balance instead.")
 	}
 
 	if changingCurrency {
@@ -191,4 +213,21 @@ func clearablePortfolioFields(clearers map[string]func()) string {
 	}
 	sort.Strings(names)
 	return "These can: " + strings.Join(names, ", ") + "."
+}
+
+// portfolioOpeningReceiptPosted reports whether a portfolio's own opening
+// cash receipt has reached the ledger — matched the same way
+// transactionOpeningBalanceLookup reads one back off the one shape
+// recordPortfolioOpeningCashReceipt ever posts (TxnTypeReceipt, a
+// narration beginning "Opening cash balance for "), so a later, ordinary
+// client receipt captured the same way is never mistaken for it.
+func portfolioOpeningReceiptPosted(portfolioID string) (bool, error) {
+	var count int64
+	if err := DB.Model(&models.Transaction{}).
+		Where("portfolio_id = ? AND txn_type = ? AND narration LIKE ?",
+			portfolioID, models.TxnTypeReceipt, openingBalanceNarrationPrefix+"%").
+		Count(&count).Error; err != nil {
+		return false, err
+	}
+	return count > 0, nil
 }

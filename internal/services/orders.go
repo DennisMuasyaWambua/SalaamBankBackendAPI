@@ -521,7 +521,28 @@ func postOrderPrincipalMovement(tx *gorm.DB, actorID int64, order *models.Order,
 // OrderDetailFor is one order exactly as it is on file — every field an
 // edit form seeds itself from, and UpdateOrder reads and writes.
 func OrderDetailFor(orderID string) (*models.Order, error) {
-	return getOrder(orderID)
+	order, err := getOrder(orderID)
+	if err != nil {
+		return nil, err
+	}
+	locked, err := orderTermsLocked(order.ID)
+	if err != nil {
+		return nil, err
+	}
+	order.TermsLocked = locked
+	return order, nil
+}
+
+// orderTermsLocked reports whether anything has ever posted against an
+// order — the point past which UpdateOrder refuses to move its financial
+// terms. See UpdateOrder's own reasoning.
+func orderTermsLocked(orderID string) (bool, error) {
+	var postings int64
+	if err := DB.Model(&models.Transaction{}).Where("order_id = ?", orderID).
+		Count(&postings).Error; err != nil {
+		return false, err
+	}
+	return postings > 0, nil
 }
 
 // UpdateOrderInput carries every field CreateOrderInput does over an order
@@ -542,17 +563,65 @@ type UpdateOrderInput struct {
 	Details       map[string]string `json:"details"`
 }
 
-// UpdateOrder corrects an order's own terms — the same fields CreateOrder
+// orderFinancialTermsChanged reports whether an edit would move any of the
+// figures a posting already struck from the order as it stood: what it was
+// placed through, how much, in what currency, at what rate, and on what
+// date. Everything else on an order — its own label, who it is placed
+// with, when it falls due, the note a desk left on it, the class's own
+// detail fields — describes the placement without being frozen into any
+// ledger row, and so can still be corrected once money has moved.
+func orderFinancialTermsChanged(before models.Order, after updatedOrderTerms) bool {
+	return before.PortfolioID != after.PortfolioID ||
+		round2(before.Amount) != round2(after.Amount) ||
+		before.Currency != after.Currency ||
+		before.PriceRate != after.PriceRate ||
+		optionalDatePtr(before.PlacementDate) != after.PlacementDate
+}
+
+// optionalDatePtr reads a nullable date field back the same way optionalDate
+// reads a submitted one: "" for absent, and normalised otherwise — a stored
+// date can carry a full RFC3339 timestamp where the request's own has
+// already been trimmed to just "2026-11-11" by optionalDate, and the two
+// must compare equal when they name the same day regardless of which
+// spelling either happens to arrive in.
+func optionalDatePtr(date *string) string {
+	if date == nil {
+		return ""
+	}
+	return normaliseDate(*date)
+}
+
+// updatedOrderTerms is the handful of fields orderFinancialTermsChanged
+// actually compares, named rather than passed as a bare models.Order so a
+// caller cannot accidentally compare a field this check was never meant to
+// gate.
+type updatedOrderTerms struct {
+	PortfolioID   string
+	Amount        float64
+	Currency      string
+	PriceRate     float64
+	PlacementDate string
+}
+
+// UpdateOrder corrects an order's own details — the same fields CreateOrder
 // captures, minus what names the order rather than describes it.
 //
-// Refused once anything has posted against the order, or it has been rolled
-// over into a successor: at that point other records — a ledger posting, a
-// profit schedule already pushed, a chain of rollovers — were struck from
-// these figures, and moving them out from under those records is exactly
-// the history-rewriting this system otherwise refuses. A dated rate or
-// split change corrects the split or rate *going forward* without that
-// risk; reject, liquidate or roll the order over to end it instead of
-// editing it once money has moved.
+// Once anything has posted against the order, its financial terms — the
+// portfolio it was placed through, the amount, the currency, the rate, the
+// date it was placed on — can no longer move: a posting already in the
+// ledger was struck from those figures, and changing them out from under
+// that posting is exactly the history-rewriting this system otherwise
+// refuses. Everything else — the instrument's own label, who it is placed
+// with, when it falls due, the rationale on file, the class's own detail
+// fields — is never struck into a ledger row, so correcting a typo in any
+// of them is unaffected by whether money has moved. A dated rate or split
+// change corrects the rate or the split *going forward* instead, without
+// that risk.
+//
+// Refused outright once the order has been rolled over into a successor:
+// at that point it is no longer the record of an open placement at all, and
+// nothing on it — financial or otherwise — is this order's own to correct
+// any more.
 func UpdateOrder(actor *models.User, orderID string, input UpdateOrderInput) (*models.Order, error) {
 	order, err := getOrder(orderID)
 	if err != nil {
@@ -562,13 +631,9 @@ func UpdateOrder(actor *models.User, orderID string, input UpdateOrderInput) (*m
 		return nil, Conflict("Only an open order's own terms can be corrected this way")
 	}
 
-	var postings int64
-	if err := DB.Model(&models.Transaction{}).Where("order_id = ?", order.ID).
-		Count(&postings).Error; err != nil {
+	locked, err := orderTermsLocked(order.ID)
+	if err != nil {
 		return nil, err
-	}
-	if postings > 0 {
-		return nil, Conflict("This order has money posted against it in the ledger, so its own terms can no longer move. Reject, liquidate or roll it over instead, or use a dated rate or split change.")
 	}
 
 	var successors int64
@@ -615,6 +680,19 @@ func UpdateOrder(actor *models.User, orderID string, input UpdateOrderInput) (*m
 	details, err := normaliseOrderDetails(order.AssetClass, input.Details)
 	if err != nil {
 		return nil, err
+	}
+
+	if locked {
+		requested := updatedOrderTerms{
+			PortfolioID: portfolioID, Amount: input.Amount, Currency: currency,
+			PriceRate: input.PriceRate, PlacementDate: optionalDatePtr(placementDate),
+		}
+		if orderFinancialTermsChanged(*order, requested) {
+			return nil, Conflict("This order has money posted against it in the ledger, so its amount, " +
+				"currency, rate, placement date and portfolio can no longer move. The instrument label, " +
+				"counterparty, maturity date, rationale and the class's own detail fields can still be " +
+				"corrected — leave the rest as it stood, or use a dated rate or split change for the rate.")
+		}
 	}
 
 	before := fmt.Sprintf("%s %.2f %s", placementLabel(*order), order.Amount, order.Currency)

@@ -436,6 +436,16 @@ type Order struct {
 	// RecordPrivateFinancingRepayment.
 	PrincipalRepaidToDate float64 `gorm:"type:decimal(18,2);not null;default:0" json:"principal_repaid_to_date"`
 
+	// True once anything has posted against this order in the ledger — the
+	// point past which its own terms (amount, currency, placement date, the
+	// portfolio it belongs to, its rate) can no longer move, because moving
+	// them would leave a posting already struck disagreeing with the order
+	// that raised it. Not persisted: computed fresh by OrderDetailFor, which
+	// is the one place this is ever worth knowing, so an edit form can grey
+	// those fields out rather than let a reader fill in a whole correction
+	// only to have UpdateOrder refuse it at the end. See UpdateOrder.
+	TermsLocked bool `gorm:"-" json:"terms_locked,omitempty"`
+
 	// Relations
 	Approval ApprovalRequest `gorm:"foreignKey:ReferenceID" json:"approval,omitempty"`
 }
@@ -550,6 +560,16 @@ type Portfolio struct {
 	ActivatedAt              *time.Time `json:"activated_at"`
 	CreatedBy                int64      `json:"created_by"`
 	CreatedAt                time.Time  `json:"created_at"`
+
+	// True once the currency and placement amount can no longer move
+	// through a plain edit — either an allocation has been saved against
+	// them (its own lines freeze an absolute amount struck from the
+	// placement at the time, which a later change would silently disagree
+	// with) or the client's own opening cash receipt has already posted in
+	// the ledger at the figure as it then stood. Not persisted: computed
+	// fresh by GetPortfolioSummary, the one place it is worth knowing. See
+	// UpdatePortfolio.
+	FinancialsLocked bool `gorm:"-" json:"financials_locked,omitempty"`
 
 	// Relations
 	IPS         IPSMandate            `gorm:"foreignKey:PortfolioID" json:"ips"`
