@@ -1296,6 +1296,13 @@ func registerOrderRoutes(r chi.Router) {
 			Get("/", handlers.ListOrdersHandler)
 		r.With(auth.RequirePermission(services.PermOrdersRead)).
 			Get("/asset-class-summary", handlers.AssetClassSummaryHandler)
+		// Reach-back for an order raised before its own approval posted a
+		// principal draw-down automatically — see
+		// services.BackfillOrderPlacementJournals. Takes the posting right,
+		// not the order-create one: it puts a placement's cash movement on
+		// the books the same as any other ledger entry does.
+		r.With(auth.RequirePermission(services.PermAccountingPost)).
+			Post("/backfill-placements", handlers.BackfillOrderPlacementsHandler)
 		// The profit a placement earns over its own term, month by month:
 		// one deposit's schedule, and every deposit one client holds rolled
 		// up into a single calendar. Both are reading the blotter, so both
