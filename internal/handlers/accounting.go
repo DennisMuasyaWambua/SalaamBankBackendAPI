@@ -203,6 +203,32 @@ func ReverseTransactionHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, reversal)
 }
 
+// CorrectTransactionHandler POST /api/accounting/transactions/{transactionID}/correct
+// Reverses the posted transaction and captures its replacement at the
+// corrected amount, date, or narration, left pending for a checker other
+// than this maker to post — the one-call version of what fixing a posted
+// figure took by hand: reverse, then create.
+func CorrectTransactionHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	var input services.TransactionCorrectionInput
+	if err := decode(r, &input); err != nil {
+		writeError(w, err)
+		return
+	}
+
+	result, err := services.CorrectTransaction(actor, chi.URLParam(r, "transactionID"), input)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, result)
+}
+
 // FundsLedgerHandler GET /api/accounting/client-funds
 func FundsLedgerHandler(w http.ResponseWriter, r *http.Request) {
 	ledger, err := services.BuildFundsLedger(transactionFilters(r))

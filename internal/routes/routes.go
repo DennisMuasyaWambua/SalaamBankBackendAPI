@@ -162,6 +162,7 @@ func registerAccountingRoutes(r chi.Router) {
 		r.With(write).Delete("/transactions/{transactionID}", handlers.DeleteTransactionHandler)
 		r.With(post).Post("/transactions/{transactionID}/post", handlers.PostTransactionHandler)
 		r.With(post).Post("/transactions/{transactionID}/reverse", handlers.ReverseTransactionHandler)
+		r.With(post).Post("/transactions/{transactionID}/correct", handlers.CorrectTransactionHandler)
 
 		// Accounts receivable, accounts payable and the banking feed. Raising an
 		// invoice or bill and applying a payment post straight to the ledger, so

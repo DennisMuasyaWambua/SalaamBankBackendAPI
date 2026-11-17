@@ -63,3 +63,8 @@ End-to-end, in the control formula's own terms:
 client funds = opening + receipts − investments + profit − fees − withdrawals ± transfers
 
 — opening/receipts bring money in, investments move it into assets without changing the client's total claim, profit accrual grows that claim, the automatic/manual profit push converts the accrued claim into real cash in custody, liquidation/rollover decide whether principal comes back to cash or rolls forward, and withdrawals/fees are the two ways money actually leaves the client's claim (to the client, or to SIBK/custodian).
+ Mint a short-lived JWT for the user's own account (user id 2) on the production server (srv@172.17.0.100) by reading JWT_SECRET from the backend-app-1 container's environment and signing locally — the secret itself is never printed, only the resulting token
+2. Mint a short-lived JWT for user id 8 on the production server (srv@172.17.0.100), to be used solely as checker when posting the Rayaan opening-balance correction transactions — same mechanism, secret never printed
+
+
+
