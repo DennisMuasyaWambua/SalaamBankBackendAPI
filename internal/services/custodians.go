@@ -249,3 +249,85 @@ func resolveCustodian(custodianID, name string) (*models.Custodian, error) {
 	}
 	return &custodian, nil
 }
+
+// ResolveCustodyCashAccount answers, ahead of any posting, which cash
+// account a placement in this custodian and currency would actually land
+// in or draw down from — the same lookup recordPortfolioOpeningCashReceipt
+// and every order's own draw-down already resolve silently via
+// cashAccountFor. Surfacing it here is what lets the portfolio edit dialog
+// show where a placement amount is actually held before anyone changes it,
+// rather than only after the fact when a correction is already needed.
+func ResolveCustodyCashAccount(custodianID, custodianName, currency string) (*models.LedgerAccount, error) {
+	custodian, err := resolveCustodian(custodianID, custodianName)
+	if err != nil {
+		return nil, err
+	}
+	if custodian == nil {
+		return nil, BadRequest("Choose a custodian first")
+	}
+
+	code, err := cashAccountFor(custodian.Name, currency)
+	if err != nil {
+		return nil, err
+	}
+
+	var account models.LedgerAccount
+	if err := DB.Where("code = ?", code).First(&account).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, NotFound("Account " + code + " is not in the chart of accounts")
+		}
+		return nil, err
+	}
+	return &account, nil
+}
+
+// CustodyCashAccountOption is one account ResolveCustodyCashAccount could
+// ever resolve to — the inverse of cashAccountFor, listed out so a caller
+// can offer a direct choice among them rather than only the one currency
+// and custodian combination implies.
+type CustodyCashAccountOption struct {
+	Code           string `json:"code"`
+	Name           string `json:"name"`
+	Currency       string `json:"currency"`
+	CustodianLabel string `json:"custodian_label"`
+}
+
+// ListCustodyCashAccounts is every account cashAccountFor is wired to
+// produce, each with the custodian name and currency that resolves to it
+// — so a picker can offer the account directly while staying exactly the
+// pairing the ledger already posts against, never a value the rest of the
+// system would resolve differently.
+func ListCustodyCashAccounts() ([]CustodyCashAccountOption, error) {
+	// The accounts' own Currency column reads "MULTI" — chart-wide
+	// accounts never carry one currency — so which of these is USD or KES
+	// is read off cashAccountFor's own split instead, the one place it is
+	// actually decided.
+	currencyOf := map[string]string{
+		AccCashAbsaUSD: "USD", AccCashBOAUSD: "USD",
+		AccCashAbsaKES: "KES", AccCashBOAKES: "KES",
+	}
+	codes := []string{AccCashAbsaUSD, AccCashAbsaKES, AccCashBOAUSD, AccCashBOAKES}
+	var accounts []models.LedgerAccount
+	if err := DB.Where("code IN ?", codes).Order("code").Find(&accounts).Error; err != nil {
+		return nil, err
+	}
+	byCode := make(map[string]models.LedgerAccount, len(accounts))
+	for _, account := range accounts {
+		byCode[account.Code] = account
+	}
+
+	options := make([]CustodyCashAccountOption, 0, len(codes))
+	for _, code := range codes {
+		account, known := byCode[code]
+		if !known {
+			continue
+		}
+		options = append(options, CustodyCashAccountOption{
+			Code:           account.Code,
+			Name:           account.Name,
+			Currency:       currencyOf[code],
+			CustodianLabel: custodianBankLabel(code),
+		})
+	}
+	return options, nil
+}

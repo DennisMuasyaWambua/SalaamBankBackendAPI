@@ -1277,6 +1277,15 @@ func registerCustodianRoutes(r chi.Router) {
 		r.Use(auth.Authenticate)
 		r.With(auth.RequirePermission(services.PermPortfoliosRead)).
 			Get("/", handlers.ListCustodiansHandler)
+		// Where a placement in a given custodian and currency actually
+		// lands — ahead of posting anything, for the portfolio edit dialog
+		// to show against the placement amount.
+		r.With(auth.RequirePermission(services.PermPortfoliosRead)).
+			Get("/cash-account", handlers.ResolveCustodyCashAccountHandler)
+		// Every account that lookup could ever land on, so a picker can
+		// offer the account itself as a direct choice.
+		r.With(auth.RequirePermission(services.PermPortfoliosRead)).
+			Get("/cash-accounts", handlers.ListCustodyCashAccountsHandler)
 		r.With(auth.RequirePermission(services.PermPortfoliosWrite)).
 			Post("/", handlers.CreateCustodianHandler)
 		r.With(auth.RequirePermission(services.PermPortfoliosWrite)).

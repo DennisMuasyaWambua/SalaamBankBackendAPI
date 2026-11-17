@@ -113,3 +113,31 @@ func GetCustodianCashStatementHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, statement)
 }
+
+// ResolveCustodyCashAccountHandler GET /api/custodians/cash-account?custodian_id=&custodian=&currency=
+// Answers where a placement in this custodian and currency actually lands
+// — the account a portfolio's own opening receipt and every order's
+// draw-down already resolve to silently.
+func ResolveCustodyCashAccountHandler(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	account, err := services.ResolveCustodyCashAccount(
+		query.Get("custodian_id"), query.Get("custodian"), query.Get("currency"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, account)
+}
+
+// ListCustodyCashAccountsHandler GET /api/custodians/cash-accounts
+// Every account cashAccountFor could ever produce, so a picker can offer
+// the account directly — the custodian and currency that choosing one
+// implies are the same pairing the ledger already posts against.
+func ListCustodyCashAccountsHandler(w http.ResponseWriter, r *http.Request) {
+	accounts, err := services.ListCustodyCashAccounts()
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, accounts)
+}
