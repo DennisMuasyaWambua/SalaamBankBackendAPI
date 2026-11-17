@@ -618,6 +618,10 @@ type updatedOrderTerms struct {
 // change corrects the rate or the split *going forward* instead, without
 // that risk.
 //
+// Allowed on a liquidated placement too, for the same reason: liquidation
+// always has postings against it, so orderTermsLocked already freezes its
+// financial terms below — only the non-financial fields move.
+//
 // Refused outright once the order has been rolled over into a successor:
 // at that point it is no longer the record of an open placement at all, and
 // nothing on it — financial or otherwise — is this order's own to correct
@@ -627,8 +631,8 @@ func UpdateOrder(actor *models.User, orderID string, input UpdateOrderInput) (*m
 	if err != nil {
 		return nil, err
 	}
-	if order.Status != OrderApproved {
-		return nil, Conflict("Only an open order's own terms can be corrected this way")
+	if order.Status != OrderApproved && order.Status != OrderLiquidated {
+		return nil, Conflict("Only an open or liquidated order's own terms can be corrected this way")
 	}
 
 	locked, err := orderTermsLocked(order.ID)
