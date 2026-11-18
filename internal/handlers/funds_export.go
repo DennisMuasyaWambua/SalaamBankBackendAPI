@@ -99,7 +99,11 @@ func BuildHoldingsWorkbook(report *services.FundHoldingsReport) (*excelize.File,
 
 	headerRow := writeHoldingsHeader(book, report, styles)
 	row := writeHoldingsBody(book, report, styles, headerRow+1)
-	writeHoldingsTotals(book, report, styles, row)
+	row = writeHoldingsTotals(book, report, styles, row)
+	if err := writeSheetFooter(book, styles, row); err != nil {
+		book.Close()
+		return nil, err
+	}
 
 	for i, column := range holdingsColumns {
 		name, _ := excelize.ColumnNumberToName(i + 1)
@@ -114,22 +118,24 @@ func BuildHoldingsWorkbook(report *services.FundHoldingsReport) (*excelize.File,
 	return book, nil
 }
 
-// letterheadRows is how many rows the banner is given at the top of the sheet.
+// letterheadRows is how many rows the mark is given at the top of the sheet.
 // The rows are set to a height that matches the image drawn across the first
 // columns, so nothing is written under it.
 const letterheadRows = 7
 
-// writeLetterhead puts the firm's banner above the report.
+// writeLetterhead puts the firm's mark above the report — the mark alone.
+// Where the firm is registered and how to reach it goes to the foot of the
+// sheet instead, in writeSheetFooter.
 func writeLetterhead(book *excelize.File) error {
 	for row := 1; row <= letterheadRows; row++ {
 		if err := book.SetRowHeight(holdingsSheet, row, 15); err != nil {
 			return err
 		}
 	}
-	scale := 0.72
+	scale := 0.62
 	return book.AddPictureFromBytes(holdingsSheet, "A1", &excelize.Picture{
 		Extension: ".png",
-		File:      branding.Letterhead,
+		File:      branding.Logo,
 		Format: &excelize.GraphicOptions{
 			ScaleX:          scale,
 			ScaleY:          scale,
@@ -138,6 +144,36 @@ func writeLetterhead(book *excelize.File) error {
 			LockAspectRatio: true,
 			Positioning:     "oneCell",
 		},
+	})
+}
+
+// writeSheetFooter closes the sheet with the firm's particulars, and sets the
+// same lines as the printed page footer so they carry onto every page rather
+// than appearing once at the end of the last one.
+func writeSheetFooter(book *excelize.File, styles holdingStyles, row int) error {
+	row++ // a blank row between the totals and the footer
+	for _, line := range []struct {
+		text  string
+		style int
+	}{
+		{branding.AddressLine(), styles.subtitle},
+		{branding.ContactLine(), styles.meta},
+	} {
+		cell, _ := excelize.CoordinatesToCellName(1, row)
+		last, _ := excelize.CoordinatesToCellName(len(holdingsColumns), row)
+		if err := book.SetCellValue(holdingsSheet, cell, line.text); err != nil {
+			return err
+		}
+		if err := book.SetCellStyle(holdingsSheet, cell, last, line.style); err != nil {
+			return err
+		}
+		row++
+	}
+
+	return book.SetHeaderFooter(holdingsSheet, &excelize.HeaderFooterOptions{
+		OddFooter: "&C&\"Helvetica,Bold\"&8" + branding.AddressLine() +
+			"\n&\"Helvetica,Regular\"&8" + branding.ContactLine() +
+			"\n&8Page &P of &N",
 	})
 }
 
@@ -350,8 +386,10 @@ func writeSubtotalRow(book *excelize.File, styles holdingStyles, row int, label 
 
 // writeHoldingsTotals closes the sheet the way the report closes: the fund's
 // own total, what is unsettled, and the two together.
+// writeHoldingsTotals closes the figures and returns the row after the last
+// one it wrote, so the footer knows where the report ends.
 func writeHoldingsTotals(book *excelize.File, report *services.FundHoldingsReport,
-	styles holdingStyles, row int) {
+	styles holdingStyles, row int) int {
 
 	line := func(label string, market, bookValue, accrued float64, share bool) {
 		first, _ := excelize.CoordinatesToCellName(1, row)
@@ -380,4 +418,5 @@ func writeHoldingsTotals(book *excelize.File, report *services.FundHoldingsRepor
 	line("Unsettled creations and liquidations",
 		report.UnsettledCreationsLiquidations, 0, 0, false)
 	line("TOTAL ASSETS", report.TotalAssets, 0, 0, false)
+	return row
 }

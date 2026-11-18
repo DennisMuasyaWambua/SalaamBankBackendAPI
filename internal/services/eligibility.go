@@ -322,7 +322,7 @@ func financialAssessmentRequired(profile *models.ClientProfile, placement float6
 	if profile.ClientType != ClientTypeIndividual {
 		return true
 	}
-	return placement > 0 && placement >= LimitOr(LimitFinancialGateFloor, 5_000_000)
+	return placement > 0 && placement >= LimitOr(LimitFinancialGateFloor, 50_000)
 }
 
 /* ---- KYC override (new clients only) ---- */

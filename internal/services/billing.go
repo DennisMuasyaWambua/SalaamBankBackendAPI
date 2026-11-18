@@ -36,6 +36,15 @@ type CreateInvoiceInput struct {
 	Amount        float64 `json:"amount"`
 	FXRate        float64 `json:"fx_rate"`
 	Description   string  `json:"description"`
+
+	// Set by the property module on a rent invoice raised from a rent
+	// schedule row; left zero on any other invoice. See Invoice's own
+	// comment in internal/models.
+	RentAmount    float64 `json:"rent_amount"`
+	ServiceAmount float64 `json:"service_amount"`
+	TaxAmount     float64 `json:"tax_amount"`
+	ClientShare   float64 `json:"client_share"`
+	SIBKShare     float64 `json:"sibk_share"`
 }
 
 type CreateBillInput struct {
@@ -119,6 +128,11 @@ func CreateInvoice(actor *models.User, input CreateInvoiceInput) (*models.Invoic
 		Description:   strings.TrimSpace(input.Description),
 		CreatedBy:     actor.ID,
 		CreatedAt:     time.Now(),
+		RentAmount:    round2(input.RentAmount),
+		ServiceAmount: round2(input.ServiceAmount),
+		TaxAmount:     round2(input.TaxAmount),
+		ClientShare:   round2(input.ClientShare),
+		SIBKShare:     round2(input.SIBKShare),
 	}
 	if clientID := strings.TrimSpace(input.ClientID); clientID != "" {
 		invoice.ClientID = &clientID
@@ -143,7 +157,7 @@ func CreateInvoice(actor *models.User, input CreateInvoiceInput) (*models.Invoic
 	}
 
 	RecordAudit(actor, AuditModuleAccounting, "Raised invoice", invoice.Number,
-		customer+" "+invoice.Currency+" "+money(invoice.Amount))
+		customer+" "+invoice.Currency+" "+plainAmount(invoice.Amount))
 	return &invoice, nil
 }
 
@@ -179,7 +193,7 @@ func ReceiveInvoicePayment(actor *models.User, invoiceID string, input PaymentIn
 	}
 
 	RecordAudit(actor, AuditModuleAccounting, "Received invoice payment", invoice.Number,
-		invoice.Currency+" "+money(amount))
+		invoice.Currency+" "+plainAmount(amount))
 	return &invoice, nil
 }
 
@@ -255,7 +269,7 @@ func CreateBill(actor *models.User, input CreateBillInput) (*models.Bill, error)
 	}
 
 	RecordAudit(actor, AuditModuleAccounting, "Entered bill", bill.Number,
-		supplier+" "+bill.Currency+" "+money(bill.Amount))
+		supplier+" "+bill.Currency+" "+plainAmount(bill.Amount))
 	return &bill, nil
 }
 
@@ -290,7 +304,7 @@ func PayBill(actor *models.User, billID string, input PaymentInput) (*models.Bil
 	}
 
 	RecordAudit(actor, AuditModuleAccounting, "Paid bill", bill.Number,
-		bill.Currency+" "+money(amount))
+		bill.Currency+" "+plainAmount(amount))
 	return &bill, nil
 }
 
@@ -309,8 +323,10 @@ type BankMovement struct {
 }
 
 // cashAccounts are the general-ledger codes whose movements the banking feed
-// presents. A debit to cash is money in; a credit is money out.
-var cashAccounts = []string{AccCash}
+// presents. A debit to cash is money in; a credit is money out. The firm's
+// chart keeps one cash account per custodian and currency rather than a
+// single blended one, so the feed covers all of them.
+var cashAccounts = []string{AccCashBOAKES, AccCashBOAUSD, AccCashAbsaKES, AccCashAbsaUSD, AccCashHouse}
 
 func ListBankMovements() ([]BankMovement, error) {
 	var legs []models.JournalEntry
@@ -480,7 +496,11 @@ func preparePayment(input PaymentInput, outstanding float64, kind string) (amoun
 
 	cash = strings.TrimSpace(input.BankAccount)
 	if cash == "" {
-		cash = AccCash
+		// A billing payment (an invoice, a bill) is not a custodian movement
+		// with a portfolio to resolve a cash account from — it settles
+		// through the firm's own operating cash unless the maker names a
+		// specific custody account instead.
+		cash = AccCashHouse
 	}
 	if err := requireAccount(cash); err != nil {
 		return 0, "", "", err

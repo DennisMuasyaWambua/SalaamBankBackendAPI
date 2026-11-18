@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"net/http"
+	"strings"
 
 	"fundmanagementbackend/internal/services"
 
@@ -50,6 +51,43 @@ func CreateLedgerAccountHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, account)
 }
 
+// UpdateLedgerAccountHandler PATCH /api/accounting/accounts/{code}
+func UpdateLedgerAccountHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	var input services.UpdateAccountInput
+	if err := decode(r, &input); err != nil {
+		writeError(w, err)
+		return
+	}
+
+	account, err := services.UpdateLedgerAccount(actor, chi.URLParam(r, "code"), input)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, account)
+}
+
+// DeleteLedgerAccountHandler DELETE /api/accounting/accounts/{code}
+func DeleteLedgerAccountHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	if err := services.DeleteLedgerAccount(actor, chi.URLParam(r, "code")); err != nil {
+		writeError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // ListTransactionsHandler GET /api/accounting/transactions?type=&status=&client_id=&portfolio_id=&from=&to=
 func ListTransactionsHandler(w http.ResponseWriter, r *http.Request) {
 	transactions, err := services.ListTransactions(transactionFilters(r))
@@ -81,6 +119,45 @@ func CreateTransactionHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, transaction)
+}
+
+// UpdateTransactionHandler PATCH /api/accounting/transactions/{transactionID}
+// Corrects a capture that has not reached the ledger yet.
+func UpdateTransactionHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	var input services.CreateTransactionInput
+	if err := decode(r, &input); err != nil {
+		writeError(w, err)
+		return
+	}
+
+	transaction, err := services.UpdateTransaction(actor, chi.URLParam(r, "transactionID"), input)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, transaction)
+}
+
+// DeleteTransactionHandler DELETE /api/accounting/transactions/{transactionID}
+// Discards a capture raised in error, before it reaches the ledger.
+func DeleteTransactionHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	if err := services.DeleteTransaction(actor, chi.URLParam(r, "transactionID")); err != nil {
+		writeError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // PostTransactionHandler POST /api/accounting/transactions/{transactionID}/post
@@ -124,6 +201,32 @@ func ReverseTransactionHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, reversal)
+}
+
+// CorrectTransactionHandler POST /api/accounting/transactions/{transactionID}/correct
+// Reverses the posted transaction and captures its replacement at the
+// corrected amount, date, or narration, left pending for a checker other
+// than this maker to post — the one-call version of what fixing a posted
+// figure took by hand: reverse, then create.
+func CorrectTransactionHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	var input services.TransactionCorrectionInput
+	if err := decode(r, &input); err != nil {
+		writeError(w, err)
+		return
+	}
+
+	result, err := services.CorrectTransaction(actor, chi.URLParam(r, "transactionID"), input)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, result)
 }
 
 // FundsLedgerHandler GET /api/accounting/client-funds
@@ -175,6 +278,33 @@ func GeneralLedgerHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, rows)
 }
 
+// CashStatementsHandler GET /api/accounting/cash-statements?account=&from=&to=
+// One custody cash account's statement, or — with no account named — every
+// one of them: the investment universe's Cash section, and the raw material
+// behind it for a reader who wants to narrow the date range.
+func CashStatementsHandler(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	account := query.Get("account")
+	from, to := query.Get("from"), query.Get("to")
+
+	if account == "" {
+		statements, err := services.CashUniverseStatements(from, to)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, statements)
+		return
+	}
+
+	statement, err := services.BuildCashAccountStatement(account, from, to)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, statement)
+}
+
 // TrialBalanceHandler GET /api/accounting/trial-balance?from=&to=
 func TrialBalanceHandler(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
@@ -209,6 +339,122 @@ func BalanceSheetHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, sheet)
 }
 
+// ClientPeriodStatementHandler GET /api/accounting/statement/periods?client_id=&portfolio_id=&from=&to=&period=
+// The same statement as /statement, read as a run of periods with a running
+// balance rather than as one flat list of movements.
+func ClientPeriodStatementHandler(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+
+	statement, err := services.BuildClientPeriodStatement(
+		query.Get("client_id"),
+		query.Get("portfolio_id"),
+		query.Get("from"),
+		query.Get("to"),
+		query.Get("period"),
+	)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, statement)
+}
+
+// BalanceBreakdownHandler GET /api/accounting/balance-breakdown?client_id=&portfolio_id=&as_of=
+// How a client-funds balance as of one date was arrived at — the same
+// control formula the period statement's Opening and Closing settle on,
+// with the profit line opened out to the placements that earned it.
+func BalanceBreakdownHandler(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+
+	breakdown, err := services.BuildClientBalanceBreakdown(
+		query.Get("client_id"), query.Get("portfolio_id"), query.Get("as_of"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, breakdown)
+}
+
+// FirmStatementHandler GET /api/accounting/firm-statement?from=&to=&period=
+func FirmStatementHandler(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+
+	statement, err := services.BuildFirmStatement(
+		query.Get("from"), query.Get("to"), query.Get("period"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, statement)
+}
+
+// CashControlAccountHandler GET /api/accounting/cash-control?as_at=&to=
+//
+// The Cash segment's control account: every custody cash account
+// consolidated into one running statement from the position as at as_at,
+// each movement labelled with the asset class behind it. See
+// services.BuildCashControlAccount for why it reads in base currency where
+// the per-account statements read in their own.
+func CashControlAccountHandler(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+
+	control, err := services.BuildCashControlAccount(query.Get("as_at"), query.Get("to"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, control)
+}
+
+// PeriodComparisonHandler GET /api/accounting/comparison?from=&to=&period=
+func PeriodComparisonHandler(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+
+	comparison, err := services.BuildPeriodComparison(
+		query.Get("from"), query.Get("to"), query.Get("period"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, comparison)
+}
+
+// DrilldownHandler GET /api/accounting/drilldown?account=&accounts=&side=&transaction_id=&client_id=&portfolio_id=&order_id=&type=&from=&to=
+// The postings behind one figure on a statement. accounts is a
+// comma-separated list, for a figure summed across more than one account at
+// once — "Cash by custodian"'s own total for one bank, say — and is ignored
+// when account is also given.
+func DrilldownHandler(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+
+	var accounts []string
+	if raw := strings.TrimSpace(query.Get("accounts")); raw != "" {
+		for _, code := range strings.Split(raw, ",") {
+			if code = strings.TrimSpace(code); code != "" {
+				accounts = append(accounts, code)
+			}
+		}
+	}
+
+	drilldown, err := services.BuildDrilldown(services.DrilldownFilters{
+		Account:       query.Get("account"),
+		Accounts:      accounts,
+		Side:          query.Get("side"),
+		TransactionID: query.Get("transaction_id"),
+		ClientID:      query.Get("client_id"),
+		PortfolioID:   query.Get("portfolio_id"),
+		OrderID:       query.Get("order_id"),
+		TxnType:       query.Get("type"),
+		From:          query.Get("from"),
+		To:            query.Get("to"),
+	})
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, drilldown)
+}
+
 // AccountingReconciliationHandler GET /api/accounting/reconciliation
 func AccountingReconciliationHandler(w http.ResponseWriter, r *http.Request) {
 	result, err := services.BuildAccountingReconciliation()
@@ -229,4 +475,22 @@ func transactionFilters(r *http.Request) services.TransactionFilters {
 		From:        query.Get("from"),
 		To:          query.Get("to"),
 	}
+}
+
+// LineageIntegrityHandler GET /api/accounting/lineage-integrity
+//
+// Whether every figure on the books can still be traced back to the
+// transaction that made it: postings whose transaction is gone, transactions
+// that never reached the ledger, legs that do not balance, postings to an
+// account the chart does not define, and references pointing at records that
+// no longer exist.
+//
+// Reports; never repairs. See services.BuildLineageIntegrityReport.
+func LineageIntegrityHandler(w http.ResponseWriter, r *http.Request) {
+	report, err := services.BuildLineageIntegrityReport()
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, report)
 }

@@ -66,7 +66,53 @@ func main() {
 	// The Board's risk appetite limits and the firm's investment universe,
 	// seeded on a fresh install and thereafter maintained through the UI.
 	services.EnsureRiskAppetiteSeeded()
+	// Catches up a deployment seeded before the CMA capital-adequacy limits
+	// existed.
+	services.EnsureCMALimitsBackfilled()
 	services.EnsureAssetClassesSeeded()
+	// Catches up a deployment seeded before the class was renamed.
+	services.RenameCashAssetClass()
+	// Catches up a deployment seeded before Private Credit existed.
+	services.EnsureAssetClassesBackfilled()
+	// Folds a class created under the old "Private Financing" name into
+	// Private Credit, on a deployment that ended up carrying both — two
+	// lines in the universe for one asset class, with the book split
+	// between them. Must run after the backfill above, which is what
+	// guarantees the surviving class exists.
+	services.ConsolidatePrivateCreditAssetClass()
+	// Retires Equity and Unit trusts from the universe, on a deployment that
+	// seeded them before the firm dropped both classes — skipped for either
+	// one a portfolio allocation or fund holding still references.
+	services.DeactivateRetiredAssetClasses()
+	// The customer AML/CFT/CPF risk grid, laid down from the firm's
+	// assessment template and thereafter retuned by the risk desk.
+	services.EnsureAmlRiskFactorsSeeded()
+	// Replaces the single-country placeholder with the firm's own country
+	// risk table, on a deployment that seeded the grid before that table
+	// existed. A no-op once the risk desk has built either factor out.
+	services.BackfillCountryRiskRules()
+	// Catches up any client already past capture whose assessment was never
+	// computed — the grid above has to exist first.
+	services.BackfillMissingAmlAssessments()
+	// Clears any account left over from the system's old, flat chart that
+	// would otherwise block the firm's own chart from seeding a Class or
+	// Group at the same code — only ever one with no history behind it.
+	services.ClearSupersededLegacyChartOfAccounts()
+	// The firm's own chart of accounts, laid down from its Chart of Accounts
+	// workbook and thereafter retuned through the Chart of Accounts screen.
+	services.EnsureChartOfAccountsSeeded()
+	// Relabels the two custody fee accounts on a deployment seeded before
+	// excise duty and VAT were dropped from the fixed deposit schedule — a
+	// no-op everywhere else. Has to run after the seed above, which is what
+	// creates the accounts on a deployment with neither yet.
+	services.RenameCustodyFeeAccountsOffVATAndExcise()
+	// Carries any history posted before the firm's chart existed onto its
+	// real accounts — which frees the codes it was posted under (1000,
+	// 1100), so the seed runs once more to lay the firm's own Class/Group
+	// definitions down at those same codes in this same boot, rather than
+	// leaving them missing until a second restart.
+	services.MigrateLegacyFlatChartOfAccounts()
+	services.EnsureChartOfAccountsSeeded()
 
 	// The document store is opened now so an unwritable directory stops the
 	// boot rather than the first upload.
@@ -79,6 +125,16 @@ func main() {
 	// KYC monitoring: score every client's file daily and alert the account
 	// officer to documents missing, expiring or expired.
 	services.StartKycMonitor(24 * time.Hour)
+	services.StartGovernanceMonitor(24 * time.Hour)
+	// Rebuilds the position cache and then proves it against the ledger.
+	// Hourly rather than daily: a late capture dated to yesterday changes a
+	// figure the cache already holds, and the verification is what notices.
+	services.StartPositionMonitor(time.Hour)
+	// A fixed deposit rolled over or pushed monthly by hand already earns
+	// its profit as it goes; one placed for a year and left to run earns
+	// nothing the books recognise until somebody remembers to push it. This
+	// catches every open placement up, one month at a time, without that.
+	services.StartFixedDepositProfitMonitor(24 * time.Hour)
 	// The chart of accounts is no longer pre-seeded: each deployment defines
 	// its own ledger accounts through the Chart of Accounts screen. The posting
 	// engine still addresses accounts by code, so nothing posts until the codes

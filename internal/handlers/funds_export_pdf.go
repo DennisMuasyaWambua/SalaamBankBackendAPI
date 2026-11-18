@@ -78,6 +78,9 @@ const (
 	// What the totals block needs at the foot of a page, so it is never split:
 	// the fund's own subtotal row, a gap, and the two boxed lines under it.
 	pdfTotalsHeight = 5 + 2 + 5.5 + 5.5 + 2
+	// What the footer occupies: the rule, the registered address, the
+	// contacts, and the run-and-page line under them. Content stops here.
+	pdfFooterHeight = 22
 )
 
 // FundHoldingsPDFHandler GET /api/funds/{fundID}/holdings.pdf
@@ -116,13 +119,13 @@ type holdingsPDF struct {
 func BuildHoldingsPDF(report *services.FundHoldingsReport) ([]byte, error) {
 	pdf := fpdf.New("L", "mm", "A4", "")
 	pdf.SetMargins(10, 8, 10)
-	pdf.SetAutoPageBreak(true, 12)
+	pdf.SetAutoPageBreak(true, pdfFooterHeight)
 	pdf.SetTitle(fmt.Sprintf("Portfolio Holdings Report - %s", report.FundCode), true)
 	pdf.SetAuthor("Salaam Investment Bank (K) Ltd", true)
 	pdf.AliasNbPages("{nb}")
 
-	pdf.RegisterImageOptionsReader("letterhead", fpdf.ImageOptions{ImageType: "PNG"},
-		bytes.NewReader(branding.Letterhead))
+	pdf.RegisterImageOptionsReader("logo", fpdf.ImageOptions{ImageType: "PNG"},
+		bytes.NewReader(branding.Logo))
 
 	out := &holdingsPDF{pdf: pdf, report: report, tr: pdf.UnicodeTranslatorFromDescriptor("")}
 
@@ -158,27 +161,28 @@ func (h *holdingsPDF) pageHead() {
 	pdf := h.pdf
 	left, usable := h.usable()
 
-	// The banner runs across a little over half the page, which leaves the
-	// title its own corner the way the statement prints it.
-	bannerWidth := usable * 0.52
-	pdf.ImageOptions("letterhead", left, 6, bannerWidth, 0,
+	// The mark alone heads the page — the registered address and contacts
+	// sit in the footer, not up here beside it. Sized by height, which is
+	// what the top of the page can spare.
+	const markHeight = 13.0
+	markWidth := branding.LogoWidthFor(markHeight)
+	pdf.ImageOptions("logo", left, 6, markWidth, markHeight,
 		false, fpdf.ImageOptions{ImageType: "PNG"}, 0, "")
-	bannerHeight := branding.LetterheadHeightFor(bannerWidth)
 
-	pdf.SetXY(left+bannerWidth, 8)
+	pdf.SetXY(left+markWidth, 6)
 	pdf.SetFont("Helvetica", "B", 13)
 	h.text(pdfNavy)
-	pdf.CellFormat(usable-bannerWidth, 6, "INTERNAL PORTFOLIO HOLDINGS REPORT", "", 2, "R", false, 0, "")
+	pdf.CellFormat(usable-markWidth, 6, "INTERNAL PORTFOLIO HOLDINGS REPORT", "", 2, "R", false, 0, "")
 	pdf.SetFont("Helvetica", "", 9)
 	h.text(pdfBlue)
-	pdf.CellFormat(usable-bannerWidth, 5, "Valuation Date - "+h.report.ValuationDate, "", 2, "R", false, 0, "")
+	pdf.CellFormat(usable-markWidth, 5, "Valuation Date - "+h.report.ValuationDate, "", 2, "R", false, 0, "")
 	if !strings.EqualFold(h.report.Status, "FINAL") {
 		pdf.SetFont("Helvetica", "B", 8)
 		h.text(pdfPeach)
-		pdf.CellFormat(usable-bannerWidth, 4.5, "DRAFT - not yet finalised", "", 2, "R", false, 0, "")
+		pdf.CellFormat(usable-markWidth, 4.5, "DRAFT - not yet finalised", "", 2, "R", false, 0, "")
 	}
 
-	top := 6 + bannerHeight
+	top := 6 + markHeight
 	if y := pdf.GetY(); y > top {
 		top = y
 	}
@@ -235,18 +239,34 @@ func (h *holdingsPDF) columnHeads() {
 	h.text(pdfInk)
 }
 
+// pageFoot carries the firm's particulars: where it is registered and how to
+// reach it. These used to ride along with the mark at the top of the page;
+// the head now carries the mark alone and they sit down here, on every page,
+// the way a letterhead's own footer does.
 func (h *holdingsPDF) pageFoot() {
 	pdf := h.pdf
 	left, usable := h.usable()
 
-	pdf.SetY(-11)
-	h.draw(pdfRule)
+	pdf.SetY(-pdfFooterHeight + 3)
+	h.draw(pdfPeach)
+	pdf.SetLineWidth(0.5)
 	pdf.Line(left, pdf.GetY(), left+usable, pdf.GetY())
-	pdf.SetY(-9)
+	pdf.SetLineWidth(0.2)
+
+	pdf.SetY(-pdfFooterHeight + 4.5)
+	pdf.SetX(left)
+	pdf.SetFont("Helvetica", "B", 6.5)
+	h.text(pdfNavy)
+	pdf.CellFormat(usable, 4, h.tr(branding.AddressLine()), "", 1, "C", false, 0, "")
+
+	pdf.SetX(left)
 	pdf.SetFont("Helvetica", "", 6.5)
 	h.text(pdfMuted)
-	pdf.CellFormat(usable/2, 5, "Report run "+h.report.GeneratedAt, "", 0, "L", false, 0, "")
-	pdf.CellFormat(usable/2, 5, fmt.Sprintf("Page %d of {nb}", pdf.PageNo()), "", 0, "R", false, 0, "")
+	pdf.CellFormat(usable, 4, h.tr(branding.ContactLine()), "", 1, "C", false, 0, "")
+
+	pdf.SetX(left)
+	pdf.CellFormat(usable/2, 4.5, "Report run "+h.report.GeneratedAt, "", 0, "L", false, 0, "")
+	pdf.CellFormat(usable/2, 4.5, fmt.Sprintf("Page %d of {nb}", pdf.PageNo()), "", 0, "R", false, 0, "")
 }
 
 // body prints each region, its classes and their holdings, closing every
@@ -294,7 +314,7 @@ func (h *holdingsPDF) holdingRow(holding services.HoldingRow) {
 
 	// Start a fresh page rather than split a holding across two.
 	_, pageHeight := pdf.GetPageSize()
-	if pdf.GetY()+height > pageHeight-14 {
+	if pdf.GetY()+height > pageHeight-pdfFooterHeight {
 		pdf.AddPage()
 	}
 
@@ -389,7 +409,7 @@ func (h *holdingsPDF) totals() {
 
 	// The block is never split: a total on a page of its own says nothing.
 	_, pageHeight := pdf.GetPageSize()
-	if pdf.GetY()+pdfTotalsHeight > pageHeight-14 {
+	if pdf.GetY()+pdfTotalsHeight > pageHeight-pdfFooterHeight {
 		pdf.AddPage()
 	}
 

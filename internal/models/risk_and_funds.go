@@ -92,7 +92,11 @@ type RiskAppetiteLimit struct {
 	Enforced      bool      `json:"enforced"` // the platform blocks on it, rather than only watching
 	GuardMin      *float64  `gorm:"type:decimal(18,4)" json:"guard_min"`
 	GuardMax      *float64  `gorm:"type:decimal(18,4)" json:"guard_max"`
-	SourceClause  string    `gorm:"size:40" json:"source_clause"`
+	// Widened from 40: "CMA Capital Markets (Licensing Requirements)
+	// Regulations" alone runs to 57, and the backfill in risk_appetite.go
+	// that seeds the CMA capital-adequacy limits was failing boot with
+	// "value too long for type character varying(40)" before this.
+	SourceClause  string    `gorm:"size:80" json:"source_clause"`
 	Notes         string    `gorm:"type:text" json:"notes"`
 	UsedBy        string    `gorm:"size:200" json:"used_by"` // what reads it, shown beside the field
 	CreatedAt     time.Time `json:"created_at"`
@@ -254,7 +258,7 @@ type FinancialRiskAssessment struct {
 	PeriodFrom         *string `gorm:"type:date" json:"period_from"`
 	PeriodTo           *string `gorm:"type:date" json:"period_to"`
 	PlacementAmountRef float64 `gorm:"type:decimal(18,2)" json:"placement_amount_ref"`
-	Currency           string  `gorm:"size:3;default:'KES'" json:"currency"`
+	Currency           string  `gorm:"size:3;default:'USD'" json:"currency"`
 
 	// Figures as given by the client's accounts.
 	Turnover          float64 `gorm:"type:decimal(18,2)" json:"turnover"`
@@ -448,7 +452,7 @@ type Fund struct {
 	Code             string  `gorm:"size:20;uniqueIndex;not null" json:"code"`
 	Name             string  `gorm:"size:160;not null" json:"name"`
 	FundType         string  `gorm:"size:20;not null;default:'UMBRELLA'" json:"fund_type"`
-	BaseCurrency     string  `gorm:"size:3;not null;default:'KES'" json:"base_currency"`
+	BaseCurrency     string  `gorm:"size:3;not null;default:'USD'" json:"base_currency"`
 	Status           string  `gorm:"size:20;not null;default:'DRAFT';index" json:"status"`
 	InceptionDate    *string `gorm:"type:date" json:"inception_date"`
 	CustodianID      *string `gorm:"type:char(36)" json:"custodian_id"`
@@ -553,7 +557,7 @@ type FundHolding struct {
 	BookValue     float64 `gorm:"type:decimal(18,2)" json:"book_value"`
 	AccruedProfit float64 `gorm:"type:decimal(18,2)" json:"accrued_profit"`
 	AverageCost   float64 `gorm:"type:decimal(18,6)" json:"average_cost"`
-	Currency      string  `gorm:"size:3;not null;default:'KES'" json:"currency"`
+	Currency      string  `gorm:"size:3;not null;default:'USD'" json:"currency"`
 	ExchangeRate  float64 `gorm:"type:decimal(12,6);default:1" json:"exchange_rate"`
 	// The share of the fund the custodian statement prints against this line.
 	// Recorded as given: the report still works out its own share from the

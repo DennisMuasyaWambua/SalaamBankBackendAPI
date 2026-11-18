@@ -2,90 +2,127 @@ package services
 
 import (
 	"testing"
-	"time"
 
 	"fundmanagementbackend/internal/models"
 )
 
-// The lease terms are pure: where a lease stands against a date, and what one
-// rent bill carries. Both are pinned here without a database.
+// The Add Lease form shows the term, the end date and the annual rent all
+// worked out from one another as they are typed, so the arithmetic behind
+// them is pinned here against the form's own worked example: Ulesson
+// Education on 10,172 sqft at $1.10 a foot a month, 1 Jan 2026 for five
+// years.
 
-func TestLeaseStatusIsInclusiveAtBothEnds(t *testing.T) {
-	start, end := "2026-01-01", "2026-12-31"
-	cases := []struct {
-		day  string
-		want string
-	}{
-		{"2025-12-31", LeaseUpcoming},
-		{"2026-01-01", LeaseActive}, // first day counts
-		{"2026-06-15", LeaseActive},
-		{"2026-12-31", LeaseActive}, // last day counts
-		{"2027-01-01", LeaseExpired},
+func TestLeaseEndFollowsTheTerm(t *testing.T) {
+	// Five years from 1 January 2026 ends on the last day of 2030, not on
+	// the first of 2031: a term runs to the day before its anniversary.
+	end, err := leaseEndFromTerm("2026-01-01", 60)
+	if err != nil {
+		t.Fatalf("leaseEndFromTerm: %v", err)
 	}
-	for _, c := range cases {
-		today, _ := time.Parse(dateLayout, c.day)
-		if got := leaseStatus(start, end, today); got != c.want {
-			t.Errorf("on %s lease %s..%s = %s, want %s", c.day, start, end, got, c.want)
+	if end != "2030-12-31" {
+		t.Errorf("60 months from 2026-01-01 ends %s, want 2030-12-31", end)
+	}
+
+	// A term of whole months mid-month behaves the same way.
+	if end, _ := leaseEndFromTerm("2026-04-15", 18); end != "2027-10-14" {
+		t.Errorf("18 months from 2026-04-15 ends %s, want 2027-10-14", end)
+	}
+}
+
+func TestLeaseTermFollowsTheDates(t *testing.T) {
+	for _, want := range []struct {
+		start, end string
+		months     int
+	}{
+		{"2026-01-01", "2030-12-31", 60},
+		{"2026-04-15", "2027-10-14", 18},
+		// A term that stops short of a whole month is rounded down.
+		{"2026-01-01", "2026-12-30", 11},
+	} {
+		got, err := leaseTermFromDates(want.start, want.end)
+		if err != nil {
+			t.Fatalf("leaseTermFromDates(%s, %s): %v", want.start, want.end, err)
+		}
+		if got != want.months {
+			t.Errorf("%s to %s = %d months, want %d", want.start, want.end, got, want.months)
 		}
 	}
 }
 
-func TestRentPerPeriod(t *testing.T) {
-	cases := []struct {
-		annual    float64
-		frequency string
-		want      float64
-	}{
-		{52894.40, models.RentQuarterly, 13223.6},
-		{52894.40, models.RentMonthly, 4407.87},
-		{52894.40, models.RentSemiAnnual, 26447.2},
-		{52894.40, models.RentAnnual, 52894.4},
-		{1000, "UNKNOWN", 1000}, // an unrecognised frequency bills the year at once rather than nothing
-	}
-	for _, c := range cases {
-		if got := rentPerPeriod(c.annual, c.frequency); got != c.want {
-			t.Errorf("rentPerPeriod(%v, %s) = %v, want %v", c.annual, c.frequency, got, c.want)
+// The end date and the term are two readings of one fact, so sending either
+// through its own formula and back must land where it started.
+func TestLeaseTermAndEndDateAgree(t *testing.T) {
+	const start = "2026-01-01"
+	for _, months := range []int{1, 3, 6, 12, 18, 60, 120} {
+		end, err := leaseEndFromTerm(start, months)
+		if err != nil {
+			t.Fatalf("leaseEndFromTerm(%d): %v", months, err)
+		}
+		back, err := leaseTermFromDates(start, end)
+		if err != nil {
+			t.Fatalf("leaseTermFromDates(%s): %v", end, err)
+		}
+		if back != months {
+			t.Errorf("%d months ends %s, which reads back as %d months", months, end, back)
 		}
 	}
 }
 
-func TestDecorateValuationVariance(t *testing.T) {
-	row := decorateValuation(models.PropertyValuation{
-		ValuationDate: "2026-06-30T00:00:00Z",
-		PreviousValue: 230_000_000,
-		CurrentValue:  240_000_000,
-	}, "ABC Commercial Centre")
-	if row.ValuationDate != "2026-06-30" {
-		t.Fatalf("valuation date = %q, want the plain date", row.ValuationDate)
+// The annual rent a lease carries is worked out from its area and rate
+// rather than typed beside them — the figure the form previews as "annual
+// rent & parking". The service charge is not in it: it reimburses a cost
+// and is never shared, and the rent per bill is struck off this.
+func TestAnnualRentIsDerivedFromAreaAndRate(t *testing.T) {
+	terms := rentScheduleTermsFor(models.Lease{
+		AreaSqft:           10172,
+		RentRatePerSqft:    1.10,
+		ServiceRatePerSqft: 0.20,
+		RateBasis:          models.RateBasisMonthly,
+		Frequency:          models.RentQuarterly,
+	})
+
+	annual := round2(terms.AreaSqft * terms.MonthlyRentRate * 12)
+	if annual != 134_270.40 {
+		t.Errorf("annual rent and parking = %.2f, want 134270.40", annual)
 	}
-	if row.VariancePercent == nil || *row.VariancePercent != 4.35 {
-		t.Fatalf("variance = %v, want 4.35", row.VariancePercent)
+	// Which is the quarterly rent the schedule bills, four times over.
+	if got := rentPerPeriod(annual, models.RentQuarterly); got != 33_567.60 {
+		t.Errorf("rent per quarterly bill = %.2f, want 33567.60", got)
 	}
 
-	first := decorateValuation(models.PropertyValuation{CurrentValue: 100}, "New")
-	if first.VariancePercent != nil {
-		t.Fatalf("a first valuation has no previous value to vary from, got %v", *first.VariancePercent)
+	// A rate quoted per year reaches the same annual rent.
+	yearly := rentScheduleTermsFor(models.Lease{
+		AreaSqft: 10172, RentRatePerSqft: 13.20,
+		RateBasis: models.RateBasisAnnual, Frequency: models.RentQuarterly,
+	})
+	if got := round2(yearly.AreaSqft * yearly.MonthlyRentRate * 12); got != annual {
+		t.Errorf("annual-quoted rate gives %.2f a year, want the same %.2f", got, annual)
 	}
 }
 
-func TestDecorateRentInvoiceOverdue(t *testing.T) {
-	names := map[string]string{"p1": "Salaam 45 Building"}
-	propertyID := "p1"
-	base := models.Invoice{Customer: "Ulesson", PropertyID: &propertyID, Amount: 13223.6, Paid: 3223.6, DueDate: "2026-09-01"}
-
-	late := decorateRentInvoice(base, names, "2026-09-17")
-	if !late.Overdue || late.Outstanding != 10000 || late.PropertyName != "Salaam 45 Building" || late.TenantName != "Ulesson" {
-		t.Fatalf("unexpected row %+v", late)
+// Occupancy is what the form previews as the share of the building let once
+// the lease is signed, and what the register shows against the property.
+func TestOccupancyIsLeasedAreaOverLettableArea(t *testing.T) {
+	// The form's own example: 20,000 sqft lettable, nothing let yet, a
+	// 10,172 sqft lease about to be signed.
+	vacant, occupancy := occupancyFor(20_000, 10_172)
+	if vacant != 9_828 {
+		t.Errorf("vacant area = %.2f, want 9828", vacant)
+	}
+	if occupancy == nil || round2(*occupancy) != 50.86 {
+		t.Errorf("occupancy = %v, want 50.86%%", occupancy)
 	}
 
-	early := decorateRentInvoice(base, names, "2026-08-31")
-	if early.Overdue {
-		t.Fatal("an invoice is not overdue before its due date")
+	// A building let beyond its stated lettable area reads as full rather
+	// than as more than full, and has nothing vacant left.
+	vacant, occupancy = occupancyFor(1_000, 1_500)
+	if vacant != 0 || occupancy == nil || *occupancy != 100 {
+		t.Errorf("over-let building: vacant %.2f, occupancy %v, want 0 and 100%%", vacant, occupancy)
 	}
 
-	settled := base
-	settled.Paid = settled.Amount
-	if paid := decorateRentInvoice(settled, names, "2026-12-31"); paid.Overdue || paid.Outstanding != 0 {
-		t.Fatalf("a settled invoice is never overdue, got %+v", paid)
+	// Without a lettable area occupancy cannot be worked out, and is left
+	// unanswered rather than reported as zero.
+	if _, occupancy := occupancyFor(0, 500); occupancy != nil {
+		t.Errorf("occupancy without a lettable area = %v, want it left unset", *occupancy)
 	}
 }

@@ -13,7 +13,7 @@ import (
 
 func universe() []models.AssetClass {
 	return []models.AssetClass{
-		{ID: "cls-cash", Code: "CASH", Name: "Cash and near cash", MinPct: 5, TargetPct: 20, MaxPct: 40,
+		{ID: "cls-cash", Code: "CASH", Name: "Cash", MinPct: 5, TargetPct: 20, MaxPct: 40,
 			IsCashLike: true, Active: true, SortOrder: 1},
 		{ID: "cls-fd", Code: "FD", Name: "Wakala fixed deposits", MinPct: 10, TargetPct: 45, MaxPct: 70,
 			Active: true, SortOrder: 2},

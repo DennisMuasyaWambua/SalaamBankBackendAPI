@@ -2,11 +2,14 @@ package services
 
 import (
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"fundmanagementbackend/internal/models"
 
+	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -102,14 +105,17 @@ func UpdatePortfolio(actor *models.User, portfolioID string, input PortfolioUpda
 		portfolio.FundID = &fund.ID
 	}
 
-	if err := applyPortfolioFinancials(portfolio, input); err != nil {
-		return nil, err
-	}
 	if err := applyPortfolioClears(portfolio, input.Clear); err != nil {
 		return nil, err
 	}
 
-	if err := DB.Omit(clause.Associations).Save(portfolio).Error; err != nil {
+	err = DB.Transaction(func(tx *gorm.DB) error {
+		if err := applyPortfolioFinancials(tx, actor.ID, portfolio, input); err != nil {
+			return err
+		}
+		return tx.Omit(clause.Associations).Save(portfolio).Error
+	})
+	if err != nil {
 		return nil, err
 	}
 	RecordAudit(actor, AuditModulePortfolios, "Updated portfolio", portfolio.ID, portfolio.Name)
@@ -122,38 +128,157 @@ func UpdatePortfolio(actor *models.User, portfolioID string, input PortfolioUpda
 // Both feed the allocation and every order raised against the portfolio: the
 // allocation's amounts are struck from the placement at the moment it is
 // saved, and an order's own figures are keyed against what the portfolio was
-// understood to hold. Moving either under an allocation or an order that
-// already exists would leave those figures answering a question that has
-// since changed, with nothing to say they no longer do.
-func applyPortfolioFinancials(portfolio *models.Portfolio, input PortfolioUpdateInput) error {
+// understood to hold. Moving either once something has actually been
+// struck from the figure as it then stood would leave that thing answering
+// a question that has since changed, with nothing to say it no longer does.
+//
+// Two separate things can strike that:
+//
+//   - An allocation has been saved. Its own lines freeze an absolute amount
+//     per asset class, computed from the placement amount at the time (see
+//     models.PortfolioAllocation.Amount) — not only the percentage. Moving
+//     the total afterwards would leave those frozen amounts answering a
+//     split that no longer adds up to it. Changing currency or placement
+//     amount is refused outright once this has happened — there is no
+//     correcting entry that fixes lines that no longer sum to the total.
+//   - The client's own opening cash receipt has posted. That receipt (see
+//     recordPortfolioOpeningCashReceipt) put the placement amount, as it
+//     stood that day, into the ledger — Dr custody cash, Cr Client Trust
+//     Funds. In practice this posts in the very same transaction as the
+//     portfolio's own creation, so a real placement is never actually
+//     caught editable by this alone. Rather than lock the figure out for
+//     the life of the portfolio, a placement-amount correction here posts
+//     the difference as its own entry (see recordOpeningReceiptCorrection)
+//     — never rewriting the original posting, only adding to it, the same
+//     way a reversal corrects a mis-posted journal elsewhere in this
+//     package. Currency is not corrected this way: a currency change once
+//     real cash has posted would need every historical FX conversion
+//     redone, not just one entry, so that stays refused.
+func applyPortfolioFinancials(tx *gorm.DB, actorID int64, portfolio *models.Portfolio, input PortfolioUpdateInput) error {
 	currency := strings.ToUpper(strings.TrimSpace(input.Currency))
 	changingCurrency := currency != "" && currency != portfolio.Currency
 	changingPlacement := input.PlacementAmount != nil && *input.PlacementAmount != portfolio.PlacementAmount
 	if !changingCurrency && !changingPlacement {
 		return nil
 	}
+	if changingPlacement && *input.PlacementAmount <= 0 {
+		return BadRequest("Placement amount must be greater than zero")
+	}
 
 	if portfolio.CurrentAllocationVersion > 0 {
 		return Conflict("An allocation has been saved against this placement; the currency and " +
 			"placement amount are frozen once one has. Save a new allocation instead.")
 	}
-	// GetPortfolio preloads Orders, so what is already on the record is used
-	// rather than a second query for the same count.
-	if len(portfolio.Orders) > 0 {
-		return Conflict("Orders have been raised against this portfolio; the currency and " +
-			"placement amount are frozen once they have.")
-	}
 
 	if changingCurrency {
+		receiptPosted, err := portfolioOpeningReceiptPosted(portfolio.ID)
+		if err != nil {
+			return err
+		}
+		if receiptPosted {
+			return Conflict("The opening cash receipt for this placement has already posted in the " +
+				"ledger in its original currency, so the currency it was struck in can no longer " +
+				"move. Post a transfer or a withdrawal to correct the balance instead.")
+		}
 		portfolio.Currency = currency
 	}
+
 	if changingPlacement {
-		if *input.PlacementAmount <= 0 {
-			return BadRequest("Placement amount must be greater than zero")
+		receiptPosted, err := portfolioOpeningReceiptPosted(portfolio.ID)
+		if err != nil {
+			return err
 		}
+		previous := portfolio.PlacementAmount
 		portfolio.PlacementAmount = *input.PlacementAmount
+		if receiptPosted {
+			if err := recordOpeningReceiptCorrection(tx, actorID, portfolio, previous, *input.PlacementAmount); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
+}
+
+// recordOpeningReceiptCorrection posts the ledger adjustment for a placement
+// amount corrected after its opening cash receipt has already posted — the
+// common case, since that receipt posts in the same transaction as the
+// portfolio's own creation (see applyPortfolioFinancials). The original
+// posting is never rewritten; a second entry for just the difference is
+// posted instead, dated today rather than backdated to the opening, since
+// today is when the correction actually happens: a top-up receipt if the
+// corrected figure is higher than what was first recorded, a correcting
+// withdrawal if it is lower.
+func recordOpeningReceiptCorrection(tx *gorm.DB, actorID int64, portfolio *models.Portfolio, previousAmount, correctedAmount float64) error {
+	delta := round2(correctedAmount - previousAmount)
+	if delta == 0 {
+		return nil
+	}
+
+	cashAccount, err := cashAccountFor(portfolio.Custodian, portfolio.Currency)
+	if err != nil {
+		return err
+	}
+	clientAccount, err := clientFundsAccount(portfolio.ClientID)
+	if err != nil {
+		return err
+	}
+	if err := requireAccount(cashAccount); err != nil {
+		return err
+	}
+	if err := requireAccount(clientAccount); err != nil {
+		return err
+	}
+
+	currency := strings.ToUpper(strings.TrimSpace(portfolio.Currency))
+	if currency == "" {
+		currency = baseCurrency
+	}
+	today := time.Now().Format(dateLayout)
+	fxRate := 1.0
+	if currency != baseCurrency {
+		rate, err := holdingExchangeRate(currency, today)
+		if err != nil {
+			return err
+		}
+		fxRate = rate
+	}
+
+	txnType := models.TxnTypeReceipt
+	debitAccount, creditAccount := cashAccount, clientAccount
+	amount := delta
+	if delta < 0 {
+		txnType = models.TxnTypeWithdrawal
+		debitAccount, creditAccount = clientAccount, cashAccount
+		amount = -delta
+	}
+
+	now := time.Now()
+	narration := fmt.Sprintf("Correction to the opening cash balance for %s on %s — adjusted from %.2f to %.2f %s",
+		portfolio.Name, portfolio.Custodian, previousAmount, correctedAmount, currency)
+	txn := &models.Transaction{
+		ID:            uuid.NewString(),
+		Reference:     generateReference(txnType),
+		TxnType:       txnType,
+		TxnDate:       today,
+		PortfolioID:   &portfolio.ID,
+		ClientID:      &portfolio.ClientID,
+		Currency:      currency,
+		Amount:        amount,
+		FXRate:        fxRate,
+		BaseAmount:    round2(amount * fxRate),
+		DebitAccount:  debitAccount,
+		CreditAccount: creditAccount,
+		Narration:     narration,
+		Status:        models.TxnPosted,
+		MakerID:       actorID,
+		CheckerID:     &actorID,
+		PostedAt:      &now,
+		CreatedAt:     now,
+	}
+	if err := tx.Create(txn).Error; err != nil {
+		return err
+	}
+	return writeJournalPair(tx, txn, narration)
 }
 
 // portfolioClearers are the fields an edit may empty. Name, currency and the
@@ -191,4 +316,21 @@ func clearablePortfolioFields(clearers map[string]func()) string {
 	}
 	sort.Strings(names)
 	return "These can: " + strings.Join(names, ", ") + "."
+}
+
+// portfolioOpeningReceiptPosted reports whether a portfolio's own opening
+// cash receipt has reached the ledger — matched the same way
+// transactionOpeningBalanceLookup reads one back off the one shape
+// recordPortfolioOpeningCashReceipt ever posts (TxnTypeReceipt, a
+// narration beginning "Opening cash balance for "), so a later, ordinary
+// client receipt captured the same way is never mistaken for it.
+func portfolioOpeningReceiptPosted(portfolioID string) (bool, error) {
+	var count int64
+	if err := DB.Model(&models.Transaction{}).
+		Where("portfolio_id = ? AND txn_type = ? AND narration LIKE ?",
+			portfolioID, models.TxnTypeReceipt, openingBalanceNarrationPrefix+"%").
+		Count(&count).Error; err != nil {
+		return false, err
+	}
+	return count > 0, nil
 }

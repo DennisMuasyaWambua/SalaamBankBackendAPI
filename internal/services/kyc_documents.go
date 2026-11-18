@@ -26,25 +26,47 @@ const (
 	KycDocCR12               = "CR12"
 	KycDocDirectorID         = "Director / Beneficial Owner ID"
 	KycDocOther              = "Other"
+	// A company registered outside Kenya has no CR12 — the registry that
+	// issues one is Kenyan. Its own registrar's certificate stands in its
+	// place, which is the document that proves the same thing.
+	KycDocCertificateOfIncorporation = "Certificate of Incorporation"
 )
 
+// The checklist a client's file is held to. A foreign client is not asked for
+// a KRA PIN certificate: the PIN is a Kenyan tax registration, and holding a
+// file open for one a client has no way to obtain would leave them permanently
+// incomplete rather than properly scrutinised. What they are asked for
+// instead — a passport, their own registrar's certificate — is on the list.
 var (
-	individualKycDocuments = []string{KycDocKRAPINCertificate, KycDocNationalIDPassport, KycDocOther}
-	corporateKycDocuments  = []string{KycDocKRAPINCertificate, KycDocCR12, KycDocDirectorID, KycDocOther}
+	individualKycDocuments        = []string{KycDocKRAPINCertificate, KycDocNationalIDPassport, KycDocOther}
+	foreignIndividualKycDocuments = []string{KycDocNationalIDPassport, KycDocOther}
+	corporateKycDocuments         = []string{KycDocKRAPINCertificate, KycDocCR12, KycDocDirectorID, KycDocOther}
+	foreignCorporateKycDocuments  = []string{
+		KycDocCertificateOfIncorporation, KycDocDirectorID, KycDocOther,
+	}
 )
 
-// KycDocumentTypesFor lists the checklist for a client type.
-func KycDocumentTypesFor(clientType string) []string {
+// KycDocumentTypesFor lists the checklist for a client of this type and
+// origin — what a Kenyan company is asked for is not what a foreign one can
+// produce.
+func KycDocumentTypesFor(clientType, origin string) []string {
+	foreign := origin == OriginForeign
 	if clientType == ClientTypeIndividual {
+		if foreign {
+			return foreignIndividualKycDocuments
+		}
 		return individualKycDocuments
+	}
+	if foreign {
+		return foreignCorporateKycDocuments
 	}
 	return corporateKycDocuments
 }
 
 // matchKycDocumentType returns the canonical checklist entry for a typed
 // document type, refusing one that is not on the client's checklist.
-func matchKycDocumentType(clientType, documentType string) (string, error) {
-	choices := KycDocumentTypesFor(clientType)
+func matchKycDocumentType(clientType, origin, documentType string) (string, error) {
+	choices := KycDocumentTypesFor(clientType, origin)
 	match, ok := matchChoice(documentType, choices)
 	if !ok {
 		return "", BadRequest(fmt.Sprintf("Document type must be one of: %s", strings.Join(choices, ", ")))
@@ -116,7 +138,7 @@ func UploadKycDocument(ctx context.Context, actor *models.User, clientID string,
 	if err != nil {
 		return nil, err
 	}
-	documentType, err := matchKycDocumentType(profile.ClientType, upload.Category)
+	documentType, err := matchKycDocumentType(profile.ClientType, profile.ClientOrigin, upload.Category)
 	if err != nil {
 		return nil, err
 	}

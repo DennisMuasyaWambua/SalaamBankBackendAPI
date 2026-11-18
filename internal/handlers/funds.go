@@ -17,7 +17,7 @@ import (
 // ListAssetClassesHandler GET /api/asset-classes?include_inactive=
 func ListAssetClassesHandler(w http.ResponseWriter, r *http.Request) {
 	includeInactive, _ := strconv.ParseBool(r.URL.Query().Get("include_inactive"))
-	classes, err := services.ListAssetClasses(includeInactive)
+	classes, err := services.ListAssetClassesWithAmounts(includeInactive)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -30,6 +30,13 @@ func ListAssetClassesHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"asset_classes": classes,
 		"feasibility":   feasibility,
+		// The universe's own segments that are not classes on the register —
+		// Cash Control today. Returned here so whatever renders the universe
+		// lists them from the one response the classes come from rather than
+		// keeping a hardcoded copy that eventually drifts from it. See
+		// services.UniverseSegments for why these cannot simply be seeded as
+		// asset classes.
+		"segments": services.UniverseSegments(),
 	})
 }
 
@@ -442,6 +449,20 @@ func FundHoldingsHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, report)
+}
+
+// FundUnitHoldersHandler GET /api/funds/{fundID}/unit-holders?from=&as_of=
+// is the fund divided among the people who own it: units held, what a unit is
+// worth at the last valuation, and each holder's share of what the fund
+// earned. A from date has joins and exits inside that window flagged.
+func FundUnitHoldersHandler(w http.ResponseWriter, r *http.Request) {
+	statement, err := services.FundUnitHolderStatementFor(chi.URLParam(r, "fundID"),
+		r.URL.Query().Get("from"), r.URL.Query().Get("as_of"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, statement)
 }
 
 // FundHoldingsCSVHandler GET /api/funds/{fundID}/holdings.csv — the report in

@@ -79,6 +79,21 @@ tags:
       from.
   - name: Orders
     description: Investment capture and the approval chain.
+  - name: Special Fund
+    description: |
+      The special fund register and its monthly schedule. A special fund is
+      the one class whose profit the firm does not compute: the fund manager
+      declares what the holding earned and what it is worth, and the
+      custodian charges on that declared value. Both figures are therefore
+      recorded against the fund month by month rather than derived from an
+      order.
+
+      A fund here is one subscription line held in one portfolio — the fund
+      name captured on the order, within the portfolio that holds it.
+      Subscriptions on different dates are top-ups of that one holding and
+      roll into a single total placed. The pair is the key because the
+      manager declares one figure for a holding, and a holding belongs to
+      one client, so the client/SIBK division is never ambiguous.
   - name: Property
     description: |
       Investment property: the asset register, tenants and leases, rent
@@ -1011,6 +1026,187 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Message" }
 
+  /api/special-fund:
+    get:
+      tags: [Special Fund]
+      summary: The special fund register
+      description: |
+        Requires `orders:read`. One row per holding — a fund within a
+        portfolio — with every subscription that built it and how far its
+        schedule has been signed off. Each subscription carries both its own
+        amount and that amount in the book's currency at the rate in force
+        on the day it was placed, never today's.
+      responses:
+        "200":
+          description: Every special fund holding
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  funds:
+                    type: array
+                    items: { $ref: "#/components/schemas/SpecialFund" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/special-fund/schedule:
+    get:
+      tags: [Special Fund]
+      summary: One holding, month by month
+      description: |
+        Requires `orders:read`. Every month from the holding's first
+        subscription to the current one, whether anything was recorded
+        against it or not: the custodian charges on the month-end value
+        regardless, so a month with no profit is a cost rather than an
+        absence.
+
+        A month with no market value recorded shows the schedule's own
+        estimate — placed to date plus the month's profit — flagged with
+        `market_value_estimated`, and cannot be closed while it is.
+      parameters:
+        - $ref: "#/components/parameters/SpecialFundKey"
+      responses:
+        "200":
+          description: The schedule
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SpecialFundSchedule" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/special-fund/months:
+    post:
+      tags: [Special Fund]
+      summary: Record a month's profit and market value
+      description: |
+        Requires `orders:create`. Records what the fund manager declared the
+        holding earned over a month and what it was worth at the end of it.
+        Either figure alone is accepted — the two arrive from different
+        places at different times — and both are recorded against the
+        holding as a whole, never against one subscription.
+
+        A month already closed is refused: its figures no longer change.
+      parameters:
+        - $ref: "#/components/parameters/SpecialFundKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                month: { type: string, example: "2026-06" }
+                gross_profit: { type: number, format: double }
+                market_value: { type: number, format: double }
+                notes: { type: string }
+      responses:
+        "200":
+          description: The schedule as it now reads
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SpecialFundSchedule" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/special-fund/months/close:
+    post:
+      tags: [Special Fund]
+      summary: Close a month and post it
+      description: |
+        Requires `accounting:post` — closing is an accounting act, not a
+        capture, so whoever recorded the month cannot thereby sign it off.
+
+        Posts the month: the gross profit as special fund income, the
+        custodian's charge as a payable, and SIBK's share of what is left.
+        A special fund bears no withholding tax of either kind, so neither
+        is posted. The client's share is not a posting of its own — it is
+        what remains once the firm's expenses and share are taken off,
+        exactly as for every other asset class. A month that made a loss
+        posts only the custody charge.
+
+        Refused until the month-end market value is recorded: the custodian
+        charges on that value, not on the schedule's estimate. Months close
+        in order, since each opens on the running total of the one before.
+        A closed month is frozen — a later change to the fund's rates never
+        reaches it — and is not reopened here; reversing a posted entry is
+        what the ledger's own reversal is for.
+      parameters:
+        - $ref: "#/components/parameters/SpecialFundKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                month: { type: string, example: "2026-06" }
+      responses:
+        "200":
+          description: The schedule, with the month closed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SpecialFundSchedule" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/special-fund/settings:
+    get:
+      tags: [Special Fund]
+      summary: The rates a fund is worked out under
+      description: |
+        Requires `orders:read`. A fund with nothing on file reads the firm's
+        own defaults: 0.1% p.a. custody, 20% excise duty, 16% VAT, 70% to
+        the client.
+      parameters:
+        - $ref: "#/components/parameters/SpecialFundKey"
+      responses:
+        "200":
+          description: The four rates
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SpecialFundRates" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    put:
+      tags: [Special Fund]
+      summary: Set the rates a fund is worked out under
+      description: |
+        Requires `asset_classes:write` — these are commercial terms, behind
+        the same permission as the asset-class profit-share register they
+        mirror.
+
+        Held per fund, and read live only by months not yet closed: a closed
+        month keeps the rates it was actually closed on, so a change here
+        never rewrites a signed-off figure. The response says how many
+        months the change does and does not reach.
+      parameters:
+        - $ref: "#/components/parameters/SpecialFundKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SpecialFundRates" }
+      responses:
+        "200":
+          description: The rates, and what the change reached
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  rates: { $ref: "#/components/schemas/SpecialFundRates" }
+                  months_affected:
+                    description: Open months the new rates now apply to.
+                    type: integer
+                  months_closed:
+                    description: Closed months, which keep the rates they were closed on.
+                    type: integer
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
   /api/orders:
     get:
       tags: [Orders]
@@ -1059,6 +1255,90 @@ paths:
               schema: { $ref: "#/components/schemas/Order" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/orders/fixed-deposit-schedule:
+    get:
+      tags: [Orders]
+      summary: Profit schedule for every fixed deposit a client holds
+      description: |
+        Requires `orders:read`. Every approved Wakala fixed deposit the client
+        holds, each with its own month-by-month schedule, plus those months
+        combined on one calendar. The combined figures are in shillings, since
+        a client may hold placements in more than one currency; `currencies`
+        and `mixed_currency` say whether conversion was involved. Omit
+        `client_id` for the whole book. A placement missing the dates the
+        schedule runs between is left out rather than failing the call.
+      parameters:
+        - name: client_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: as_of
+          in: query
+          description: Decides which months count as earned rather than projected. Defaults to today.
+          schema: { type: string, format: date }
+      responses:
+        "200":
+          description: The client's combined fixed-deposit profit schedule
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ClientFixedDepositSchedule" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/orders/{orderID}/activity:
+    parameters:
+      - { name: orderID, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [Orders]
+      summary: Fixed deposit placement activity
+      description: |
+        Requires `orders:read`. Returns audit events tied to this placement
+        and its rollover lineage by order id. New order activity is recorded
+        with an exact id; earlier audit entries that only carry a shared
+        counterparty or instrument label are not attributed to a placement.
+      responses:
+        "200":
+          description: The placement's activity, oldest first
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/AuditLogEntry" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/orders/{orderID}/profit-schedule:
+    parameters:
+      - { name: orderID, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [Orders]
+      summary: One placement's profit schedule
+      description: |
+        Requires `orders:read`. The profit one fixed deposit earns over its own
+        term, month by month: gross profit from the principal, rate and days
+        held, then withholding tax at source and as the final tax, the custody
+        fee, and the net split between the client and the firm. On the
+        principal basis the final month of the term — the one running to
+        maturity — carries no custody fee; on the profit basis (a custodian
+        that prices its fee on what the month itself earns) every month does,
+        that one included. `terms` states the rates used, which are the
+        firm's defaults unless the placement carries its own. Refused for an
+        order that is not a fixed deposit, was rejected, or carries no start
+        or maturity date.
+      parameters:
+        - name: as_of
+          in: query
+          schema: { type: string, format: date }
+      responses:
+        "200":
+          description: The placement's profit schedule
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FixedDepositProfitSchedule" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
 
   /api/orders/{orderID}/check:
     parameters:
@@ -1681,12 +1961,13 @@ paths:
 
         `accrued_profit` is apportioned actual/365 on whole days from the trade
         date, capped at maturity, and only for asset classes whose `price_rate`
-        is a rate - a deposit or a financing facility. A sukuk's price field
-        holds a clean price, and an order that is not approved has not been
-        placed, so both report zero with the reason in `accrual_basis` rather
-        than a figure that merely looks calculated. Realised and unrealised
-        gains are absent for the same reason: both need a market price, and no
-        price feed is modelled. Requires `accounting:read`.
+        is a rate - a deposit, a financing facility, or a sukuk, captured on
+        its own coupon rate. A class with no rate field of its own - property,
+        a special fund - and an order that is not approved, since it has not
+        been placed, both report zero with the reason in `accrual_basis`
+        rather than a figure that merely looks calculated. Realised and
+        unrealised gains are absent for the same reason: both need a market
+        price, and no price feed is modelled. Requires `accounting:read`.
       parameters:
         - { name: asset_class, in: query, schema: { type: string } }
       responses:
@@ -2235,6 +2516,7 @@ paths:
       parameters:
         - { name: module, in: query, schema: { type: string, example: "Accounting" } }
         - { name: reference, in: query, schema: { type: string } }
+        - { name: entity_id, in: query, schema: { type: string, format: uuid } }
         - { name: limit, in: query, schema: { type: integer, default: 200, maximum: 1000 } }
       responses:
         "200":
@@ -3275,6 +3557,68 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/Forbidden" }
 
+  /api/accounting/lineage-integrity:
+    get:
+      tags: [Accounting]
+      summary: Whether every figure still traces back to a transaction
+      description: |
+        Requires `accounting:read`. Reports figures that have lost their
+        lineage: postings whose transaction has gone, transactions marked
+        posted that never reached the journal, transactions whose legs do not
+        balance, postings against an account the chart does not define, and
+        references pointing at an order, portfolio or client that no longer
+        exists.
+
+        Every check is listed with how many rows it looked at, so a clean
+        result can be told apart from a check that never reached anything.
+        Reports only — it never repairs.
+      responses:
+        "200":
+          description: What the run found
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ran_at: { type: string, format: date-time }
+                  clean:
+                    description: True only when every check ran and none found anything.
+                    type: boolean
+                  issue_count: { type: integer }
+                  checks:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        kind: { type: string }
+                        checked: { type: integer }
+                        found: { type: integer }
+                        capped:
+                          description: True where more were found than are listed.
+                          type: boolean
+                  issues:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        kind:
+                          type: string
+                          enum:
+                            - ORPHANED_JOURNAL_LEG
+                            - TRANSACTION_NOT_IN_LEDGER
+                            - TRANSACTION_DOES_NOT_BALANCE
+                            - POSTING_TO_UNKNOWN_ACCOUNT
+                            - REFERENCES_MISSING_ORDER
+                            - REFERENCES_MISSING_PORTFOLIO
+                            - REFERENCES_MISSING_CLIENT
+                        reference: { type: string }
+                        id: { type: string }
+                        date: { type: string, format: date }
+                        account: { type: string }
+                        amount: { type: number, format: double }
+                        detail: { type: string }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
   /api/asset-classes:
     get:
       tags: [Portfolios]
@@ -3311,6 +3655,45 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/AssetClass" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/asset-classes/cash-control:
+    get:
+      tags: [Portfolios]
+      summary: The universe's Cash Control segment
+      description: |
+        Requires `orders:read` — the permission every other segment's detail is
+        read under, since this is the investment universe rather than the
+        accounting hub. The same control account is served from
+        `GET /api/accounting/cash-control` under `accounting:read`.
+
+        Every custody cash account consolidated into one statement: the
+        position as at `as_at` (the close of business that day, so the period
+        opens the morning after), then every debit and credit since in date
+        order with a running balance after each. Each movement names the asset
+        class that caused it and the account on the other side of it; a
+        movement raised against no order — a portfolio's opening receipt, a
+        custody fee, a transfer — reads under what it actually is instead.
+
+        Cash Control is a segment of the universe, not a class on the
+        asset-class register: it is the account the classes draw their cash
+        from, so it carries no allocation band. See `GET /api/asset-classes`,
+        whose `segments` lists it.
+      parameters:
+        - in: query
+          name: as_at
+          description: The date the opening balance is struck at. Blank runs from inception.
+          schema: { type: string, format: date }
+        - in: query
+          name: to
+          schema: { type: string, format: date }
+      responses:
+        "200":
+          description: The control account over the period
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CashControlAccount" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/Forbidden" }
 
@@ -4180,6 +4563,19 @@ components:
       scheme: bearer
       bearerFormat: JWT
 
+  parameters:
+    SpecialFundKey:
+      in: query
+      name: key
+      required: true
+      description: |
+        The holding, as the register hands it back: the portfolio id and
+        the fund name joined by a pipe. Passing the key back rather than
+        composing it keeps the two in step; the split is on the first
+        separator only, so a fund name may itself contain one.
+      schema: { type: string }
+      example: 8da7c9b0-530a-4528-b862-2d4ed76feb5e|Rayan - Investment
+
   responses:
     BadRequest:
       description: The request was rejected by validation
@@ -4198,6 +4594,11 @@ components:
           schema: { $ref: "#/components/schemas/Message" }
     NotFound:
       description: No such record
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Message" }
+    Conflict:
+      description: The record's state does not allow the change
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Message" }
@@ -5027,6 +5428,111 @@ components:
               nullable: true
               allOf: [{ $ref: "#/components/schemas/Approval" }]
 
+    ProfitScheduleTerms:
+      type: object
+      description: The rates one schedule was worked out under.
+      properties:
+        withholding_tax_pct: { type: number, example: 15 }
+        final_withholding_tax_pct: { type: number, example: 15 }
+        custody_fee_pct:
+          type: number
+          example: 0.1
+          description: >-
+            Per annum on the principal, charged a twelfth each month, except
+            the final month of the term (the one running to maturity), which
+            is fee-exempt — or, on the profit basis (custody_fee_basis
+            "profit"), a share of what the month itself earns, every month.
+        custody_fee_basis:
+          type: string
+          enum: [principal, profit]
+          description: >-
+            "principal" for every custodian but one; "profit" for BOA, which
+            prices its own custody fee on what the month actually earned.
+        client_share_pct: { type: number, example: 80 }
+        day_count_basis: { type: integer, enum: [360, 365], description: 360 for USD, 365 otherwise. }
+        day_count: { type: string, enum: [exclusive, inclusive] }
+        overridden:
+          type: boolean
+          description: True where the placement carries terms of its own rather than the firm defaults.
+
+    ProfitScheduleFigures:
+      type: object
+      description: What one month, or a run of them, comes to.
+      properties:
+        days: { type: integer }
+        gross_profit: { type: number }
+        withholding_tax: { type: number }
+        final_withholding_tax: { type: number }
+        custody_fee: { type: number }
+        total_expenses: { type: number }
+        net_distributable: { type: number }
+        client_share: { type: number }
+        firm_share: { type: number }
+
+    ProfitScheduleMonth:
+      allOf:
+        - $ref: "#/components/schemas/ProfitScheduleFigures"
+        - type: object
+          properties:
+            period: { type: string, example: "2026-01" }
+            label: { type: string, example: Jan 2026 }
+            start: { type: string, format: date }
+            end: { type: string, format: date }
+            cumulative_gross: { type: number }
+            elapsed:
+              type: boolean
+              description: True once the month ran to its end on or before the as-of date.
+
+    FixedDepositProfitSchedule:
+      type: object
+      properties:
+        order_id: { type: string, format: uuid }
+        instrument_id: { type: string }
+        counterparty: { type: string }
+        bank: { type: string }
+        portfolio_id: { type: string, format: uuid }
+        portfolio_name: { type: string }
+        client_id: { type: string, format: uuid }
+        client_name: { type: string }
+        custodian: { type: string }
+        currency: { type: string, example: USD }
+        principal: { type: number }
+        principal_kes: { type: number }
+        kes_rate: { type: number, description: Shillings per unit of the placement's currency. }
+        profit_rate: { type: number }
+        placement_date: { type: string, format: date }
+        maturity_date: { type: string, format: date }
+        status: { type: string }
+        as_of: { type: string, format: date }
+        terms: { $ref: "#/components/schemas/ProfitScheduleTerms" }
+        months:
+          type: array
+          items: { $ref: "#/components/schemas/ProfitScheduleMonth" }
+        total: { $ref: "#/components/schemas/ProfitScheduleFigures" }
+        earned_to_date: { $ref: "#/components/schemas/ProfitScheduleFigures" }
+
+    ClientFixedDepositSchedule:
+      type: object
+      properties:
+        client_id: { type: string, format: uuid }
+        client_name: { type: string }
+        asset_class: { type: string, example: Fixed Deposit }
+        as_of: { type: string, format: date }
+        currency: { type: string, example: KES, description: The combined figures are always in shillings. }
+        mixed_currency: { type: boolean }
+        currencies:
+          type: array
+          items: { type: string }
+        principal_kes: { type: number }
+        deposits:
+          type: array
+          items: { $ref: "#/components/schemas/FixedDepositProfitSchedule" }
+        months:
+          type: array
+          items: { $ref: "#/components/schemas/ProfitScheduleMonth" }
+        total: { $ref: "#/components/schemas/ProfitScheduleFigures" }
+        earned_to_date: { $ref: "#/components/schemas/ProfitScheduleFigures" }
+
     Approval:
       type: object
       properties:
@@ -5382,7 +5888,7 @@ components:
         rate:
           type: number
           format: double
-          description: A profit rate on a deposit or facility, a clean price on a sukuk.
+          description: A profit rate - on a deposit, a facility, or a sukuk's own coupon.
         accrued_profit: { type: number, format: double }
         profit_received:
           type: number
@@ -5441,12 +5947,29 @@ components:
     StatementRow:
       type: object
       properties:
-        code: { type: string }
+        code:
+          type: string
+          description: Set when the line is backed by a single account.
+        codes:
+          type: array
+          items: { type: string }
+          description: Set instead of code when the line aggregates several accounts.
         name: { type: string }
+        amount: { type: number, format: double }
+
+    ClientProfitShare:
+      type: object
+      properties:
+        client_id: { type: string }
+        client_name: { type: string }
         amount: { type: number, format: double }
 
     ProfitAndLoss:
       type: object
+      description: |
+        The firm's own income statement layout: income by asset class, the
+        deductions a period's profit accrual carves off, and PROFIT TO
+        CLIENTS split per client.
       properties:
         from: { type: string, format: date }
         to: { type: string, format: date }
@@ -5454,35 +5977,67 @@ components:
         income:
           type: array
           items: { $ref: "#/components/schemas/StatementRow" }
-        expenses:
+        total_income: { type: number, format: double }
+        deductions:
           type: array
           items: { $ref: "#/components/schemas/StatementRow" }
-        total_income: { type: number, format: double }
-        total_expense: { type: number, format: double }
-        net_profit: { type: number, format: double }
+          description: Withholding tax, final tax, custody fees, and the SIBK financial services charge.
+        total_deductions: { type: number, format: double }
+        net_income_attributable_to_clients: { type: number, format: double }
+        direct_expenses:
+          type: array
+          items: { $ref: "#/components/schemas/StatementRow" }
+          description: Expenses borne directly by clients (property transfer, taxes, write-offs).
+        total_direct_expenses: { type: number, format: double }
+        profit_to_clients: { type: number, format: double }
+        client_shares:
+          type: array
+          items: { $ref: "#/components/schemas/ClientProfitShare" }
+          description: Approximate per-client split of profit_to_clients, from posted PROFIT transactions in the period.
 
     BalanceSheet:
       type: object
+      description: |
+        The firm's own layout: assets by type, netted against what is owed
+        outright to reach the assets under management, then how that AUM is
+        funded by client money.
       properties:
         as_at: { type: string, format: date }
         currency: { type: string }
         assets:
           type: array
           items: { $ref: "#/components/schemas/StatementRow" }
+        total_assets: { type: number, format: double }
         liabilities:
           type: array
           items: { $ref: "#/components/schemas/StatementRow" }
-        equity:
+        total_liabilities: { type: number, format: double }
+        net_assets_aum:
+          type: number
+          format: double
+          description: total_assets less total_liabilities.
+        funded_by:
           type: array
           items: { $ref: "#/components/schemas/StatementRow" }
-          description: |
-            Includes a "Profit for the period" line with no account code, which
-            is what makes the two sides agree before a year-end close.
-        total_assets: { type: number, format: double }
-        total_liabilities: { type: number, format: double }
-        total_equity: { type: number, format: double }
-        total_liabilities_equity: { type: number, format: double }
-        balanced: { type: boolean }
+          description: Capital contributed/withdrawn and profit credited/paid out, cumulative since inception.
+        client_funds: { type: number, format: double }
+        other_equity:
+          type: array
+          items: { $ref: "#/components/schemas/StatementRow" }
+          description: Normally empty; non-zero only if a hand-written journal reached the Client Profits or Fund Equity groups.
+        total_other_equity: { type: number, format: double }
+        client_funds_ledger:
+          type: number
+          format: double
+          description: The Client Trust Funds group (2100) as actually posted.
+        balanced:
+          type: boolean
+          description: net_assets_aum equals client_funds_ledger plus total_other_equity.
+        difference:
+          type: number
+          format: double
+          description: client_funds_ledger less client_funds — a control check, normally zero.
+        difference_matched: { type: boolean }
 
     AccountingControl:
       type: object
@@ -5512,6 +6067,7 @@ components:
       type: object
       properties:
         id: { type: string, format: uuid }
+        entity_id: { type: string, format: uuid }
         user_id: { type: integer, format: int64, nullable: true }
         user_name: { type: string, example: Amina }
         module: { type: string, example: Accounting }
@@ -6003,6 +6559,160 @@ components:
         warning: { type: string }
         error: { type: string }
 
+    SpecialFundRates:
+      description: |
+        The four rates one fund's months are worked out under. SIBK takes
+        the remainder of the net rather than its own percentage, so there is
+        no firm-share rate here: the two shares always add back to exactly
+        the net however the rounding falls.
+      type: object
+      properties:
+        custody_rate_pct:
+          description: The custodian's annual charge on the month-end market value; a month takes a twelfth.
+          type: number
+          format: double
+          example: 0.1
+        excise_duty_pct: { type: number, format: double, example: 20 }
+        vat_pct:
+          description: Charged on the custody fee and the excise duty together.
+          type: number
+          format: double
+          example: 16
+        client_share_pct: { type: number, format: double, example: 70 }
+
+    SpecialFundPlacement:
+      type: object
+      properties:
+        order_id: { type: string, format: uuid }
+        order_number: { type: string, example: ODR000022 }
+        placement_date: { type: string, format: date }
+        maturity_date: { type: string, format: date }
+        amount:
+          description: The subscription in its own currency.
+          type: number
+          format: double
+        currency: { type: string }
+        usd_rate:
+          description: The rate in force on the day it was placed, never today's.
+          type: number
+          format: double
+        amount_usd: { type: number, format: double }
+
+    SpecialFund:
+      type: object
+      properties:
+        key:
+          description: How the holding is addressed — the portfolio and the fund name together.
+          type: string
+        fund_name: { type: string }
+        fund_type:
+          description: Mansa X, a private equity fund, and so on — as captured on the earliest subscription.
+          type: string
+        portfolio_id: { type: string, format: uuid }
+        portfolio_name: { type: string }
+        client_id: { type: string, format: uuid }
+        client_name: { type: string }
+        custodian: { type: string }
+        currency: { type: string }
+        total_placed:
+          description: Every subscription added together, in the book's currency.
+          type: number
+          format: double
+        placements:
+          type: array
+          items: { $ref: "#/components/schemas/SpecialFundPlacement" }
+        first_placed: { type: string, format: date }
+        open_months: { type: integer }
+        closed_months: { type: integer }
+        gross_profit:
+          description: Rolled up from the holding's own monthly schedule, so this never disagrees with it.
+          type: number
+          format: double
+        custody_fees: { type: number, format: double }
+        net_profit: { type: number, format: double }
+        current_value:
+          description: Total placed plus net profit — what the holding is worth after custody fees.
+          type: number
+          format: double
+
+    SpecialFundMonthRow:
+      type: object
+      properties:
+        month: { type: string, example: "2026-06" }
+        label: { type: string, example: Jun 2026 }
+        placed_in_month: { type: number, format: double }
+        placed_to_date: { type: number, format: double }
+        gross_profit: { type: number, format: double }
+        market_value: { type: number, format: double }
+        market_value_estimated:
+          description: |
+            True where no month-end value has been recorded and the figure
+            above is the schedule's own estimate — placed to date plus the
+            month's profit. A month cannot be closed while this is true.
+          type: boolean
+        custody_fee: { type: number, format: double }
+        excise_duty: { type: number, format: double }
+        vat: { type: number, format: double }
+        total_custody:
+          description: The three above added together, each rounded as the custodian's invoice totals them.
+          type: number
+          format: double
+        net_profit:
+          description: Gross profit less the custody charge. Negative on a month that earned less than it cost.
+          type: number
+          format: double
+        client_share: { type: number, format: double }
+        firm_share:
+          description: The remainder of the net, so the two shares always add back to it exactly.
+          type: number
+          format: double
+        basis:
+          description: What the shares were struck on.
+          type: string
+          enum: [Profit less custody fees, Custody fees only]
+        closed: { type: boolean }
+        closed_at: { type: string, format: date-time }
+        posted_transaction_ids:
+          description: |
+            The ledger transactions this month's close actually posted — the
+            month's own link into the raw transaction log, so a signed-off
+            figure can be followed to the postings behind it rather than
+            matched to them by date and narration. Absent on an open month,
+            and on a month closed before the link was recorded.
+          type: array
+          items: { type: string, format: uuid }
+        rates:
+          description: |
+            The rates this row was worked out under — the fund's current ones
+            on an open month, the ones it was closed on once closed.
+          allOf:
+            - $ref: "#/components/schemas/SpecialFundRates"
+
+    SpecialFundSchedule:
+      type: object
+      properties:
+        fund: { $ref: "#/components/schemas/SpecialFund" }
+        rates: { $ref: "#/components/schemas/SpecialFundRates" }
+        currency: { type: string }
+        months:
+          type: array
+          items: { $ref: "#/components/schemas/SpecialFundMonthRow" }
+        totals:
+          type: object
+          properties:
+            placed: { type: number, format: double }
+            gross_profit: { type: number, format: double }
+            custody_fee: { type: number, format: double }
+            excise_duty: { type: number, format: double }
+            vat: { type: number, format: double }
+            total_custody: { type: number, format: double }
+            net_profit: { type: number, format: double }
+            client_share: { type: number, format: double }
+            firm_share: { type: number, format: double }
+        next_to_close:
+          description: The first month not yet signed off, which is the only one that may be closed next.
+          type: string
+
     AssetClassRegister:
       type: object
       properties:
@@ -6010,6 +6720,147 @@ components:
           type: array
           items: { $ref: "#/components/schemas/AssetClass" }
         feasibility: { $ref: "#/components/schemas/AssetClassFeasibility" }
+        segments:
+          description: |
+            The segments of the universe that are not classes on the register
+            — Cash Control today. A control account is what the classes draw
+            their cash from, not a class a portfolio may hold, so it carries
+            no band and takes no part in the 100% feasibility arithmetic.
+            Listed here so the universe is rendered from one response rather
+            than from a hardcoded copy of this list.
+          type: array
+          items: { $ref: "#/components/schemas/UniverseSegment" }
+
+    UniverseSegment:
+      type: object
+      properties:
+        key:
+          description: The segment's stable address, unchanged by a rename.
+          type: string
+          example: cash-control
+        name: { type: string, example: Cash Control }
+        description: { type: string }
+        endpoint:
+          description: Where the segment's own detail is read from.
+          type: string
+          example: /api/asset-classes/cash-control
+
+    CashControlAccount:
+      type: object
+      properties:
+        as_at:
+          description: |
+            The date the opening balance is struck at — the close of business
+            that day. Blank runs from the accounts' own inception.
+          type: string
+          format: date
+        from:
+          description: The first day the period covers — the day after `as_at`.
+          type: string
+          format: date
+        to: { type: string, format: date }
+        currency:
+          description: |
+            Always the book's base currency. A running balance spanning a
+            shilling account and a dollar one cannot be read in either, so
+            each line is taken at the rate it was actually posted at rather
+            than revalued at today's.
+          type: string
+        account_codes:
+          description: |
+            Exactly which accounts the control account controls, so the tie to
+            their own balances is checkable rather than assumed. SIBK's own
+            office account is never one of them: it holds the firm's money
+            once swept out of custody, not a client's.
+          type: array
+          items: { type: string }
+        opening_balance: { type: number, format: double }
+        opening_lines:
+          description: |
+            The postings the opening balance is made of, in date order with a
+            running balance — so the period's starting figure can be followed
+            to the ledger rather than taken on trust. Each carries its own
+            `transaction_id` exactly as a movement does.
+          type: array
+          items: { $ref: "#/components/schemas/CashControlLine" }
+        lines:
+          type: array
+          items: { $ref: "#/components/schemas/CashControlLine" }
+        by_asset_class:
+          description: What each class did to cash over the period, heaviest drawdown first.
+          type: array
+          items:
+            type: object
+            properties:
+              asset_class: { type: string }
+              in: { type: number, format: double }
+              out: { type: number, format: double }
+              net: { type: number, format: double }
+              postings: { type: integer }
+              orders_placed:
+                description: |
+                  The distinct orders this class's credits actually bought,
+                  counted once however many postings a settlement took. The
+                  credit lines under the class name them. Nought for a class
+                  whose movements bought nothing, such as a fee or a transfer.
+                type: integer
+        total_debit: { type: number, format: double }
+        total_credit: { type: number, format: double }
+        closing_balance: { type: number, format: double }
+
+    CashControlLine:
+      description: |
+        One movement on the control account — one debit or one credit of
+        custody cash, read exactly as our own books post it: a debit is money
+        in (a liquidation, profit received) and a credit money out (a
+        placement, a withdrawal, a fee).
+      type: object
+      properties:
+        date: { type: string, format: date }
+        entry_no: { type: string }
+        transaction_id:
+          description: Follow the line through with `GET /api/accounting/drilldown?transaction_id=`.
+          type: string
+          format: uuid
+        account_code: { type: string }
+        account_name: { type: string }
+        contra_account_code:
+          description: |
+            The account on the other side of the posting — where a credit went
+            to, or where a debit came from. Cash is only ever one half of an
+            entry, so this is what makes the line a movement rather than a
+            figure: the same credit against Wakala Fixed Deposits is a
+            placement and against Client Trust Funds a client taking their
+            money back. Blank where the transaction behind the posting has
+            since been removed.
+          type: string
+        contra_account_name: { type: string }
+        order_id: { type: string, format: uuid }
+        order_number:
+          description: |
+            The order the movement was raised against, as the blotter names
+            it. With `asset_class` this is what makes the credit column a
+            list of the orders placed into each class. Absent on a movement
+            no order raised — a client's own placement arriving, a custody
+            fee, a transfer — which is exactly the set of credits that
+            bought nothing.
+          type: string
+          example: ODR000022
+        asset_class:
+          description: |
+            The class the movement was raised against, or — where no order
+            raised it — what the movement itself is.
+          type: string
+        movement:
+          description: |
+            What the movement is, in a custodian statement's own words: Buy
+            Fixed Deposit, Sell Sukuk, Contribution, Withdrawal, Custody Fee.
+          type: string
+        category: { type: string }
+        details: { type: string }
+        debit: { type: number, format: double }
+        credit: { type: number, format: double }
+        balance: { type: number, format: double }
 
     AssetClassInput:
       type: object

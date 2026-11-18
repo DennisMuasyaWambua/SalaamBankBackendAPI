@@ -21,3 +21,10 @@ func Unauthorized(message string) *Error { return NewError(http.StatusUnauthoriz
 func Forbidden(message string) *Error    { return NewError(http.StatusForbidden, message) }
 func NotFound(message string) *Error     { return NewError(http.StatusNotFound, message) }
 func Conflict(message string) *Error     { return NewError(http.StatusConflict, message) }
+
+// ServiceUnavailable reports that the server cannot carry the request out as
+// it is configured — an unconfigured mailer, say — rather than that the
+// caller asked for something wrong.
+func ServiceUnavailable(message string) *Error {
+	return NewError(http.StatusServiceUnavailable, message)
+}

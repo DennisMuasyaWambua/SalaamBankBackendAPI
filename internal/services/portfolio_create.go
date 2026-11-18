@@ -85,7 +85,7 @@ func NewPortfolio(actor *models.User, input NewPortfolioInput) (*PortfolioResult
 
 	currency := strings.ToUpper(strings.TrimSpace(input.Currency))
 	if currency == "" {
-		currency = "KES"
+		currency = baseCurrency
 	}
 	inception, err := optionalDate(input.InceptionDate)
 	if err != nil {
@@ -123,7 +123,7 @@ func NewPortfolio(actor *models.User, input NewPortfolioInput) (*PortfolioResult
 	if custodian != nil {
 		portfolio.CustodianID, portfolio.Custodian = &custodian.ID, custodian.Name
 	}
-	if currency != "KES" {
+	if currency != baseCurrency {
 		rate, err := holdingExchangeRate(currency, time.Now().Format(dateLayout))
 		if err != nil {
 			return nil, err
@@ -197,9 +197,21 @@ func NewPortfolio(actor *models.User, input NewPortfolioInput) (*PortfolioResult
 		return nil, err
 	}
 
+	// The date the opening receipt is struck on: today for a new portfolio,
+	// or the date the legacy capture says the firm already held it since —
+	// never today for a legacy one, which would misdate money received
+	// before this system existed.
+	openingDate := time.Now().Format(dateLayout)
+	if legacy && inception != nil {
+		openingDate = *inception
+	}
+
 	var version *models.PortfolioAllocationVersion
 	err = DB.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Omit("IPS", "Orders", "Assignments").Create(&portfolio).Error; err != nil {
+			return err
+		}
+		if _, err := recordPortfolioOpeningCashReceipt(tx, actor.ID, &portfolio, custodian, openingDate); err != nil {
 			return err
 		}
 		if len(assignments) > 0 {
@@ -272,6 +284,91 @@ func NewPortfolio(actor *models.User, input NewPortfolioInput) (*PortfolioResult
 		result.Warnings = append(result.Warnings, "Saved as pending activation: "+eligibility.Reason)
 	}
 	return result, nil
+}
+
+// recordPortfolioOpeningCashReceipt posts the placement a new portfolio
+// opens with straight into the selected custodian's own cash account — the
+// opening balance that account's own statement starts from, before a
+// single order has put any of it to work. Without this, placement_amount
+// is a figure the portfolio carries and the ledger has never seen: the
+// custody cash statement for that bank would open at zero for money the
+// client has, in fact, already placed.
+//
+// A zero placement or no custodian named posts nothing — there is nothing
+// to receive, or nowhere to receive it into, and a portfolio may be raised
+// before either is settled; both return a blank reference, not an error.
+// Run inside the caller's own transaction, so the portfolio and its
+// opening receipt are created together or not at all.
+func recordPortfolioOpeningCashReceipt(tx *gorm.DB, actorID int64, portfolio *models.Portfolio,
+	custodian *models.Custodian, date string) (string, error) {
+	if round2(portfolio.PlacementAmount) <= 0 || custodian == nil {
+		return "", nil
+	}
+
+	cashAccount, err := cashAccountFor(custodian.Name, portfolio.Currency)
+	if err != nil {
+		return "", err
+	}
+	clientAccount, err := clientFundsAccount(portfolio.ClientID)
+	if err != nil {
+		return "", err
+	}
+	if err := requireAccount(cashAccount); err != nil {
+		return "", err
+	}
+	if err := requireAccount(clientAccount); err != nil {
+		return "", err
+	}
+
+	// Not portfolio.FXRateAtCreation: that field is a snapshot taken once,
+	// at whatever moment the portfolio record was created, and can be
+	// stale or simply wrong on an older row seeded before correct FX
+	// handling existed. Every other posting in this package — a profit
+	// receipt, a principal repayment, an investment draw-down — looks up
+	// its own rate fresh rather than trusting a cached field, and this is
+	// no different.
+	currency := strings.ToUpper(strings.TrimSpace(portfolio.Currency))
+	if currency == "" {
+		currency = baseCurrency
+	}
+	fxRate := 1.0
+	if currency != baseCurrency {
+		rate, err := holdingExchangeRate(currency, date)
+		if err != nil {
+			return "", err
+		}
+		fxRate = rate
+	}
+
+	now := time.Now()
+	narration := fmt.Sprintf("Opening cash balance for %s on %s", portfolio.Name, custodian.Name)
+	txn := &models.Transaction{
+		ID:            uuid.NewString(),
+		Reference:     generateReference(models.TxnTypeReceipt),
+		TxnType:       models.TxnTypeReceipt,
+		TxnDate:       date,
+		PortfolioID:   &portfolio.ID,
+		ClientID:      &portfolio.ClientID,
+		Currency:      currency,
+		Amount:        round2(portfolio.PlacementAmount),
+		FXRate:        fxRate,
+		BaseAmount:    round2(portfolio.PlacementAmount * fxRate),
+		DebitAccount:  cashAccount,
+		CreditAccount: clientAccount,
+		Narration:     narration,
+		Status:        models.TxnPosted,
+		MakerID:       actorID,
+		CheckerID:     &actorID,
+		PostedAt:      &now,
+		CreatedAt:     now,
+	}
+	if err := tx.Create(txn).Error; err != nil {
+		return "", err
+	}
+	if err := writeJournalPair(tx, txn, narration); err != nil {
+		return "", err
+	}
+	return txn.Reference, nil
 }
 
 // buildAssignments always includes the manager, and never duplicates a user.

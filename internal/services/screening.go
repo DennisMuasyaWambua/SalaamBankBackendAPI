@@ -634,6 +634,12 @@ func DecideScreening(actor *models.User, recordID, decision, note string) (*Scre
 	}
 	RecordAudit(actor, AuditModuleRisk, "Decided compliance screening", record.ID,
 		fmt.Sprintf("%s → %s. %s", emptyAs(before, "undecided"), match, record.DecisionNote))
+
+	// A file waiting on this screening moves with the decision — on to the
+	// risk assessment when it is cleared, on hold for compliance review when
+	// it is not. The officer decides once; the process follows.
+	advanceOnScreeningDecision(actor, record.ClientID, match)
+
 	return GetScreening(record.ID)
 }
 

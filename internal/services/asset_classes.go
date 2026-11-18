@@ -19,21 +19,33 @@ import (
 // bands for the portfolios built on it.
 
 // defaultAssetClasses seed a fresh install with the universe the holdings
-// report uses: cash, wakala fixed deposits, sukuk, unit trusts, property and
-// equity. Σmin ≤ 100 ≤ Σmax, and the targets add to 100.
+// report uses: cash, wakala fixed deposits, sukuk and property. Σmin ≤ 100 ≤
+// Σmax; the targets add to 85, short of 100 by the 15% that was Unit trusts'
+// before the firm retired it — see retiredAssetClassCodes and
+// DeactivateRetiredAssetClasses — which UniverseFeasibility surfaces as a
+// warning rather than an error until whoever owns the IPS rebalances it.
 var defaultAssetClasses = []models.AssetClass{
-	{Code: "CASH", Name: "Cash and near cash", MinPct: 5, TargetPct: 10, MaxPct: 30, IsCashLike: true, SortOrder: 1,
+	{Code: "CASH", Name: "Cash", MinPct: 5, TargetPct: 10, MaxPct: 30, IsCashLike: true, SortOrder: 1,
 		Description: "Settlement accounts, call deposits and certificates of deposit."},
-	{Code: "WAKALA_FD", Name: "Wakala fixed deposits", MinPct: 20, TargetPct: 45, MaxPct: 70, SortOrder: 2,
-		Description: "Shariah-compliant term deposits with Islamic banks."},
+	// Name matches fixedDepositAssetClass exactly — every fixed-deposit order
+	// is tagged with that literal string at capture, and the book-wide total
+	// only finds an order by matching this class's name against it.
+	{Code: "WAKALA_FD", Name: "Fixed Deposit", MinPct: 20, TargetPct: 45, MaxPct: 70, SortOrder: 2,
+		Description: "Shariah-compliant term deposits with Islamic banks (Wakala structure)."},
 	{Code: "SUKUK", Name: "Sukuk", MinPct: 0, TargetPct: 20, MaxPct: 40, SortOrder: 3,
 		Description: "Sovereign and corporate sukuk."},
-	{Code: "UNIT_TRUST", Name: "Unit trusts", MinPct: 0, TargetPct: 15, MaxPct: 35, SortOrder: 4,
-		Description: "Shariah-compliant collective investment schemes."},
 	{Code: "PROPERTY", Name: "Property", MinPct: 0, TargetPct: 10, MaxPct: 25, SortOrder: 5,
 		Description: "Income-producing real estate held by the fund."},
-	{Code: "EQUITY", Name: "Equity", MinPct: 0, TargetPct: 0, MaxPct: 20, SortOrder: 6,
-		Description: "Screened Shariah-compliant listed equity."},
+	// Added after the universe above was first seeded, so it carries no
+	// strategic target of its own: giving it one here would retroactively
+	// change what every fund's 100% allocation is read against, which is a
+	// call for whoever owns the IPS to make, not a default to assume.
+	// EnsureAssetClassesBackfilled adds this to a deployment seeded before it
+	// existed; the name must match privateCreditAssetClass exactly, since the
+	// book-wide total only finds an order by matching this class's name
+	// against it — see the equivalent note on WAKALA_FD above.
+	{Code: "PRIVATE_CREDIT", Name: "Private Credit", MinPct: 0, TargetPct: 0, MaxPct: 20, SortOrder: 7,
+		Description: "Financing facilities (Murabaha, Ijara, Musharakah and similar structures) written against client portfolios."},
 }
 
 // EnsureAssetClassesSeeded creates the universe on a fresh install.
@@ -53,6 +65,95 @@ func EnsureAssetClassesSeeded() {
 	}
 }
 
+// EnsureAssetClassesBackfilled adds a class introduced after a deployment's
+// universe was first seeded — a no-op everywhere that class already exists,
+// by Code, which is the one field SaveAssetClass never lets change (see
+// isCashAssetClass). Checked by Code rather than Name so a deployment that
+// has already renamed the class locally is left alone.
+//
+// Only runs for classes this function explicitly lists — adding a row here
+// is adding a specific class, not catching the whole seed up, since a
+// deployment may have deliberately deleted one of the originals.
+func EnsureAssetClassesBackfilled() {
+	for _, code := range []string{"PRIVATE_CREDIT"} {
+		var existing models.AssetClass
+		err := DB.Where("code = ?", code).First(&existing).Error
+		if err == nil {
+			continue
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			continue
+		}
+		class, found := findDefaultAssetClass(code)
+		if !found {
+			continue
+		}
+		class.ID = uuid.NewString()
+		class.Active = true
+		DB.Create(&class)
+	}
+}
+
+func findDefaultAssetClass(code string) (models.AssetClass, bool) {
+	for _, class := range defaultAssetClasses {
+		if class.Code == code {
+			return class, true
+		}
+	}
+	return models.AssetClass{}, false
+}
+
+// retiredAssetClassCodes are classes the firm has stopped offering to new
+// allocations. Dropped from defaultAssetClasses so a fresh install never
+// seeds them; DeactivateRetiredAssetClasses catches up a deployment seeded
+// before they were retired.
+var retiredAssetClassCodes = []string{"EQUITY", "UNIT_TRUST"}
+
+// DeactivateRetiredAssetClasses turns off a class the firm no longer offers,
+// on a deployment that seeded it before it was retired — a no-op everywhere
+// it is already inactive. Classes are deactivated rather than deleted, the
+// same as SaveAssetClass's own deactivation path, so a portfolio allocation
+// or fund holding still carrying one by its stable code is left exactly as
+// it was — ensureClassUnused is what checks for that, and a class it is still
+// held by is skipped rather than deactivated out from under it, left for
+// whoever owns the IPS to retire by hand once it is actually unused.
+func DeactivateRetiredAssetClasses() {
+	for _, code := range retiredAssetClassCodes {
+		var class models.AssetClass
+		if err := DB.Where("code = ? AND active = ?", code, true).First(&class).Error; err != nil {
+			continue
+		}
+		if err := ensureClassUnused(class.ID); err != nil {
+			continue
+		}
+		DB.Model(&models.AssetClass{}).Where("id = ?", class.ID).Update("active", false)
+	}
+}
+
+// isCashAssetClass reports whether a class is literally the book's cash —
+// the one class whose "amount placed" is the uninvested cash balance rather
+// than a sum of orders, and whose own detail page drills into custodians
+// rather than placements. This is Code, not IsCashLike: IsCashLike marks
+// whichever class absorbs the remainder of a partial allocation, a register
+// choice that need not be Cash at all, and a user has in fact added a
+// Special Fund class also marked cash-like — treating that flag as "this is
+// the book's cash" would show the whole firm's uninvested cash balance
+// against Special Fund instead of what is actually subscribed to one.
+// Code is the right test: it is assigned once, at creation, and the model
+// refuses ever to change it (see SaveAssetClass), so it stays this class's
+// stable identity across any rename.
+func isCashAssetClass(class models.AssetClass) bool {
+	return strings.EqualFold(strings.TrimSpace(class.Code), "CASH")
+}
+
+// RenameCashAssetClass catches up a deployment seeded before the CASH class
+// was renamed from "Cash and near cash" to "Cash" — a no-op once it has run.
+func RenameCashAssetClass() {
+	DB.Model(&models.AssetClass{}).
+		Where("code = ? AND name = ?", "CASH", "Cash and near cash").
+		Update("name", "Cash")
+}
+
 // ListAssetClasses returns the universe in display order.
 func ListAssetClasses(includeInactive bool) ([]models.AssetClass, error) {
 	classes := []models.AssetClass{}
@@ -64,6 +165,82 @@ func ListAssetClasses(includeInactive bool) ([]models.AssetClass, error) {
 		return nil, err
 	}
 	return classes, nil
+}
+
+// AssetClassView is one line of the universe with what the book has actually
+// placed in it.
+type AssetClassView struct {
+	models.AssetClass
+	AmountKES float64 `json:"amount_kes"`
+}
+
+// ListAssetClassesWithAmounts is ListAssetClasses, each class carrying the
+// book-wide amount placed in it — every approved order tagged with this
+// class's name at capture, converted to KES the same way every other total
+// in the app is, so this figure agrees with the dashboard's and the
+// portfolio's own regardless of what currency any individual order was
+// placed in. Cash is the exception: it is never "placed" via an order, so
+// its figure is the book's actual uninvested cash balance instead (see
+// custodianCashBalances) — see isCashAssetClass for why that is Cash's own
+// Code, not every class a user has marked cash-like.
+func ListAssetClassesWithAmounts(includeInactive bool) ([]AssetClassView, error) {
+	classes, err := ListAssetClasses(includeInactive)
+	if err != nil {
+		return nil, err
+	}
+	orderAmounts, err := fetchApprovedOrderAmounts("")
+	if err != nil {
+		return nil, err
+	}
+	rates, err := kesRates()
+	if err != nil {
+		return nil, err
+	}
+	totals := map[string]float64{}
+	for _, slice := range assetClassTotals(orderAmounts, rates) {
+		totals[slice.AssetClass] = slice.Amount
+	}
+
+	var cash float64
+	for _, class := range classes {
+		if isCashAssetClass(class) {
+			book, err := computeBookAUM()
+			if err != nil {
+				return nil, err
+			}
+			cash = book.Cash
+			break
+		}
+	}
+
+	// Property, like cash, is never placed through an order: a building is
+	// acquired into its own register and revalued there, so what the book
+	// holds in it is the register's own current value, not a sum of order
+	// amounts — which would read nought. See services/property.go.
+	var property float64
+	for _, class := range classes {
+		if isPropertyAssetClass(class.Name) {
+			summary, err := BuildPropertySummary()
+			if err != nil {
+				return nil, err
+			}
+			property = summary.InvestmentBalance
+			break
+		}
+	}
+
+	views := make([]AssetClassView, 0, len(classes))
+	for _, class := range classes {
+		amount := totals[class.Name]
+		switch {
+		case isCashAssetClass(class):
+			amount = cash
+		case isPropertyAssetClass(class.Name):
+			amount = property
+		}
+		views = append(views, AssetClassView{AssetClass: class, AmountKES: round2(amount)})
+	}
+	return views, nil
 }
 
 type AssetClassInput struct {
@@ -82,15 +259,20 @@ type AssetClassInput struct {
 // SaveAssetClass creates or amends one class, then checks the universe still
 // admits a valid allocation.
 func SaveAssetClass(actor *models.User, id string, input AssetClassInput) (*models.AssetClass, error) {
-	class := models.AssetClass{ID: uuid.NewString(), Active: true, CreatedBy: actor.ID}
 	creating := id == ""
-	if !creating {
-		if err := DB.Where("id = ?", id).First(&class).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return nil, NotFound("Asset class not found")
-			}
-			return nil, err
+	// Built empty and only filled in below: GORM's First folds a non-zero
+	// primary key already on the destination into the query it runs, ANDed
+	// with the WHERE clause given it — a class struct pre-seeded with a
+	// fresh random ID here would turn every edit's own lookup into "id = ?
+	// AND id = <that random ID>", which a genuine row can never match.
+	var class models.AssetClass
+	if creating {
+		class = models.AssetClass{ID: uuid.NewString(), Active: true, CreatedBy: actor.ID}
+	} else if err := DB.Where("id = ?", id).First(&class).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, NotFound("Asset class not found")
 		}
+		return nil, err
 	}
 	before := class
 
@@ -254,8 +436,31 @@ func assetClassByCode(code string) (*models.AssetClass, error) {
 	return &class, nil
 }
 
+// assetClassByName looks a class up by its display name — what an order or
+// the asset-class-summary endpoint is given, rather than its stable code.
+func assetClassByName(name string) (*models.AssetClass, error) {
+	var class models.AssetClass
+	err := DB.Where("name = ?", strings.TrimSpace(name)).First(&class).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, BadRequest("Unknown asset class " + name)
+		}
+		return nil, err
+	}
+	return &class, nil
+}
+
 func isUniqueViolation(err error) bool {
 	return err != nil && strings.Contains(strings.ToLower(err.Error()), "duplicate key")
+}
+
+// errorIsNotFound reports whether a query simply found nothing, which is
+// routinely an answer rather than a failure — a fund with no settings row
+// yet is on the firm's defaults, not broken. Named alongside
+// isUniqueViolation above since both exist to keep callers from reading
+// GORM's sentinels directly.
+func errorIsNotFound(err error) bool {
+	return errors.Is(err, gorm.ErrRecordNotFound)
 }
 
 /* ---- Investment Policy Statement ---- */

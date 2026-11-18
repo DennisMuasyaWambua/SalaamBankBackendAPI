@@ -24,6 +24,17 @@ func wantBadRequest(t *testing.T, err error, fragment string) {
 	}
 }
 
+func wantConflict(t *testing.T, err error, fragment string) {
+	t.Helper()
+	var serviceErr *Error
+	if !errors.As(err, &serviceErr) || serviceErr.Status != http.StatusConflict {
+		t.Fatalf("got %v, want a 409 mentioning %q", err, fragment)
+	}
+	if fragment != "" && !strings.Contains(serviceErr.Message, fragment) {
+		t.Fatalf("got %q, want a message mentioning %q", serviceErr.Message, fragment)
+	}
+}
+
 func boolPtr(v bool) *bool { return &v }
 
 func TestMatchChoiceIgnoresCaseSpacingAndPunctuation(t *testing.T) {
@@ -160,7 +171,10 @@ func TestApprovalNeedsBothSignatures(t *testing.T) {
 	if profile.InvestmentHorizon != HorizonLongTerm || profile.OnboardingStatus != StatusPending {
 		t.Fatalf("profile = %+v", profile)
 	}
-	wantBadRequest(t, applyOnboardingProfile(&profile, ClientInput{OnboardingStatus: "ACTIVE"}), "declaration")
+	// Approving is the onboarding process's to do, not an edit's: legal
+	// approves the file and finance activates it, each from their own desk.
+	wantConflict(t, applyOnboardingProfile(&profile, ClientInput{OnboardingStatus: "ACTIVE"}),
+		"onboarding process")
 
 	// A signature is a name plus a tick. Each check gets its own copy: a failed
 	// apply leaves the copy half-written, which the service discards.
@@ -172,13 +186,31 @@ func TestApprovalNeedsBothSignatures(t *testing.T) {
 	signed := ClientInput{
 		DeclarationAccepted: boolPtr(true), DeclarationSignatoryName: "Amina Yusuf", DeclarationSignedOn: "2026-09-21",
 		TermsAccepted: boolPtr(true), TermsSignatoryName: "Amina Yusuf", TermsSignedOn: "2026-09-21",
-		DateReceived: "2026-09-21", Remarks: "Docs complete", OnboardingStatus: "active",
+		DateReceived: "2026-09-21", Remarks: "Docs complete",
 	}
 	if err := applyOnboardingProfile(&profile, signed); err != nil {
 		t.Fatal(err)
 	}
-	if profile.OnboardingStatus != StatusActive || !profile.DeclarationAccepted || *profile.TermsSignedOn != "2026-09-21" || profile.Remarks != "Docs complete" {
+	if !profile.DeclarationAccepted || *profile.TermsSignedOn != "2026-09-21" || profile.Remarks != "Docs complete" {
 		t.Fatalf("profile = %+v", profile)
+	}
+
+	// A pre-existing hard-copy client was approved on paper before the system
+	// existed, so it is still recorded by edit — and the signatures are still
+	// what the approval rests on.
+	legacy := models.ClientProfile{
+		ClientType: ClientTypeIndividual, RiskTolerance: RiskModerate,
+		OnboardingStatus: StatusPending, OnboardingSource: OnboardingSourceHardCopy,
+	}
+	wantBadRequest(t, applyOnboardingProfile(&legacy, ClientInput{OnboardingStatus: "ACTIVE"}), "declaration")
+	if err := applyOnboardingProfile(&legacy, signed); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyOnboardingProfile(&legacy, ClientInput{OnboardingStatus: "active"}); err != nil {
+		t.Fatalf("a signed hard-copy client is still recorded by edit: %v", err)
+	}
+	if legacy.OnboardingStatus != StatusActive {
+		t.Fatalf("legacy profile = %+v", legacy)
 	}
 	// The corporate-only flags never land on an individual.
 	if err := applyOnboardingProfile(&profile, ClientInput{AuthorisedSignatoryConfirmed: boolPtr(true), CompanySealAffixed: boolPtr(true)}); err != nil {
@@ -189,14 +221,41 @@ func TestApprovalNeedsBothSignatures(t *testing.T) {
 	}
 
 	// A client approved before signatures were recorded can still be amended.
-	unsigned := models.ClientProfile{ClientType: ClientTypeIndividual, OnboardingStatus: StatusActive}
+	unsigned := models.ClientProfile{
+		ClientType: ClientTypeIndividual, OnboardingStatus: StatusActive,
+		OnboardingStage: OnboardingActive,
+	}
 	if err := applyOnboardingProfile(&unsigned, ClientInput{RiskTolerance: "aggressive"}); err != nil {
 		t.Fatalf("amending an approved client must not be refused: %v", err)
 	}
+
+	// Suspending a client who has been through the process, and putting them
+	// back, are operational moves — not the approval the process owns, which
+	// they already passed.
+	onboarded := models.ClientProfile{
+		ClientType: ClientTypeIndividual, OnboardingStatus: StatusActive,
+		OnboardingStage: OnboardingActive, DeclarationAccepted: true, TermsAccepted: true,
+		DeclarationSignatoryName: "Amina Yusuf", TermsSignatoryName: "Amina Yusuf",
+	}
+	if err := applyOnboardingProfile(&onboarded, ClientInput{OnboardingStatus: "SUSPENDED"}); err != nil {
+		t.Fatalf("suspending an onboarded client must not be refused: %v", err)
+	}
+	if err := applyOnboardingProfile(&onboarded, ClientInput{OnboardingStatus: "ACTIVE"}); err != nil {
+		t.Fatalf("reinstating a suspended client must not be refused: %v", err)
+	}
+	if onboarded.OnboardingStatus != StatusActive {
+		t.Fatalf("reinstated client = %+v", onboarded)
+	}
 }
 
+// A client onboarded here is approved through the process, so the signatory
+// rule is exercised on the one file still recorded by edit: a pre-existing
+// hard-copy corporate.
 func TestCorporateApprovalNeedsAuthorisedSignatory(t *testing.T) {
-	profile := models.ClientProfile{ClientType: ClientTypeCorporate, OnboardingStatus: StatusPending}
+	profile := models.ClientProfile{
+		ClientType: ClientTypeCorporate, OnboardingStatus: StatusPending,
+		OnboardingSource: OnboardingSourceHardCopy,
+	}
 	signed := ClientInput{
 		DeclarationAccepted: boolPtr(true), DeclarationSignatoryName: "Ali Hassan",
 		TermsAccepted: boolPtr(true), TermsSignatoryName: "Ali Hassan",
@@ -229,25 +288,38 @@ func TestBankAccountBlockIsOptionalButWholeWhenGiven(t *testing.T) {
 	}
 }
 
-func TestKycChecklistDependsOnClientType(t *testing.T) {
+func TestKycChecklistDependsOnClientTypeAndOrigin(t *testing.T) {
 	cases := []struct {
-		clientType, typed string
-		want              string
-		ok                bool
+		clientType, origin, typed string
+		want                      string
+		ok                        bool
 	}{
-		{ClientTypeIndividual, "kra pin certificate", KycDocKRAPINCertificate, true},
-		{ClientTypeIndividual, "National ID/Passport", KycDocNationalIDPassport, true},
-		{ClientTypeIndividual, "CR12", "", false}, // a company's document
-		{ClientTypeCorporate, "cr12", KycDocCR12, true},
-		{ClientTypeCorporate, "director / beneficial owner id", KycDocDirectorID, true},
-		{ClientTypePension, "National ID / Passport", "", false}, // directors' IDs go under their own type
-		{ClientTypePension, "other", KycDocOther, true},
-		{ClientTypeCorporate, "", "", false},
+		{ClientTypeIndividual, OriginLocal, "kra pin certificate", KycDocKRAPINCertificate, true},
+		{ClientTypeIndividual, OriginLocal, "National ID/Passport", KycDocNationalIDPassport, true},
+		{ClientTypeIndividual, OriginLocal, "CR12", "", false}, // a company's document
+		{ClientTypeCorporate, OriginLocal, "cr12", KycDocCR12, true},
+		{ClientTypeCorporate, OriginLocal, "director / beneficial owner id", KycDocDirectorID, true},
+		{ClientTypePension, OriginLocal, "National ID / Passport", "", false}, // directors' IDs go under their own type
+		{ClientTypePension, OriginLocal, "other", KycDocOther, true},
+		{ClientTypeCorporate, OriginLocal, "", "", false},
+
+		// A KRA PIN is a Kenyan tax registration, so a foreign client is never
+		// asked for the certificate — there is none to file.
+		{ClientTypeIndividual, OriginForeign, "kra pin certificate", "", false},
+		{ClientTypeCorporate, OriginForeign, "kra pin certificate", "", false},
+		// A CR12 comes from the Kenyan registry; a company registered abroad
+		// files its own registrar's certificate instead.
+		{ClientTypeCorporate, OriginForeign, "cr12", "", false},
+		{ClientTypeCorporate, OriginForeign, "certificate of incorporation", KycDocCertificateOfIncorporation, true},
+		{ClientTypeCorporate, OriginLocal, "certificate of incorporation", "", false},
+		// What does not change with origin: the passport, the directors' IDs.
+		{ClientTypeIndividual, OriginForeign, "national id / passport", KycDocNationalIDPassport, true},
+		{ClientTypeCorporate, OriginForeign, "director / beneficial owner id", KycDocDirectorID, true},
 	}
 	for _, c := range cases {
-		got, err := matchKycDocumentType(c.clientType, c.typed)
+		got, err := matchKycDocumentType(c.clientType, c.origin, c.typed)
 		if c.ok && (err != nil || got != c.want) {
-			t.Errorf("%s %q = %q, %v; want %q", c.clientType, c.typed, got, err, c.want)
+			t.Errorf("%s/%s %q = %q, %v; want %q", c.clientType, c.origin, c.typed, got, err, c.want)
 		}
 		if !c.ok {
 			wantBadRequest(t, err, "Document type must be one of")

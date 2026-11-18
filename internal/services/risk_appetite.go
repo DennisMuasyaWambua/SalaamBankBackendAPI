@@ -38,6 +38,35 @@ const (
 	LimitTop5Counterparty   = "TOP5_COUNTERPARTY_MAX"
 	LimitCashNearCash       = "CASH_NEAR_CASH_MIN"
 	LimitFXOpenPosition     = "FX_OPEN_POSITION_MAX"
+
+	// The CMA's own Risk-Based Capital Adequacy minimums, read by the CMA
+	// report's Other Disclosures section — see services/cma_reports.go. The
+	// regulator has moved these before (minimum capital fell from KES 250m to
+	// KES 150m), which is exactly why they are data here rather than typed
+	// onto each report.
+	LimitCMAMinCapital            = "CMA_MIN_CAPITAL"
+	LimitCMAMinShareholdersFunds  = "CMA_MIN_SHAREHOLDERS_FUNDS"
+	LimitCMAMinLiquidCapitalFloor = "CMA_MIN_LIQUID_CAPITAL_FLOOR"
+	LimitCMALiquidCapitalPct      = "CMA_LIQUID_CAPITAL_PCT_OF_PAYABLES"
+
+	// SIBK's own issued and paid-up share capital. A standing fact about the
+	// firm, not a figure of the period, and nothing in this ledger posts to
+	// equity — so it lives here, maintained once in the limits register under
+	// the Finance Manager's name with a full change history, rather than
+	// being typed onto each return by whoever happens to prepare it. Read by
+	// ComputeCMAReportFigures as Paid Up Capital.
+	LimitCMAShareCapital = "CMA_SHARE_CAPITAL"
+
+	// Conduct of Business reg 16 and reg 12 timing. The regulation states
+	// three months and 24 hours today; both have been restated before, and a
+	// register whose clock was a constant in Go would need a release to
+	// follow a change in the rules. The conflicts review interval is the
+	// firm's own policy rather than a regulation, which is all the more
+	// reason for the Board to hold it.
+	LimitComplaintUpdateDays     = "COMPLAINT_UPDATE_INTERVAL_DAYS"
+	LimitComplaintEscalationDays = "COMPLAINT_ESCALATION_DAYS"
+	LimitComplaintNotifyHours    = "COMPLAINT_CMA_NOTIFY_HOURS"
+	LimitConflictReviewDays      = "CONFLICT_REVIEW_INTERVAL_DAYS"
 )
 
 // limitDefaults is the register as the current Risk Appetite Statement sets
@@ -68,6 +97,10 @@ var limitDefaults = []models.RiskAppetiteLimit{
 	// 4.5 Compliance / regulatory — Zero tolerance
 	{Category: models.RiskCategoryCompliance, Code: "REGULATORY_BREACHES_MAX", Name: "Regulatory breaches", Operator: models.LimitOperatorEQ, Value: f(0), Unit: "COUNT", AppetiteLevel: "Zero tolerance", OwnerRole: "LEGAL", Frequency: "MONTHLY", SourceClause: "4.5", GuardMin: f(0), GuardMax: f(0)},
 	{Category: models.RiskCategoryCompliance, Code: "SHARIAH_BREACHES_MAX", Name: "Shariah breaches", Operator: models.LimitOperatorEQ, Value: f(0), Unit: "COUNT", AppetiteLevel: "Zero tolerance", OwnerRole: "LEGAL", Frequency: "MONTHLY", SourceClause: "4.5", GuardMin: f(0), GuardMax: f(0)},
+	{Category: models.RiskCategoryCompliance, Code: LimitComplaintUpdateDays, Name: "Complainant update interval", Operator: models.LimitOperatorLTE, Value: f(90), Unit: "DAYS", Basis: "since the last update sent", AppetiteLevel: "Zero tolerance", OwnerRole: "LEGAL", Frequency: "MONTHLY", SourceClause: "CoB reg 16", GuardMin: f(7), GuardMax: f(180), UsedBy: "Complaints register"},
+	{Category: models.RiskCategoryCompliance, Code: LimitComplaintEscalationDays, Name: "Complaint age before the CMA is told", Operator: models.LimitOperatorLTE, Value: f(90), Unit: "DAYS", Basis: "since receipt, unresolved", AppetiteLevel: "Zero tolerance", OwnerRole: "LEGAL", Frequency: "MONTHLY", SourceClause: "CoB reg 16", GuardMin: f(30), GuardMax: f(180), UsedBy: "Complaints register"},
+	{Category: models.RiskCategoryCompliance, Code: LimitComplaintNotifyHours, Name: "Hours to report an unresolved complaint", Operator: models.LimitOperatorLTE, Value: f(24), Unit: "HOURS", AppetiteLevel: "Zero tolerance", OwnerRole: "LEGAL", Frequency: "MONTHLY", SourceClause: "CoB reg 16", GuardMin: f(4), GuardMax: f(72), UsedBy: "Complaints register"},
+	{Category: models.RiskCategoryCompliance, Code: LimitConflictReviewDays, Name: "Conflict of interest review interval", Operator: models.LimitOperatorLTE, Value: f(180), Unit: "DAYS", Basis: "since the entry was last reviewed", AppetiteLevel: "Low", OwnerRole: "LEGAL", Frequency: "QUARTERLY", SourceClause: "CoB reg 12", GuardMin: f(30), GuardMax: f(365), UsedBy: "Conflicts of interest register"},
 	// The statement leaves this figure blank; it is seeded unset so the Board
 	// can put a number to it, and is not monitored until they do.
 	{Category: models.RiskCategoryCompliance, Code: "FINDINGS_OVER_60D_MAX", Name: "Outstanding compliance findings over 60 days", Operator: models.LimitOperatorLTE, Unit: "PERCENT", Basis: "of total findings", AppetiteLevel: "Very Low", OwnerRole: "LEGAL", Frequency: "QUARTERLY", SourceClause: "4.5", GuardMin: f(0), GuardMax: f(50), Notes: "Left blank in the statement — to be set by the Board."},
@@ -99,7 +132,25 @@ var limitDefaults = []models.RiskAppetiteLimit{
 	{Category: models.RiskCategoryOnboarding, Code: LimitPlacementLiquid, Name: "Placement to liquid assets", Operator: models.LimitOperatorLTE, Value: f(0.50), Unit: "RATIO", Basis: "of liquid assets", OwnerRole: "FINANCE MANAGER", Frequency: "DAILY", Enforced: true, SourceClause: "Platform", GuardMin: f(0.05), GuardMax: f(5), UsedBy: "Financial risk assessment"},
 	{Category: models.RiskCategoryOnboarding, Code: LimitDebtToEquity, Name: "Debt to equity", Operator: models.LimitOperatorLTE, Value: f(2.0), Unit: "RATIO", OwnerRole: "FINANCE MANAGER", Frequency: "DAILY", Enforced: true, SourceClause: "Platform", GuardMin: f(0.5), GuardMax: f(10), UsedBy: "Financial risk assessment"},
 	{Category: models.RiskCategoryOnboarding, Code: LimitCurrentRatio, Name: "Current ratio", Operator: models.LimitOperatorGTE, Value: f(1.0), Unit: "RATIO", OwnerRole: "FINANCE MANAGER", Frequency: "DAILY", Enforced: true, SourceClause: "Platform", GuardMin: f(0.25), GuardMax: f(5), UsedBy: "Financial risk assessment"},
-	{Category: models.RiskCategoryOnboarding, Code: LimitFinancialGateFloor, Name: "Placement above which an individual needs a financial assessment", Operator: models.LimitOperatorGTE, Value: f(5000000), Unit: "CURRENCY", Basis: "KES", OwnerRole: "FINANCE MANAGER", Frequency: "DAILY", Enforced: true, SourceClause: "Platform", GuardMin: f(0), GuardMax: f(1000000000), UsedBy: "Portfolio activation gate"},
+	{Category: models.RiskCategoryOnboarding, Code: LimitFinancialGateFloor, Name: "Placement above which an individual needs a financial assessment", Operator: models.LimitOperatorGTE, Value: f(50000), Unit: "CURRENCY", Basis: "USD", OwnerRole: "FINANCE MANAGER", Frequency: "DAILY", Enforced: true, SourceClause: "Platform", GuardMin: f(0), GuardMax: f(10000000), UsedBy: "Portfolio activation gate"},
+
+	// CMA Risk-Based Capital Adequacy minimums — the Capital Markets
+	// (Licensing Requirements) Regulations' own floors, not the firm's
+	// appetite for them, carried here so a regulatory change (as when the
+	// minimum capital fell to KES 150m) is one edit rather than a hunt
+	// through old reports for a figure to copy forward.
+	{Category: models.RiskCategoryCompliance, Code: LimitCMAMinCapital, Name: "CMA minimum capital required", Operator: models.LimitOperatorGTE, Value: f(150000000), Unit: "CURRENCY", Basis: "KES", OwnerRole: "FINANCE MANAGER", Frequency: "QUARTERLY", Enforced: true, SourceClause: "CMA Capital Markets (Licensing Requirements) Regulations", GuardMin: f(0), GuardMax: f(1000000000), UsedBy: "CMA RBCA report"},
+	{Category: models.RiskCategoryCompliance, Code: LimitCMAMinShareholdersFunds, Name: "CMA minimum shareholders' funds required", Operator: models.LimitOperatorGTE, Value: f(150000000), Unit: "CURRENCY", Basis: "KES", OwnerRole: "FINANCE MANAGER", Frequency: "QUARTERLY", Enforced: true, SourceClause: "CMA Capital Markets (Licensing Requirements) Regulations", GuardMin: f(0), GuardMax: f(1000000000), UsedBy: "CMA RBCA report"},
+	{Category: models.RiskCategoryCompliance, Code: LimitCMAMinLiquidCapitalFloor, Name: "CMA minimum liquid capital floor", Operator: models.LimitOperatorGTE, Value: f(50000000), Unit: "CURRENCY", Basis: "KES", OwnerRole: "FINANCE MANAGER", Frequency: "QUARTERLY", Enforced: true, SourceClause: "CMA Capital Markets (Licensing Requirements) Regulations", GuardMin: f(0), GuardMax: f(1000000000), UsedBy: "CMA RBCA report", Notes: "The minimum liquid capital required is the greater of this floor and the percentage below, applied to current liabilities (Other payables)."},
+	{Category: models.RiskCategoryCompliance, Code: LimitCMALiquidCapitalPct, Name: "CMA liquid capital requirement, % of current liabilities", Operator: models.LimitOperatorGTE, Value: f(8), Unit: "PERCENT", Basis: "of current liabilities", OwnerRole: "FINANCE MANAGER", Frequency: "QUARTERLY", Enforced: true, SourceClause: "CMA Capital Markets (Licensing Requirements) Regulations", GuardMin: f(0), GuardMax: f(100), UsedBy: "CMA RBCA report"},
+	// Not a regulatory floor like the four above but the firm's own paid-up
+	// capital, kept alongside them because it is the figure they are tested
+	// against and has the same shape: one standing number, owned by Finance,
+	// changed rarely and deliberately. Seeded at 0 — a firm's real paid-up
+	// capital is not something this system can invent, so it reads zero until
+	// Finance publishes it here, and the return says zero rather than
+	// inventing a figure of its own.
+	{Category: models.RiskCategoryCompliance, Code: LimitCMAShareCapital, Name: "SIBK issued and paid-up share capital", Operator: models.LimitOperatorGTE, Value: f(0), Unit: "CURRENCY", Basis: "KES", OwnerRole: "FINANCE MANAGER", Frequency: "ANNUALLY", Enforced: false, SourceClause: "Firm's own capital structure", GuardMin: f(0), GuardMax: f(100000000000), UsedBy: "CMA RBCA report", Notes: "Paid Up Capital on the CMA return, and the base of Total Shareholders' Funds. Update it here when capital is issued or called up; the return reads it on every open."},
 }
 
 func f(v float64) *float64 { return &v }
@@ -163,6 +214,48 @@ func limitsFor(versionID string, source []models.RiskAppetiteLimit) *[]models.Ri
 		rows = append(rows, limit)
 	}
 	return &rows
+}
+
+// EnsureCMALimitsBackfilled adds the CMA capital-adequacy limits to a
+// deployment's published version seeded before they existed — a no-op once
+// every code below is on file, and left alone entirely if nothing has been
+// published yet (EnsureRiskAppetiteSeeded, which runs first, is what seeds
+// that from limitDefaults, CMA limits included).
+func EnsureCMALimitsBackfilled() {
+	var version models.RiskAppetiteVersion
+	if err := DB.Where("status = ?", models.RiskAppetitePublished).First(&version).Error; err != nil {
+		return
+	}
+	codes := []string{LimitCMAMinCapital, LimitCMAMinShareholdersFunds,
+		LimitCMAMinLiquidCapitalFloor, LimitCMALiquidCapitalPct, LimitCMAShareCapital,
+		// The governance registers' own clocks, added with them.
+		LimitComplaintUpdateDays, LimitComplaintEscalationDays,
+		LimitComplaintNotifyHours, LimitConflictReviewDays}
+	missing := make([]models.RiskAppetiteLimit, 0, len(codes))
+	for _, code := range codes {
+		var existing models.RiskAppetiteLimit
+		err := DB.Where("version_id = ? AND code = ?", version.ID, code).First(&existing).Error
+		if err == nil {
+			continue
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			continue
+		}
+		for _, limit := range limitDefaults {
+			if limit.Code == code {
+				missing = append(missing, limit)
+				break
+			}
+		}
+	}
+	if len(missing) == 0 {
+		return
+	}
+	if err := DB.Create(limitsFor(version.ID, missing)).Error; err != nil {
+		slog.Error("Could not backfill the CMA capital-adequacy limits", "error", err)
+		return
+	}
+	invalidateLimitCache()
 }
 
 func invalidateLimitCache() {

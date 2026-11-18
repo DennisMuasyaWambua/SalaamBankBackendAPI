@@ -11,12 +11,17 @@ import (
 	"fmt"
 	"time"
 
+	"fundmanagementbackend/internal/branding"
+
 	"github.com/johnfercher/maroto/v2"
 	"github.com/johnfercher/maroto/v2/pkg/components/col"
+	"github.com/johnfercher/maroto/v2/pkg/components/image"
 	"github.com/johnfercher/maroto/v2/pkg/components/line"
+	"github.com/johnfercher/maroto/v2/pkg/components/row"
 	"github.com/johnfercher/maroto/v2/pkg/components/text"
 	"github.com/johnfercher/maroto/v2/pkg/config"
 	"github.com/johnfercher/maroto/v2/pkg/consts/align"
+	"github.com/johnfercher/maroto/v2/pkg/consts/extension"
 	"github.com/johnfercher/maroto/v2/pkg/consts/fontstyle"
 	"github.com/johnfercher/maroto/v2/pkg/consts/orientation"
 	"github.com/johnfercher/maroto/v2/pkg/consts/pagesize"
@@ -76,6 +81,10 @@ func BuildPortfolioStatementPDF(data StatementData) ([]byte, error) {
 
 	m := maroto.New(cfg)
 
+	if err := m.RegisterFooter(footerRows()...); err != nil {
+		return nil, fmt.Errorf("register portfolio statement footer: %w", err)
+	}
+
 	addHeader(m, data)
 	addPortfolioTable(m, data.Portfolios)
 	addAllocationSection(m, data.Allocation)
@@ -87,15 +96,19 @@ func BuildPortfolioStatementPDF(data StatementData) ([]byte, error) {
 	return document.GetBytes(), nil
 }
 
+// addHeader puts the firm's mark at the top of the statement and nothing
+// else of the firm's: where it is registered and how to reach it belong in
+// the footer, which footerRows draws on every page.
 func addHeader(m core.Maroto, data StatementData) {
-	m.AddRow(10,
-		text.NewCol(8, "Salaam Investment Bank", props.Text{
-			Style: fontstyle.Bold,
-			Size:  13,
-			Color: &ink,
+	m.AddRow(14,
+		image.NewFromBytesCol(4, branding.Logo, extension.Png, props.Rect{
+			Left:    0,
+			Top:     1,
+			Percent: 100,
 		}),
-		text.NewCol(4, data.GeneratedAt.Format("2 Jan 2006"), props.Text{
+		text.NewCol(8, data.GeneratedAt.Format("2 Jan 2006"), props.Text{
 			Align: align.Right,
+			Top:   4,
 			Size:  9,
 			Color: &grey,
 		}),
@@ -113,6 +126,27 @@ func addHeader(m core.Maroto, data StatementData) {
 		}),
 	)
 	m.AddRow(4, line.NewCol(12))
+}
+
+// footerRows are the firm's particulars, set at the foot of every page the
+// way a letterhead's own footer carries them.
+func footerRows() []core.Row {
+	return []core.Row{
+		footerLine(4, branding.AddressLine(), fontstyle.Bold, ink),
+		footerLine(4, branding.ContactLine(), fontstyle.Normal, grey),
+	}
+}
+
+// footerLine is one centred line of the footer.
+func footerLine(height float64, content string, style fontstyle.Type, colour props.Color) core.Row {
+	return row.New(height).Add(
+		text.NewCol(12, content, props.Text{
+			Align: align.Center,
+			Size:  7,
+			Style: style,
+			Color: &colour,
+		}),
+	)
 }
 
 func addPortfolioTable(m core.Maroto, rows []PortfolioRow) {

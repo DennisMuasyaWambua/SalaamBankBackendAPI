@@ -160,7 +160,8 @@ func GetExchangeRates() (*ExchangeRateSet, error) {
 }
 
 // LatestRate returns the most recently published rate for one currency, or nil
-// when none is held. KES needs no lookup: it is the base.
+// when none is held. The base currency needs no lookup — its own rate is
+// always 1, implicitly, with no row ever stored for it.
 func LatestRate(code string) (*models.ExchangeRate, error) {
 	code = strings.ToUpper(strings.TrimSpace(code))
 	if code == "" || code == baseCurrency {
@@ -210,6 +211,20 @@ func buildRateSet(stored []models.ExchangeRate) *ExchangeRateSet {
 	if set.RateDate != "" {
 		set.Stale = ageInDays(set.RateDate) > fxStaleAfterDays
 	}
+
+	// The shilling itself, which CBK has no reason to publish a rate for —
+	// one shilling is always worth one shilling. Added so it can be offered
+	// and converted into like any other tracked currency, rather than being
+	// the one currency the converter can never reach now that it is not the
+	// base. Never stale: it is an identity, not something that goes out of
+	// date.
+	set.Rates = append(set.Rates, ExchangeRateView{
+		Currency:   "KES",
+		Label:      "KENYA SHILLING",
+		KESPerUnit: 1,
+		RateDate:   set.RateDate,
+	})
+
 	return set
 }
 

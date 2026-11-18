@@ -16,6 +16,7 @@ func ListAuditHandler(w http.ResponseWriter, r *http.Request) {
 	entries, err := services.ListAuditLog(services.AuditFilters{
 		Module:    query.Get("module"),
 		Reference: query.Get("reference"),
+		EntityID:  query.Get("entity_id"),
 		Limit:     limit,
 	})
 	if err != nil {

@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/mail"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -51,6 +53,18 @@ const (
 	StatusActive    = "ACTIVE" // approved
 	StatusSuspended = "SUSPENDED"
 	StatusRejected  = "REJECTED" // declined
+
+	// Residency: a KYC classification distinct from Nationality — a Kenyan
+	// citizen can be non-resident, and a foreign national can be resident.
+	ResidencyResident        = "RESIDENT"
+	ResidencyForeignNational = "FOREIGN_NATIONAL"
+
+	// Whether the client is domestic or foreign, asked of every client type.
+	// It decides which identity documents the file is held to: a KRA PIN and
+	// a CR12 are Kenyan instruments, and a client who is not Kenyan has
+	// neither to give.
+	OriginLocal   = "LOCAL"
+	OriginForeign = "FOREIGN"
 )
 
 var (
@@ -66,6 +80,8 @@ var (
 	investmentHorizons = []string{HorizonShortTerm, HorizonMediumTerm, HorizonLongTerm}
 	riskLevels         = []string{RiskConservative, RiskModerate, RiskAggressive}
 	onboardingStatuses = []string{StatusPending, StatusActive, StatusSuspended, StatusRejected}
+	residencyStatuses  = []string{ResidencyResident, ResidencyForeignNational}
+	clientOrigins      = []string{OriginLocal, OriginForeign}
 )
 
 // ClientSummary is a client profile plus the figures the clients register shows
@@ -90,6 +106,7 @@ type ClientFilters struct {
 	ClientType string
 	Status     string
 	Source     string // NEW or HARD_COPY
+	Origin     string // LOCAL or FOREIGN
 }
 
 type portfolioRollup struct {
@@ -119,6 +136,9 @@ func ListClients(filters ClientFilters) ([]ClientSummary, error) {
 	}
 	if filters.Source != "" {
 		query = query.Where("onboarding_source = ?", strings.ToUpper(filters.Source))
+	}
+	if filters.Origin != "" {
+		query = query.Where("client_origin = ?", strings.ToUpper(filters.Origin))
 	}
 
 	var profiles []models.ClientProfile
@@ -209,7 +229,9 @@ func clientQuery(db *gorm.DB) *gorm.DB {
 		Preload("Documents.Document").
 		Preload("InvestmentGoals").
 		Preload("AccountOfficer").
-		Preload("PortalUser")
+		Preload("PortalUser").
+		Preload("AmlProfile").
+		Preload("AmlAnswers")
 }
 
 // loadClient reads one fully loaded profile through db, which may be a
@@ -365,6 +387,11 @@ func normaliseClientDates(profile *models.ClientProfile) {
 type ClientInput struct {
 	// Section 1: client type — INDIVIDUAL, CORPORATE or PENSION.
 	ClientType string `json:"client_type"`
+	// Section 1: LOCAL or FOREIGN. Left blank on an individual it follows
+	// from the residency recorded in Section 2, so the same question is not
+	// asked twice; blank on a corporate it stays as whatever is on file, and
+	// LOCAL on a client being created.
+	ClientOrigin string `json:"client_origin"`
 
 	// How the client is coming onto the system: NEW (the default) for a
 	// client onboarded through this form, HARD_COPY for an existing client
@@ -378,6 +405,7 @@ type ClientInput struct {
 	FullLegalName           string `json:"full_legal_name"`
 	DateOfBirth             string `json:"date_of_birth"`
 	Nationality             string `json:"nationality"`
+	ResidencyStatus         string `json:"residency_status"` // 'RESIDENT' or 'FOREIGN_NATIONAL'
 	IDPassportNumber        string `json:"id_passport_number"`
 	IssuingAuthorityAndDate string `json:"issuing_authority_and_date"`
 	ResidentialAddress      string `json:"residential_address"`
@@ -414,6 +442,24 @@ type ClientInput struct {
 	KRAPIN        string            `json:"kra_pin"`
 	SourceOfFunds string            `json:"source_of_funds"`
 	BankAccount   *BankAccountInput `json:"bank_account"` // for disbursements and withdrawals; POST only
+
+	// AML/CFT/CPF risk inputs. Fixed classification buckets, not risk
+	// judgements — the risk each one carries is the firm's own policy, set
+	// on the AML Risk Model screen. Saving the form recomputes the
+	// customer's AML/CFT/CPF assessment from whichever of these are filled
+	// in, so the figure on the client's file is always what is on it today.
+	IsPEP                  *bool    `json:"is_pep"`
+	SourceOfFundsCategory  string   `json:"source_of_funds_category"`
+	ExpectedProduct        string   `json:"expected_product"`
+	TransactionCountries   string   `json:"transaction_countries"`
+	ExpectedActivityAmount *float64 `json:"expected_activity_amount"`
+	TransactionPattern     string   `json:"transaction_pattern"`
+
+	// Answers to the questions the senior risk desk added to the form,
+	// keyed by factor code. Only the keys sent are written, as everywhere
+	// else on this form; sending a key with a blank value clears that
+	// answer, which then scores at the factor's default rating again.
+	AmlAnswers map[string]string `json:"aml_answers"`
 
 	// Section 4: investment objectives and risk profile.
 	Objectives     []string `json:"objectives"`      // tick all that apply; on PATCH replaces the list
@@ -456,6 +502,10 @@ type BeneficialOwnerInput struct {
 	IDPassportNumber    string  `json:"id_passport_number"`
 	ResidentialAddress  string  `json:"residential_address"`
 	OwnershipPercentage float64 `json:"ownership_percentage"`
+	// Whether this director/beneficial owner is a politically exposed
+	// person. Feeds the Political Exposure factor of the customer's
+	// AML/CFT/CPF assessment: any one of them being a PEP is enough.
+	IsPEP bool `json:"is_pep"`
 }
 
 type BankAccountInput struct {
@@ -568,6 +618,9 @@ func applyIndividualDetails(detail *models.ClientIndividualDetail, input ClientI
 		return err
 	}
 	setText(&detail.Nationality, input.Nationality)
+	if err := setChoice(&detail.ResidencyStatus, input.ResidencyStatus, residencyStatuses, "Residency"); err != nil {
+		return err
+	}
 	setIdentifier(&detail.KRAPIN, input.KRAPIN)
 	setIdentifier(&detail.IDPassportNumber, input.IDPassportNumber)
 	setText(&detail.IssuingAuthorityAndDate, input.IssuingAuthorityAndDate)
@@ -625,6 +678,164 @@ func applyCorporateDetails(detail *models.ClientCorporateDetail, input ClientInp
 	return nil
 }
 
+// applyAmlProfile writes the AML/CFT/CPF risk inputs onto the client's
+// profile. Every field here is a fixed classification bucket, not a risk
+// judgement — invalid input is refused the same way any other choice field
+// on this form is, but a value simply left blank is left as it was, same as
+// every other field on a PATCH.
+func applyAmlProfile(aml *models.ClientAmlProfile, input ClientInput) error {
+	setFlag(&aml.IsPEP, input.IsPEP)
+	if err := setChoice(&aml.SourceOfFundsCategory, input.SourceOfFundsCategory,
+		models.SourceOfFundsCategories, "Source of funds category"); err != nil {
+		return err
+	}
+	if err := setChoice(&aml.ExpectedProduct, input.ExpectedProduct,
+		models.ExpectedProducts, "Expected product"); err != nil {
+		return err
+	}
+	setText(&aml.TransactionCountries, input.TransactionCountries)
+	if input.ExpectedActivityAmount != nil {
+		if *input.ExpectedActivityAmount < 0 {
+			return BadRequest("Expected activity amount cannot be negative")
+		}
+		aml.ExpectedActivityAmount = *input.ExpectedActivityAmount
+	}
+	if err := setChoice(&aml.TransactionPattern, input.TransactionPattern,
+		models.TransactionPatterns, "Transaction pattern"); err != nil {
+		return err
+	}
+	return nil
+}
+
+// saveAmlProfileTx finds or creates the client's AML input row and writes
+// whatever the save carried onto it, inside the caller's own transaction.
+func saveAmlProfileTx(tx *gorm.DB, clientID string, input ClientInput) error {
+	var aml models.ClientAmlProfile
+	err := tx.Where("client_id = ?", clientID).First(&aml).Error
+	switch {
+	case errors.Is(err, gorm.ErrRecordNotFound):
+		aml = models.ClientAmlProfile{ClientID: clientID}
+	case err != nil:
+		return err
+	}
+	if err := applyAmlProfile(&aml, input); err != nil {
+		return err
+	}
+	aml.UpdatedAt = time.Now()
+	return tx.Save(&aml).Error
+}
+
+// saveAmlAnswersTx writes the clerk's answers to the senior risk desk's
+// questions, after checking each against the question it answers.
+//
+// The checking is the reason this is not a plain upsert. An answer is scored
+// by its factor's own rules, so an answer those rules could never match
+// would quietly score at the default rating and look like a question nobody
+// asked — a SELECT is therefore held to the options the factor offers, a
+// NUMBER has to be a number, and a yes/no is normalised to the TRUE/FALSE
+// the rules are keyed by. Better to refuse the save than to record an
+// answer that cannot be read.
+func saveAmlAnswersTx(tx *gorm.DB, clientID string, answers map[string]string) error {
+	if len(answers) == 0 {
+		return nil
+	}
+
+	var factors []models.AmlRiskFactor
+	err := tx.Preload("Rules", func(db *gorm.DB) *gorm.DB { return db.Order("sort_order") }).
+		Where("active = ?", true).Find(&factors).Error
+	if err != nil {
+		return err
+	}
+	byCode := make(map[string]models.AmlRiskFactor, len(factors))
+	for _, factor := range factors {
+		byCode[factor.Code] = factor
+	}
+
+	now := time.Now()
+	for rawCode, rawValue := range answers {
+		code := strings.ToUpper(strings.TrimSpace(rawCode))
+		factor, ok := byCode[code]
+		if !ok {
+			return BadRequest(fmt.Sprintf("%s is not a question on this form", code))
+		}
+		if factor.Source != models.AmlFactorCustom {
+			return BadRequest(fmt.Sprintf(
+				"%s is computed from a field already on the form, so it is not answered separately", factor.Name))
+		}
+
+		// A blank clears the answer rather than storing an empty one, so the
+		// factor goes back to scoring at its default rating.
+		if strings.TrimSpace(rawValue) == "" {
+			if err := tx.Where("client_id = ? AND factor_code = ?", clientID, code).
+				Delete(&models.ClientAmlAnswer{}).Error; err != nil {
+				return err
+			}
+			continue
+		}
+
+		value, err := normaliseAmlAnswer(factor, rawValue)
+		if err != nil {
+			return err
+		}
+		answer := models.ClientAmlAnswer{
+			ClientID: clientID, FactorCode: code, Value: value, UpdatedAt: now,
+		}
+		if err := tx.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "client_id"}, {Name: "factor_code"}},
+			DoUpdates: clause.AssignmentColumns([]string{"value", "updated_at"}),
+		}).Create(&answer).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// normaliseAmlAnswer puts one answer into the form its factor's rules are
+// written to match, or refuses it.
+func normaliseAmlAnswer(factor models.AmlRiskFactor, raw string) (string, error) {
+	value := strings.TrimSpace(raw)
+
+	switch factor.InputType {
+	case models.AmlInputNumber:
+		amount, err := strconv.ParseFloat(value, 64)
+		if err != nil {
+			return "", BadRequest(fmt.Sprintf("%q needs a number as its answer", factor.Prompt))
+		}
+		if amount < 0 {
+			return "", BadRequest(fmt.Sprintf("The answer to %q cannot be negative", factor.Prompt))
+		}
+		return strconv.FormatFloat(amount, 'f', -1, 64), nil
+
+	case models.AmlInputBoolean:
+		switch strings.ToUpper(value) {
+		case "TRUE", "YES", "Y", "1":
+			return "TRUE", nil
+		case "FALSE", "NO", "N", "0":
+			return "FALSE", nil
+		}
+		return "", BadRequest(fmt.Sprintf("%q is a yes/no question", factor.Prompt))
+
+	default: // SELECT
+		value = strings.ToUpper(value)
+		options := make([]string, 0, len(factor.Rules))
+		for _, rule := range factor.Rules {
+			if rule.MatchValue == "" {
+				continue
+			}
+			options = append(options, rule.MatchValue)
+			if rule.MatchValue == value {
+				return value, nil
+			}
+		}
+		if len(options) == 0 {
+			return "", BadRequest(fmt.Sprintf(
+				"%q has no answers to choose from yet — the senior risk officer has still to set its scoring table", factor.Prompt))
+		}
+		return "", BadRequest(fmt.Sprintf("The answer to %q must be one of %s",
+			factor.Prompt, strings.Join(options, ", ")))
+	}
+}
+
 // buildBeneficialOwners turns the directors / beneficial owners table into
 // rows. Ownership is a share of the company, so no row may exceed 100% and
 // the rows together may not either; a director with no shares is 0%.
@@ -649,6 +860,7 @@ func buildBeneficialOwners(corporateID string, inputs []BeneficialOwnerInput) ([
 			IDPassportNumber:    strings.TrimSpace(input.IDPassportNumber),
 			ResidentialAddress:  strings.TrimSpace(input.ResidentialAddress),
 			OwnershipPercentage: input.OwnershipPercentage,
+			IsPEP:               input.IsPEP,
 		})
 	}
 	if total > 100.005 {
@@ -731,6 +943,10 @@ func applyOnboardingProfile(profile *models.ClientProfile, input ClientInput) er
 		return err
 	}
 
+	if err := applyClientOrigin(profile, input, corporate); err != nil {
+		return err
+	}
+
 	if err := setChoice(&profile.RiskTolerance, input.RiskTolerance, riskLevels, "Risk tolerance"); err != nil {
 		return err
 	}
@@ -766,6 +982,10 @@ func applyOnboardingProfile(profile *models.ClientProfile, input ClientInput) er
 		return err
 	}
 	setText(&profile.Remarks, input.Remarks)
+	// A client who has been through the process has finished it, whatever
+	// their status reads now: reinstating someone suspended is an ordinary
+	// operational move, and only the first approval is the process's to make.
+	onboarded := profile.OnboardingStage == OnboardingActive
 	if err := setChoice(&profile.OnboardingStatus, input.OnboardingStatus, onboardingStatuses, "Onboarding status"); err != nil {
 		return err
 	}
@@ -781,6 +1001,15 @@ func applyOnboardingProfile(profile *models.ClientProfile, input ClientInput) er
 	// set, not the one on file, so amending some other field of a client
 	// approved before signatures were recorded is not refused.
 	if requested, _ := matchChoice(input.OnboardingStatus, onboardingStatuses); requested == StatusActive {
+		// Approving is a decision the onboarding process makes, not a field on
+		// a form: legal approves the file and finance activates it, each from
+		// their own desk. Letting an edit set ACTIVE would hand whoever can
+		// edit a client the power to skip both. A client already on the books
+		// is unaffected — this refuses the jump, not the amendment.
+		if !onboarded && !legacyOnboarding(profile) {
+			return Conflict("A client is approved through the onboarding process, not by editing their file: " +
+				"submit the file for screening, then legal approves it and finance activates it.")
+		}
 		if !profile.DeclarationAccepted || !profile.TermsAccepted {
 			return BadRequest("A client can only be approved (ACTIVE) once the declaration and the terms and conditions have been accepted")
 		}
@@ -789,6 +1018,41 @@ func applyOnboardingProfile(profile *models.ClientProfile, input ClientInput) er
 		}
 	}
 	return nil
+}
+
+// applyClientOrigin settles whether the client is domestic or foreign.
+//
+// An individual is asked about their residency in Section 2 already, so the
+// answer is taken from there rather than put to the officer a second time: a
+// foreign national is a foreign client. Stating the origin outright still
+// wins, which is what lets a foreign national resident in Kenya — who does
+// hold a KRA PIN — be recorded as the local client they are.
+//
+// A corporate has no such field to read, so it is stated or left as it is.
+func applyClientOrigin(profile *models.ClientProfile, input ClientInput, corporate bool) error {
+	if strings.TrimSpace(input.ClientOrigin) != "" {
+		return setChoice(&profile.ClientOrigin, input.ClientOrigin, clientOrigins, "Client origin")
+	}
+
+	if !corporate {
+		switch residency, _ := matchChoice(input.ResidencyStatus, residencyStatuses); residency {
+		case ResidencyForeignNational:
+			profile.ClientOrigin = OriginForeign
+		case ResidencyResident:
+			profile.ClientOrigin = OriginLocal
+		}
+	}
+	if profile.ClientOrigin == "" {
+		profile.ClientOrigin = OriginLocal
+	}
+	return nil
+}
+
+// ForeignClient reports a client whose file cannot be held to the Kenyan
+// identity documents — no KRA PIN, and no CR12 for a company registered
+// somewhere else.
+func ForeignClient(profile *models.ClientProfile) bool {
+	return profile.ClientOrigin == OriginForeign
 }
 
 // approving reports whether the input sets the decision to approved.
@@ -833,7 +1097,29 @@ func enforceOnboardingGate(tx *gorm.DB, clientID string) error {
 	if assessment := AssessKyc(profile, time.Now()); !assessment.MeetsThreshold && !override {
 		return kycGateError(assessment)
 	}
-	return enforceScreeningGate(profile, override)
+
+	// The compliance screening is recorded against a client and read on their
+	// file, but it is no longer a step of the onboarding chain — clerk, risk,
+	// legal — and so does not hold an approval up. The one thing it still
+	// does is stop a client it came back against: a confirmed sanctions match
+	// is an obligation in its own right, not a stage of a workflow, and no
+	// override has ever passed it.
+	if adverseScreening(profile, complianceSummaryFor(profile)) {
+		return BadRequest("Compliance screening returned against this client — they cannot be approved, and there is no override")
+	}
+	return nil
+}
+
+// complianceSummaryFor reads where a client's screening stands, for the one
+// check above that still cares.
+func complianceSummaryFor(profile *models.ClientProfile) ComplianceSummary {
+	summary := &Eligibility{}
+	if err := fillComplianceSummary(summary, profile, time.Now()); err != nil {
+		slog.Error("Could not read the screening when approving a client",
+			"client", profile.ClientID, "error", err)
+		return ComplianceSummary{}
+	}
+	return summary.Compliance
 }
 
 // adverseScreening reports a screening that came back against the client:
@@ -925,6 +1211,8 @@ func CreateClient(actor *models.User, input ClientInput) (*models.ClientProfile,
 		OnboardingSource: OnboardingSourceNew,
 		RiskTolerance:    RiskModerate,
 		OnboardingStatus: StatusPending,
+		OnboardingStage:  OnboardingCapture,
+		ClientOrigin:     OriginLocal,
 		AccountOfficerID: actor.ID,
 	}
 	if err := applyOnboardingProfile(&profile, input); err != nil {
@@ -965,7 +1253,17 @@ func CreateClient(actor *models.User, input ClientInput) (*models.ClientProfile,
 		bankAccount.IsPrimary = true // the account on the form is the one disbursements go to
 	}
 
+	aml := models.ClientAmlProfile{ClientID: profile.ClientID}
+	if err := applyAmlProfile(&aml, input); err != nil {
+		return nil, err
+	}
+
 	err = DB.Transaction(func(tx *gorm.DB) error {
+		number, err := nextClientNumber(tx)
+		if err != nil {
+			return err
+		}
+		profile.ClientNumber = number
 		if err := tx.Omit(clause.Associations).Create(&profile).Error; err != nil {
 			return err
 		}
@@ -973,6 +1271,7 @@ func CreateClient(actor *models.User, input ClientInput) (*models.ClientProfile,
 			if err := tx.Create(individual).Error; err != nil {
 				return err
 			}
+			profile.IndividualDetails = individual
 		}
 		if corporate != nil {
 			if err := tx.Omit(clause.Associations).Create(corporate).Error; err != nil {
@@ -982,7 +1281,9 @@ func CreateClient(actor *models.User, input ClientInput) (*models.ClientProfile,
 				if err := tx.Create(&owners).Error; err != nil {
 					return err
 				}
+				corporate.BeneficialOwners = owners
 			}
+			profile.CorporateDetails = corporate
 		}
 		if len(objectives) > 0 {
 			if err := tx.Create(&objectives).Error; err != nil {
@@ -993,6 +1294,19 @@ func CreateClient(actor *models.User, input ClientInput) (*models.ClientProfile,
 			if err := tx.Create(bankAccount).Error; err != nil {
 				return err
 			}
+		}
+		aml.UpdatedAt = time.Now()
+		if err := tx.Create(&aml).Error; err != nil {
+			return err
+		}
+		if err := saveAmlAnswersTx(tx, profile.ClientID, input.AmlAnswers); err != nil {
+			return err
+		}
+		// Onboarding at CAPTURE, which it always is for a client just
+		// created, is exactly when this should compute: the clerk has just
+		// finished (or is still filling in) the file the assessment reads.
+		if _, err := recomputeAmlAssessmentTx(tx, actor, &profile); err != nil {
+			return err
 		}
 		if approving(input) {
 			return enforceOnboardingGate(tx, profile.ClientID)
@@ -1009,7 +1323,7 @@ func CreateClient(actor *models.User, input ClientInput) (*models.ClientProfile,
 // UpdateClient amends any part of the form after onboarding. Fields left out
 // keep their value; the beneficial owners and objectives lists are replaced
 // when sent. The client type is fixed, and bank accounts have their own route.
-func UpdateClient(clientID string, input ClientInput) (*models.ClientProfile, error) {
+func UpdateClient(actor *models.User, clientID string, input ClientInput) (*models.ClientProfile, error) {
 	var profile models.ClientProfile
 	if err := DB.Where("client_id = ?", clientID).First(&profile).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -1075,6 +1389,16 @@ func UpdateClient(clientID string, input ClientInput) (*models.ClientProfile, er
 			if err := tx.Save(&detail).Error; err != nil {
 				return err
 			}
+			profile.IndividualDetails = &detail
+			if err := saveAmlProfileTx(tx, clientID, input); err != nil {
+				return err
+			}
+			if err := saveAmlAnswersTx(tx, clientID, input.AmlAnswers); err != nil {
+				return err
+			}
+			if _, err := recomputeAmlAssessmentTx(tx, actor, &profile); err != nil {
+				return err
+			}
 			if approving(input) {
 				return enforceOnboardingGate(tx, clientID)
 			}
@@ -1116,6 +1440,23 @@ func UpdateClient(clientID string, input ClientInput) (*models.ClientProfile, er
 					return err
 				}
 			}
+			detail.BeneficialOwners = owners
+		} else if err := tx.Where("corporate_id = ?", detail.CorporateID).
+			Find(&detail.BeneficialOwners).Error; err != nil {
+			// Owners were not touched this save; loaded as they stand so the
+			// Political Exposure factor still sees all of them, not just
+			// whichever ones happened to be in memory.
+			return err
+		}
+		profile.CorporateDetails = &detail
+		if err := saveAmlProfileTx(tx, clientID, input); err != nil {
+			return err
+		}
+		if err := saveAmlAnswersTx(tx, clientID, input.AmlAnswers); err != nil {
+			return err
+		}
+		if _, err := recomputeAmlAssessmentTx(tx, actor, &profile); err != nil {
+			return err
 		}
 		if approving(input) {
 			return enforceOnboardingGate(tx, clientID)
@@ -1158,7 +1499,7 @@ func AddDocument(clientID string, input DocumentInput) (*models.KycDocumentCheck
 	if err != nil {
 		return nil, err
 	}
-	documentType, err := matchKycDocumentType(profile.ClientType, input.DocumentType)
+	documentType, err := matchKycDocumentType(profile.ClientType, profile.ClientOrigin, input.DocumentType)
 	if err != nil {
 		return nil, err
 	}

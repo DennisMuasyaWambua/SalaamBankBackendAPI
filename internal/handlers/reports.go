@@ -41,6 +41,21 @@ func GenerateReportHandler(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// PortfolioProfitReportHandler is the profit a client's holdings — or the
+// whole book — generated, period by period, with the tax and expense taken
+// off it and the placements that earned it.
+// GET /api/reports/portfolios/profit?client_id=&as_of=&period=monthly
+func PortfolioProfitReportHandler(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	report, err := services.BuildPortfolioProfitReport(
+		query.Get("client_id"), query.Get("as_of"), query.Get("period"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, report)
+}
+
 // RunReconciliationHandler compares the ledger against approved positions.
 // POST /api/reconciliation/run
 func RunReconciliationHandler(w http.ResponseWriter, r *http.Request) {

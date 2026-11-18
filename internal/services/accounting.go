@@ -6,7 +6,9 @@ package services
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,63 +18,160 @@ import (
 	"gorm.io/gorm"
 )
 
-// Chart of accounts codes. Journal entries, posting rules and the financial
-// statements all address accounts by code.
+// Chart of accounts codes — the firm's own, from its Chart of Accounts
+// workbook: a 3-level hierarchy (Class → Group → Account) rather than the
+// flat list this used to be. Journal entries, posting rules
+// and the financial statements all address the leaf ACCOUNT codes below;
+// the Class and Group codes (1000, 1100, 1200, 2100, 2200, ...) are headings
+// only — see EnsureChartOfAccountsSeeded and models.LedgerAccount.Postable.
+//
+// A few of the firm's accounts are per-custodian or per-client rather than
+// one fixed code, so the posting engine resolves those dynamically instead
+// of addressing a constant — see cashAccountFor and clientFundsAccount. The
+// sentinel values below stand in for "resolve this dynamically" inside
+// postingRules; resolveAccounts is the only place that reads them.
 const (
-	AccCash              = "1000"
-	AccProfitReceivable  = "1100"
-	AccReceivables       = "1150"
-	AccSukuk             = "1200"
-	AccProperty          = "1210"
-	AccFixedDeposits     = "1220"
-	AccPrivateFinancing  = "1230"
-	AccSpecialFunds      = "1240"
-	AccOtherInvestments  = "1250"
-	AccClientFunds       = "2100"
-	AccPayables          = "2200"
-	AccShareCapital      = "3000"
-	AccRetainedEarnings  = "3100"
-	AccRentalIncome      = "4000"
-	AccProfitIncome      = "4100"
-	AccFeeIncome         = "4400"
-	AccOperatingExpenses = "5000"
-	AccPropertyExpenses  = "5100"
+	dynamicCashSentinel        = "DYNAMIC_CASH"
+	dynamicClientFundsSentinel = "DYNAMIC_CLIENT_FUNDS"
+
+	// Cash & Bank — Custody Accounts (1100 group). One account per custodian
+	// and currency; cashAccountFor resolves which one a posting belongs on.
+	AccCashBankGroup = "1100"
+	AccCashBOAKES    = "1110"
+	AccCashBOAUSD    = "1120"
+	AccCashAbsaKES   = "1130"
+	AccCashAbsaUSD   = "1140"
+	// The firm's own operating cash, not a client-custody account — receives
+	// SIBK's profit-share once it is swept out of custody, and is the
+	// fallback for billing flows (invoices, bills) that have no custodian of
+	// their own to resolve against.
+	AccCashHouse = "1190"
+
+	// Investments (1200 group).
+	AccSukuk            = "1230"
+	AccSpecialFunds     = "1240"
+	AccPrivateFinancing = "1250"
+	AccProperty         = "1260"
+	// Wakala Fixed Deposits are booked per placement bank too (1210 BOA, 1220
+	// Absa); AccFixedDeposits is the default an Investment posting resolves
+	// to when the portfolio's custodian is not recognised as BOA specifically
+	// — every placement on record today is Absa.
+	AccFixedDepositsBOA = "1210"
+	AccFixedDeposits    = "1220"
+	// No single bucket in the firm's chart catches an asset class none of the
+	// above recognise — Suspense (1390) is the nearest fit, and carries its
+	// own note that it must clear to zero at month-end.
+	AccOtherInvestments = "1390"
+
+	// Receivables & Other Assets (1300 group).
+	AccReceivables    = "1320"
+	AccAccruedIncome  = "1310"
+	AccRentReceivable = "1330"
+
+	// Client Trust Funds (2100 group) — one account per client;
+	// clientFundsAccount provisions and resolves them.
+	AccClientTrustFundsGroup = "2100"
+
+	// Payables & Accruals (2300 group). The three below are what a month's
+	// profit accrual carves off the gross before anything is left for the
+	// client: the manager's own profit-share, the custodian's own fee, and
+	// the final withholding due to KRA. Each is cleared when the money is
+	// actually remitted out of custody.
+	AccPayables          = "2310"
+	AccFeePayableSIBK    = "2320"
+	AccCustodyFeePayable = "2330"
+	AccFinalWHTPayable   = "2360"
+
+	// Fund Equity (3100 group).
+	AccRetainedEarnings = "3110"
+
+	// Investment Income (4100 group) / Other Income (4200 group). One income
+	// line per asset class — what a period's accrual recognises the gross
+	// profit in; see investmentIncomeAccount.
+	AccFixedDepositIncome     = "4110"
+	AccPrivateFinancingIncome = "4120"
+	AccRentalIncome           = "4130"
+	AccSukukIncome            = "4140"
+	AccSpecialFundIncome      = "4150"
+	// No generic "fee income" line exists in the firm's chart — billing flows
+	// not tied to a specific asset class default to Other Income.
+	AccFeeIncome = "4220"
+	// Other Income (4200 group): the other half of the FX result below.
+	AccFXGain = "4210"
+
+	// Fund Management Costs (5100 group) — the manager's profit-share, one
+	// line per asset class; see managementFeeAccount.
+	AccFixedDepositManagementFee     = "5110"
+	AccPrivateFinancingManagementFee = "5120"
+	AccRentalManagementFee           = "5130"
+	AccSukukManagementFee            = "5140"
+	AccSpecialFundManagementFee      = "5150"
+
+	// Tax & Custody Charges (5200 group) — what an accrual carves off a
+	// period's gross profit before the manager and the client divide it.
+	AccWithholdingTaxAtSource = "5210"
+	AccWithholdingTaxFinal    = "5220"
+	AccCustodyFeeExpense      = "5230"
+
+	// Other Expenses (5300 group). Neither a general operating expense nor a
+	// property expense has its own line in the firm's chart; both default to
+	// Other Expenses.
+	AccOperatingExpenses = "5310"
+	AccPropertyExpenses  = "5310"
+	// Where a facility's principal goes when it will not be recovered. Its
+	// own line rather than Other Expenses, so an irrecoverable facility is
+	// never lost among general costs on the income statement.
+	AccPrivateFinancingWriteOff = "5340"
+	AccBankCharges              = "5330"
+	// The expense half of the FX result; AccFXGain is its income-side
+	// counterpart. The P&L nets the two into a single "FX gain / (loss)" line
+	// rather than showing a gain and a loss separately.
+	AccFXLoss = "5320"
 )
 
 // baseCurrency is the reporting currency. Every journal entry is written in it;
 // the transaction currency is retained on the transaction for the statement.
-const baseCurrency = "KES"
+const baseCurrency = "USD"
 
 const dateLayout = "2006-01-02"
 
-// The chart of accounts is not pre-seeded — each deployment defines its own
-// through the Chart of Accounts screen. The constants above are the codes the
-// posting rules address; the accounts they name must be created (with those
-// exact codes) before anything can post. requireAccount enforces this and
-// returns a message that points the operator at the setup step.
+// EnsureChartOfAccountsSeeded lays the firm's own chart down on a deployment
+// that has none of it yet, and MigrateLegacyFlatChartOfAccounts carries any
+// history posted before it existed onto the new codes. The constants above
+// are the leaf codes the posting rules address; requireAccount enforces that
+// the account exists, is active, and is a postable leaf before anything
+// posts to it.
 
 // postingRule is the debit/credit pair a transaction type posts to. An empty
 // side is resolved at capture time — an investment's debit depends on the
-// asset class it buys.
+// asset class it buys; Cash and Client Trust Funds resolve dynamically by
+// custodian/currency and by client respectively, via the sentinels above.
 type postingRule struct {
 	Debit  string
 	Credit string
 }
 
 var postingRules = map[string]postingRule{
-	models.TxnTypeReceipt:    {Debit: AccCash, Credit: AccClientFunds},
-	models.TxnTypeInvestment: {Debit: "", Credit: AccCash},
+	models.TxnTypeReceipt:    {Debit: dynamicCashSentinel, Credit: dynamicClientFundsSentinel},
+	models.TxnTypeInvestment: {Debit: "", Credit: dynamicCashSentinel},
 	// Profit earned on client assets belongs to the client, so it raises the
 	// client-money liability rather than the manager's income. The manager's
-	// own revenue is the fee below. Posting profit to 4100 instead would both
-	// overstate income and break the client-funds control, which nets the
-	// funds ledger against 2100.
-	models.TxnTypeProfit:     {Debit: AccProfitReceivable, Credit: AccClientFunds},
-	models.TxnTypeFee:        {Debit: AccClientFunds, Credit: AccFeeIncome},
-	models.TxnTypeWithdrawal: {Debit: AccClientFunds, Credit: AccCash},
-	// Both sides of a transfer sit in the same client-money liability, so the
-	// general ledger nets to nil and the movement shows in the funds ledger.
-	models.TxnTypeTransfer: {Debit: AccClientFunds, Credit: AccClientFunds},
+	// own revenue is the fee below. Posting profit to income instead would
+	// both overstate income and break the client-funds control, which nets
+	// the funds ledger against the Client Trust Funds group.
+	models.TxnTypeProfit: {Debit: AccAccruedIncome, Credit: dynamicClientFundsSentinel},
+	// The other side of the entry above: cash landing in custody clears what
+	// was recognised as receivable, and does not touch client funds again —
+	// that liability was already raised when the profit was recognised.
+	models.TxnTypeProfitReceived: {Debit: dynamicCashSentinel, Credit: AccAccruedIncome},
+	models.TxnTypeFee:            {Debit: dynamicClientFundsSentinel, Credit: AccFeeIncome},
+	models.TxnTypeWithdrawal:     {Debit: dynamicClientFundsSentinel, Credit: dynamicCashSentinel},
+	// Both sides of a transfer sit in the client-money liability — the same
+	// client's account on both legs if the two portfolios share an owner, a
+	// genuine movement between two clients' accounts otherwise. See
+	// resolveAccounts: the credit side resolves against the counter
+	// portfolio's own client, not the originating one.
+	models.TxnTypeTransfer: {Debit: dynamicClientFundsSentinel, Credit: dynamicClientFundsSentinel},
 	// A journal carries no default: the maker names both accounts.
 	models.TxnTypeJournal: {},
 }
@@ -88,14 +187,50 @@ var fundsMovementSign = map[string]float64{
 	models.TxnTypeReceipt:    1,
 	models.TxnTypeInvestment: -1,
 	models.TxnTypeProfit:     1,
-	models.TxnTypeFee:        -1,
-	models.TxnTypeWithdrawal: -1,
-	models.TxnTypeTransfer:   -1,
-	models.TxnTypeJournal:    0,
+	// Cash replacing a receivable moves nothing on the client-funds control
+	// total — that was already moved when the profit was recognised.
+	models.TxnTypeProfitReceived: 0,
+	models.TxnTypeFee:            -1,
+	models.TxnTypeWithdrawal:     -1,
+	models.TxnTypeTransfer:       -1,
+	models.TxnTypeJournal:        0,
+}
+
+// isFixedDepositClass reports whether an asset class is a Wakala Fixed
+// Deposit — the one investment type the firm's chart books per placement
+// bank rather than in a single account. Shared by investmentAccount and
+// resolveAccounts, which also needs to know this ahead of resolving the
+// posting itself.
+func isFixedDepositClass(assetClass string) bool {
+	normalised := strings.ToLower(assetClass)
+	return strings.Contains(normalised, "deposit") || strings.Contains(normalised, "wakala")
+}
+
+// isPrivateFinancingClass reports whether an asset class is a financing
+// facility — named for the class itself or for any of the structures one is
+// written under, since the desk captures the structure as the class on some
+// records and as a term on others.
+//
+// "Credit" is the name the class goes by now; "financing" is kept alongside
+// it because an order is tagged with its class's name at capture, so records
+// raised under the old name are still on the book and must keep resolving to
+// the same accounts. Dropping it would quietly refile their principal into
+// Suspense, which is where investmentAccount sends a class it does not
+// recognise.
+func isPrivateFinancingClass(assetClass string) bool {
+	normalised := strings.ToLower(assetClass)
+	return strings.Contains(normalised, "credit") ||
+		strings.Contains(normalised, "financ") ||
+		strings.Contains(normalised, "murabaha") ||
+		strings.Contains(normalised, "ijara") ||
+		strings.Contains(normalised, "musharak")
 }
 
 // investmentAccount maps an asset class onto the balance-sheet account the
-// purchase is capitalised in.
+// purchase is capitalised in. A Wakala Fixed Deposit resolves here to the
+// Absa account — the only placement bank on record — and resolveAccounts
+// overrides it to the BOA account where the portfolio's own custodian says
+// otherwise.
 func investmentAccount(assetClass string) string {
 	normalised := strings.ToLower(assetClass)
 	switch {
@@ -103,10 +238,9 @@ func investmentAccount(assetClass string) string {
 		return AccSukuk
 	case strings.Contains(normalised, "propert"), strings.Contains(normalised, "real estate"):
 		return AccProperty
-	case strings.Contains(normalised, "deposit"), strings.Contains(normalised, "wakala"):
+	case isFixedDepositClass(assetClass):
 		return AccFixedDeposits
-	case strings.Contains(normalised, "financ"), strings.Contains(normalised, "murabaha"),
-		strings.Contains(normalised, "ijara"), strings.Contains(normalised, "musharak"):
+	case isPrivateFinancingClass(assetClass):
 		return AccPrivateFinancing
 	case strings.Contains(normalised, "special"), strings.Contains(normalised, "mansa"):
 		return AccSpecialFunds
@@ -115,7 +249,408 @@ func investmentAccount(assetClass string) string {
 	}
 }
 
+// cashAccountFor resolves which of the firm's custody cash accounts a
+// posting belongs on, by the portfolio's own custodian and the posting's
+// currency — the firm's chart keeps one account per combination rather than
+// a single blended cash account.
+func cashAccountFor(custodianName, currency string) (string, error) {
+	custodian := strings.ToLower(strings.TrimSpace(custodianName))
+	ccy := strings.ToUpper(strings.TrimSpace(currency))
+	switch {
+	case strings.Contains(custodian, "absa") && ccy == "KES":
+		return AccCashAbsaKES, nil
+	case strings.Contains(custodian, "absa") && ccy == "USD":
+		return AccCashAbsaUSD, nil
+	case (strings.Contains(custodian, "boa") || strings.Contains(custodian, "bank of africa")) && ccy == "KES":
+		return AccCashBOAKES, nil
+	case (strings.Contains(custodian, "boa") || strings.Contains(custodian, "bank of africa")) && ccy == "USD":
+		return AccCashBOAUSD, nil
+	}
+	label := strings.TrimSpace(custodianName)
+	if label == "" {
+		label = "this portfolio's custodian"
+	}
+	if ccy == "" {
+		ccy = "this currency"
+	}
+	return "", BadRequest(fmt.Sprintf(
+		"No custody cash account is set up for %s in %s. Add one to the chart of accounts, under Cash & Bank — Custody Accounts, first.",
+		label, ccy))
+}
+
+// custodianBankLabel is cashAccountFor's own split read backwards: which
+// bank one of the firm's custody cash accounts belongs to, so the Cash
+// segment's by-custodian view can group the ledger's own accounts the same
+// way a posting was ever routed onto one in the first place. Blank for an
+// account cashAccountFor never resolves to — the house account — which the
+// by-custodian view has no place for either, for the reason given where it
+// is excluded elsewhere (see CashUniverseStatements).
+func custodianBankLabel(accountCode string) string {
+	switch accountCode {
+	case AccCashBOAKES, AccCashBOAUSD:
+		return "Bank of Africa"
+	case AccCashAbsaKES, AccCashAbsaUSD:
+		return "Absa"
+	default:
+		return ""
+	}
+}
+
+// clientFundsAccount finds — or, the first time, provisions — the client's
+// own Client Trust Funds account. The firm's chart keeps one per client
+// rather than a single blended liability, so a new client's first movement
+// is what creates their account, named after them, in the next free code
+// under the group.
+func clientFundsAccount(clientID string) (string, error) {
+	if clientID == "" {
+		return "", BadRequest("A client is required to resolve its trust funds account")
+	}
+
+	var existing models.LedgerAccount
+	err := DB.Where("parent_code = ? AND client_id = ?", AccClientTrustFundsGroup, clientID).
+		First(&existing).Error
+	if err == nil {
+		return existing.Code, nil
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", err
+	}
+
+	profile, err := GetClient(clientID)
+	if err != nil {
+		return "", err
+	}
+	name := clientDisplayName(*profile)
+
+	code, err := nextAccountCode(AccClientTrustFundsGroup)
+	if err != nil {
+		return "", err
+	}
+
+	account := models.LedgerAccount{
+		Code: code, Name: "Client Trust Funds — " + name, Type: models.AccountLiability,
+		Level: models.AccountLevelAccount, ParentCode: AccClientTrustFundsGroup,
+		NormalBalance: models.NormalBalanceCredit, Statement: models.StatementBalanceSheet,
+		Currency: "MULTI", ClientID: &clientID, IsActive: true, CreatedAt: time.Now(),
+	}
+	if err := DB.Create(&account).Error; err != nil {
+		return "", err
+	}
+	return account.Code, nil
+}
+
+// nextAccountCode allocates the next free code under a Group — ten past
+// whichever of its children's codes is highest, or ten past the group's own
+// code if it has none yet. Matches the step the firm's own chart already
+// uses between siblings (2110, 2120, ...).
+func nextAccountCode(parentCode string) (string, error) {
+	var children []models.LedgerAccount
+	if err := DB.Where("parent_code = ?", parentCode).Find(&children).Error; err != nil {
+		return "", err
+	}
+	highest, err := strconv.Atoi(parentCode)
+	if err != nil {
+		return "", fmt.Errorf("parent code %q is not numeric: %w", parentCode, err)
+	}
+	for _, child := range children {
+		if n, err := strconv.Atoi(child.Code); err == nil && n > highest {
+			highest = n
+		}
+	}
+	return strconv.Itoa(highest + 10), nil
+}
+
 /* ---- Chart of accounts ---- */
+
+// chartOfAccountsSeed is the firm's own chart, from its Chart of Accounts
+// workbook, laid down exactly as the workbook states it — 70 rows, Class
+// down to Group down to Account, with the normal balance and statement the
+// workbook gives each one. Two accounts the workbook names explicitly,
+// Client Trust Funds for Rayan and for Taaj (2110, 2120), are deliberately
+// left out here: clientFundsAccount provisions those — and every client
+// after them — the first time a real movement needs one, named off the
+// client's own record rather than typed in twice.
+var chartOfAccountsSeed = []models.LedgerAccount{
+	{Code: "1000", Name: "ASSETS", Level: "CLASS", ParentCode: "", Type: models.AccountAsset, NormalBalance: "DR", Statement: "BS", Notes: ""},
+	{Code: "1100", Name: "Cash & Bank — Custody Accounts", Level: "GROUP", ParentCode: "1000", Type: models.AccountAsset, NormalBalance: "DR", Statement: "BS", Notes: ""},
+	{Code: "1110", Name: "BOA Custody Account — KES", Level: "ACCOUNT", ParentCode: "1100", Type: models.AccountAsset, NormalBalance: "DR", Statement: "BS", Notes: ""},
+	{Code: "1120", Name: "BOA Custody Account — USD", Level: "ACCOUNT", ParentCode: "1100", Type: models.AccountAsset, NormalBalance: "DR", Statement: "BS", Notes: ""},
+	{Code: "1130", Name: "Absa Custody Account — KES (CR0012A)", Level: "ACCOUNT", ParentCode: "1100", Type: models.AccountAsset, NormalBalance: "DR", Statement: "BS", Notes: ""},
+	{Code: "1140", Name: "Absa Custody Account — USD (CR0012A)", Level: "ACCOUNT", ParentCode: "1100", Type: models.AccountAsset, NormalBalance: "DR", Statement: "BS", Notes: "Profit received (net of WHT at source) is credited here monthly"},
+	{Code: "1190", Name: "Cash — SIBK Office Account", Level: "ACCOUNT", ParentCode: "1100", Type: models.AccountAsset, NormalBalance: "DR", Statement: "BS", Notes: "Receives SIBK profit-share transferred out of custody"},
+	{Code: "1200", Name: "Investments", Level: "GROUP", ParentCode: "1000", Type: models.AccountAsset, NormalBalance: "DR", Statement: "BS", Notes: ""},
+	{Code: "1210", Name: "Wakala Fixed Deposit — BOA", Level: "ACCOUNT", ParentCode: "1200", Type: models.AccountAsset, NormalBalance: "DR", Statement: "BS", Notes: "One account per placement bank"},
+	{Code: "1220", Name: "Wakala Fixed Deposit — Absa", Level: "ACCOUNT", ParentCode: "1200", Type: models.AccountAsset, NormalBalance: "DR", Statement: "BS", Notes: "One account per placement bank"},
+	{Code: "1230", Name: "Sukuk Investments", Level: "ACCOUNT", ParentCode: "1200", Type: models.AccountAsset, NormalBalance: "DR", Statement: "BS", Notes: "One account per placement bank"},
+	{Code: "1240", Name: "Unit Trust (Special Fund) Investments", Level: "ACCOUNT", ParentCode: "1200", Type: models.AccountAsset, NormalBalance: "DR", Statement: "BS", Notes: "One account per placement bank"},
+	{Code: "1250", Name: "Private Financing Receivable", Level: "ACCOUNT", ParentCode: "1200", Type: models.AccountAsset, NormalBalance: "DR", Statement: "BS", Notes: "One account per placement bank"},
+	{Code: "1260", Name: "Investment Property", Level: "ACCOUNT", ParentCode: "1200", Type: models.AccountAsset, NormalBalance: "DR", Statement: "BS", Notes: "One account per placement bank"},
+	{Code: "1300", Name: "Receivables & Other Assets", Level: "GROUP", ParentCode: "1000", Type: models.AccountAsset, NormalBalance: "DR", Statement: "BS", Notes: ""},
+	{Code: "1310", Name: "Accrued Income", Level: "ACCOUNT", ParentCode: "1300", Type: models.AccountAsset, NormalBalance: "DR", Statement: "BS", Notes: "Profit accrued, net of WHT at source, not yet received"},
+	{Code: "1320", Name: "Accounts Receivable", Level: "ACCOUNT", ParentCode: "1300", Type: models.AccountAsset, NormalBalance: "DR", Statement: "BS", Notes: ""},
+	{Code: "1330", Name: "Rent Receivable", Level: "ACCOUNT", ParentCode: "1300", Type: models.AccountAsset, NormalBalance: "DR", Statement: "BS", Notes: "New"},
+	{Code: "1390", Name: "Suspense Account", Level: "ACCOUNT", ParentCode: "1300", Type: models.AccountAsset, NormalBalance: "DR", Statement: "BS", Notes: "Must clear to zero at month-end"},
+	{Code: "2000", Name: "LIABILITIES", Level: "CLASS", ParentCode: "", Type: models.AccountLiability, NormalBalance: "CR", Statement: "BS", Notes: ""},
+	{Code: "2100", Name: "Client Trust Funds", Level: "GROUP", ParentCode: "2000", Type: models.AccountLiability, NormalBalance: "CR", Statement: "BS", Notes: "One account per client — provisioned automatically on a client's first movement"},
+	{Code: "2200", Name: "Client Profits", Level: "GROUP", ParentCode: "2000", Type: models.AccountLiability, NormalBalance: "CR", Statement: "BS", Notes: ""},
+	{Code: "2210", Name: "Accrued Profits — Rayan", Level: "ACCOUNT", ParentCode: "2200", Type: models.AccountLiability, NormalBalance: "CR", Statement: "BS", Notes: "Workbook holds one combined Accrued Profits line; split per client"},
+	{Code: "2220", Name: "Accrued Profits — Taaj", Level: "ACCOUNT", ParentCode: "2200", Type: models.AccountLiability, NormalBalance: "CR", Statement: "BS", Notes: ""},
+	{Code: "2230", Name: "Client Control A/C — Rayan", Level: "ACCOUNT", ParentCode: "2200", Type: models.AccountLiability, NormalBalance: "CR", Statement: "BS", Notes: ""},
+	{Code: "2240", Name: "Client Control A/C — Taaj", Level: "ACCOUNT", ParentCode: "2200", Type: models.AccountLiability, NormalBalance: "CR", Statement: "BS", Notes: ""},
+	{Code: "2300", Name: "Payables & Accruals", Level: "GROUP", ParentCode: "2000", Type: models.AccountLiability, NormalBalance: "CR", Statement: "BS", Notes: ""},
+	{Code: "2310", Name: "Accounts Payable", Level: "ACCOUNT", ParentCode: "2300", Type: models.AccountLiability, NormalBalance: "CR", Statement: "BS", Notes: ""},
+	{Code: "2320", Name: "Fund Management Fee Payable — SIBK", Level: "ACCOUNT", ParentCode: "2300", Type: models.AccountLiability, NormalBalance: "CR", Statement: "BS", Notes: "Cleared when SIBK profit-share is transferred to SIBK Office account"},
+	{Code: "2330", Name: "Custody Fee Payable", Level: "ACCOUNT", ParentCode: "2300", Type: models.AccountLiability, NormalBalance: "CR", Statement: "BS", Notes: "Paid from custody cash"},
+	{Code: "2360", Name: "Final Withholding Tax Payable — KRA", Level: "ACCOUNT", ParentCode: "2300", Type: models.AccountLiability, NormalBalance: "CR", Statement: "BS", Notes: "Second WHT deduction, remitted from custody cash"},
+	{Code: "2370", Name: "Rent Deposits — Salaam Building", Level: "ACCOUNT", ParentCode: "2300", Type: models.AccountLiability, NormalBalance: "CR", Statement: "BS", Notes: ""},
+	{Code: "3000", Name: "EQUITY", Level: "CLASS", ParentCode: "", Type: models.AccountEquity, NormalBalance: "CR", Statement: "BS", Notes: ""},
+	{Code: "3100", Name: "Fund Equity", Level: "GROUP", ParentCode: "3000", Type: models.AccountEquity, NormalBalance: "CR", Statement: "BS", Notes: ""},
+	{Code: "3110", Name: "Retained Earnings", Level: "ACCOUNT", ParentCode: "3100", Type: models.AccountEquity, NormalBalance: "CR", Statement: "BS", Notes: ""},
+	{Code: "3120", Name: "Current Year Net Income", Level: "ACCOUNT", ParentCode: "3100", Type: models.AccountEquity, NormalBalance: "CR", Statement: "BS", Notes: "Closed from income and expense accounts"},
+	{Code: "3130", Name: "Profit Distributions to Clients (Drawings)", Level: "ACCOUNT", ParentCode: "3100", Type: models.AccountEquity, NormalBalance: "DR", Statement: "BS", Notes: "Withdrawals paid from custody cash"},
+	{Code: "4000", Name: "INCOME", Level: "CLASS", ParentCode: "", Type: models.AccountIncome, NormalBalance: "CR", Statement: "IS", Notes: ""},
+	{Code: "4100", Name: "Investment Income", Level: "GROUP", ParentCode: "4000", Type: models.AccountIncome, NormalBalance: "CR", Statement: "IS", Notes: ""},
+	{Code: "4110", Name: "Wakala Fixed Deposit Income", Level: "ACCOUNT", ParentCode: "4100", Type: models.AccountIncome, NormalBalance: "CR", Statement: "IS", Notes: "Gross monthly profit"},
+	{Code: "4120", Name: "Private Financing Income", Level: "ACCOUNT", ParentCode: "4100", Type: models.AccountIncome, NormalBalance: "CR", Statement: "IS", Notes: ""},
+	{Code: "4130", Name: "Rental Income", Level: "ACCOUNT", ParentCode: "4100", Type: models.AccountIncome, NormalBalance: "CR", Statement: "IS", Notes: ""},
+	{Code: "4140", Name: "Sukuk Bond Income", Level: "ACCOUNT", ParentCode: "4100", Type: models.AccountIncome, NormalBalance: "CR", Statement: "IS", Notes: ""},
+	{Code: "4150", Name: "Unit Trust (Special Fund) Income", Level: "ACCOUNT", ParentCode: "4100", Type: models.AccountIncome, NormalBalance: "CR", Statement: "IS", Notes: ""},
+	{Code: "4200", Name: "Other Income", Level: "GROUP", ParentCode: "4000", Type: models.AccountIncome, NormalBalance: "CR", Statement: "IS", Notes: ""},
+	{Code: "4210", Name: "Foreign Exchange Gain", Level: "ACCOUNT", ParentCode: "4200", Type: models.AccountIncome, NormalBalance: "CR", Statement: "IS", Notes: "New — workbook converts KES to USD at 129"},
+	{Code: "4220", Name: "Other Income", Level: "ACCOUNT", ParentCode: "4200", Type: models.AccountIncome, NormalBalance: "CR", Statement: "IS", Notes: ""},
+	{Code: "4800", Name: "SIBK Fee Income (SIBK books)", Level: "GROUP", ParentCode: "4000", Type: models.AccountIncome, NormalBalance: "CR", Statement: "IS", Notes: ""},
+	{Code: "4810", Name: "Wakala Fixed Deposit Management fee", Level: "ACCOUNT", ParentCode: "4800", Type: models.AccountIncome, NormalBalance: "CR", Statement: "IS", Notes: "Mirror of 5110 in SIBK books"},
+	{Code: "4820", Name: "Private Financing Management fees", Level: "ACCOUNT", ParentCode: "4800", Type: models.AccountIncome, NormalBalance: "CR", Statement: "IS", Notes: "Mirror of 5120 in SIBK books"},
+	{Code: "4830", Name: "Rental Management fee", Level: "ACCOUNT", ParentCode: "4800", Type: models.AccountIncome, NormalBalance: "CR", Statement: "IS", Notes: "Mirror of 5130 in SIBK books"},
+	{Code: "4840", Name: "Sukuk Bond Management fee", Level: "ACCOUNT", ParentCode: "4800", Type: models.AccountIncome, NormalBalance: "CR", Statement: "IS", Notes: "Mirror of 5140 in SIBK books"},
+	{Code: "4850", Name: "Unit Trust (Special Fund) Management fee", Level: "ACCOUNT", ParentCode: "4800", Type: models.AccountIncome, NormalBalance: "CR", Statement: "IS", Notes: "Mirror of 5150 in SIBK books"},
+	{Code: "5000", Name: "EXPENSES", Level: "CLASS", ParentCode: "", Type: models.AccountExpense, NormalBalance: "DR", Statement: "IS", Notes: ""},
+	{Code: "5100", Name: "Fund Management Costs", Level: "GROUP", ParentCode: "5000", Type: models.AccountExpense, NormalBalance: "DR", Statement: "IS", Notes: ""},
+	{Code: "5110", Name: "Wakala Fixed Deposit management fee", Level: "ACCOUNT", ParentCode: "5100", Type: models.AccountExpense, NormalBalance: "DR", Statement: "IS", Notes: "SIBK profit-share"},
+	{Code: "5120", Name: "Private Financing management fees", Level: "ACCOUNT", ParentCode: "5100", Type: models.AccountExpense, NormalBalance: "DR", Statement: "IS", Notes: ""},
+	{Code: "5130", Name: "Rental management fee", Level: "ACCOUNT", ParentCode: "5100", Type: models.AccountExpense, NormalBalance: "DR", Statement: "IS", Notes: ""},
+	{Code: "5140", Name: "Sukuk Bond fee", Level: "ACCOUNT", ParentCode: "5100", Type: models.AccountExpense, NormalBalance: "DR", Statement: "IS", Notes: ""},
+	{Code: "5150", Name: "Unit Trust (Special Fund) fee", Level: "ACCOUNT", ParentCode: "5100", Type: models.AccountExpense, NormalBalance: "DR", Statement: "IS", Notes: ""},
+	{Code: "5200", Name: "Tax & Custody Charges", Level: "GROUP", ParentCode: "5000", Type: models.AccountExpense, NormalBalance: "DR", Statement: "IS", Notes: ""},
+	{Code: "5210", Name: "Withholding Tax — at Source", Level: "ACCOUNT", ParentCode: "5200", Type: models.AccountExpense, NormalBalance: "DR", Statement: "IS", Notes: "First WHT deduction on monthly gross profit"},
+	{Code: "5220", Name: "Withholding Tax — Final", Level: "ACCOUNT", ParentCode: "5200", Type: models.AccountExpense, NormalBalance: "DR", Statement: "IS", Notes: "Second WHT deduction on monthly gross profit"},
+	{Code: "5230", Name: "Custody Fee", Level: "ACCOUNT", ParentCode: "5200", Type: models.AccountExpense, NormalBalance: "DR", Statement: "IS", Notes: ""},
+	{Code: "5300", Name: "Other Expenses", Level: "GROUP", ParentCode: "5000", Type: models.AccountExpense, NormalBalance: "DR", Statement: "IS", Notes: ""},
+	{Code: "5310", Name: "Other Expenses", Level: "ACCOUNT", ParentCode: "5300", Type: models.AccountExpense, NormalBalance: "DR", Statement: "IS", Notes: ""},
+	{Code: "5320", Name: "Foreign Exchange Loss", Level: "ACCOUNT", ParentCode: "5300", Type: models.AccountExpense, NormalBalance: "DR", Statement: "IS", Notes: "New"},
+	{Code: "5330", Name: "Bank Charges", Level: "ACCOUNT", ParentCode: "5300", Type: models.AccountExpense, NormalBalance: "DR", Statement: "IS", Notes: "New"},
+	{Code: "5340", Name: "Private Financing Write-off", Level: "ACCOUNT", ParentCode: "5300", Type: models.AccountExpense, NormalBalance: "DR", Statement: "IS", Notes: "Facility principal charged off as irrecoverable; clears 1250"},
+}
+
+// EnsureChartOfAccountsSeeded lays the firm's own chart down the first time
+// — never touching a code that already exists, so a deployment the risk
+// desk or finance has already customised is left exactly as they made it.
+func EnsureChartOfAccountsSeeded() {
+	for _, account := range chartOfAccountsSeed {
+		var existing models.LedgerAccount
+		err := DB.Where("code = ?", account.Code).First(&existing).Error
+		if err == nil {
+			continue
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			slog.Error("Could not check whether a chart-of-accounts code already exists",
+				"code", account.Code, "error", err)
+			continue
+		}
+		account.IsActive = true
+		account.Currency = "MULTI"
+		account.CreatedAt = time.Now()
+		if err := DB.Create(&account).Error; err != nil {
+			slog.Error("Could not seed a chart-of-accounts entry", "code", account.Code, "error", err)
+		}
+	}
+}
+
+// renamedCustodyFeeAccounts is the exact old name each account carried while
+// the custody fee was grossed up with excise duty and VAT, mapped to the
+// name chartOfAccountsSeed now carries now that neither is calculated —
+// see RenameCustodyFeeAccountsOffVATAndExcise.
+var renamedCustodyFeeAccounts = map[string]string{
+	"2330": "Custody Fee Payable + VAT & Excise duty on custody fee",
+	"5230": "Custody Fee + VAT and Excise duty on custody",
+}
+
+// RenameCustodyFeeAccountsOffVATAndExcise relabels the two custody fee
+// accounts on a deployment seeded before excise duty and VAT were removed
+// from the fixed deposit schedule. EnsureChartOfAccountsSeeded never touches
+// a code that already exists, so those accounts kept their old, now
+// inaccurate names ("... + VAT & Excise duty ...") until this runs.
+//
+// Guarded by the exact old name, so it touches nothing finance has already
+// renamed by hand through the Chart of Accounts screen — a rename found
+// neither old nor new is left alone rather than overwritten, and the
+// function is a no-op every boot after the first.
+func RenameCustodyFeeAccountsOffVATAndExcise() {
+	for code, oldName := range renamedCustodyFeeAccounts {
+		newName := ""
+		for _, account := range chartOfAccountsSeed {
+			if account.Code == code {
+				newName = account.Name
+				break
+			}
+		}
+		if newName == "" {
+			continue
+		}
+		if err := DB.Model(&models.LedgerAccount{}).
+			Where("code = ? AND name = ?", code, oldName).
+			Update("name", newName).Error; err != nil {
+			slog.Error("Could not rename a custody fee account off VAT and excise",
+				"code", code, "error", err)
+		}
+	}
+}
+
+// MigrateLegacyFlatChartOfAccounts carries history posted under the system's
+// old, single blended Cash (1000) and Profit Receivable (1100) accounts —
+// before the firm's own chart existed — onto the firm's real equivalents.
+// Every placement on record when the firm's chart was introduced was Absa,
+// USD, so that is where 1000 lands (1140); 1100 was always the profit
+// clearing account, which is 1310, Accrued Income, in the real chart.
+//
+// Guarded three ways: it only runs while something still points at the old
+// codes, it insists the chart has already been seeded (so there is
+// something to remap onto), and it refuses to guess if any of the legacy
+// history is not the single case it knows how to carry forward — a currency
+// other than USD — leaving it for a manual look rather than mis-filing it.
+func MigrateLegacyFlatChartOfAccounts() {
+	const legacyCash = "1000"
+	const legacyProfitReceivable = "1100"
+	const newCash = "1140"
+	const newAccruedIncome = AccAccruedIncome
+
+	var legacyCount int64
+	if err := DB.Model(&models.Transaction{}).
+		Where("debit_account IN ? OR credit_account IN ?",
+			[]string{legacyCash, legacyProfitReceivable}, []string{legacyCash, legacyProfitReceivable}).
+		Count(&legacyCount).Error; err != nil {
+		slog.Error("Could not check for legacy chart-of-accounts history to migrate", "error", err)
+		return
+	}
+
+	// Nothing was ever posted under either code — ClearSupersededLegacyChartOfAccounts
+	// already dropped any leftover row before the chart below was seeded, so
+	// there is nothing here to carry forward.
+	if legacyCount == 0 {
+		return
+	}
+
+	for _, code := range []string{newCash, newAccruedIncome} {
+		var count int64
+		if err := DB.Model(&models.LedgerAccount{}).Where("code = ?", code).Count(&count).Error; err != nil {
+			slog.Error("Could not check the chart of accounts before migrating legacy history", "error", err)
+			return
+		}
+		if count == 0 {
+			slog.Error("Legacy chart-of-accounts history is waiting on the firm's own chart being seeded first",
+				"missing_code", code)
+			return
+		}
+	}
+
+	var offCurrency int64
+	if err := DB.Model(&models.Transaction{}).
+		Where("(debit_account = ? OR credit_account = ?) AND currency <> ?", legacyCash, legacyCash, "USD").
+		Count(&offCurrency).Error; err != nil {
+		slog.Error("Could not check the currency of legacy chart-of-accounts history", "error", err)
+		return
+	}
+	if offCurrency > 0 {
+		slog.Error("Legacy cash history is not all USD — skipping the automatic migration; it needs a manual look",
+			"non_usd_transactions", offCurrency)
+		return
+	}
+
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		for _, move := range []struct{ from, to string }{{legacyCash, newCash}, {legacyProfitReceivable, newAccruedIncome}} {
+			if err := tx.Model(&models.Transaction{}).Where("debit_account = ?", move.from).
+				Update("debit_account", move.to).Error; err != nil {
+				return err
+			}
+			if err := tx.Model(&models.Transaction{}).Where("credit_account = ?", move.from).
+				Update("credit_account", move.to).Error; err != nil {
+				return err
+			}
+			if err := tx.Model(&models.JournalEntry{}).Where("account_code = ?", move.from).
+				Update("account_code", move.to).Error; err != nil {
+				return err
+			}
+		}
+		// The old blended accounts are superseded now that nothing points at
+		// them — remove them so the chart shows only the real structure.
+		return tx.Where("code IN ?", []string{legacyCash, legacyProfitReceivable}).
+			Delete(&models.LedgerAccount{}).Error
+	})
+	if err != nil {
+		slog.Error("Could not migrate legacy chart-of-accounts history", "error", err)
+		return
+	}
+	slog.Info("Migrated legacy chart-of-accounts history onto the firm's own chart",
+		"cash", newCash, "accrued_income", newAccruedIncome, "transactions", legacyCount)
+}
+
+// legacyFlatChartCodes are every code the system's old, flat chart of
+// accounts used before the firm's own chart existed. Several of them
+// collide with a Class or Group code in the firm's own chart (1000, 1100,
+// 1200, 2100, 2200, 3000, 3100, 4100, 5000) or with a leaf the firm's own
+// chart defines differently (1150, 1210, 1230, 1250), so
+// EnsureChartOfAccountsSeeded would otherwise find the code already taken
+// and skip laying its real definition down. 1000 and 1100 carry one more
+// wrinkle: where either still carries real history, this sweep leaves it
+// alone — the same as it would any other account with history — and
+// MigrateLegacyFlatChartOfAccounts carries that history onto the firm's
+// real accounts instead, freeing the two codes for cmd/main.go's second
+// EnsureChartOfAccountsSeeded call to seed over, in the same boot.
+var legacyFlatChartCodes = []string{
+	"1000", "1100", "1150", "1200", "1210", "1220", "1230", "1240", "1250",
+	"2100", "2200", "3000", "3100", "4000", "4100", "4400", "5000", "5100",
+}
+
+// ClearSupersededLegacyChartOfAccounts removes a leftover account from the
+// old flat chart wherever the firm's own chart now uses that same code for
+// something else — but only one that nothing has ever actually posted
+// against. One a deployment has since posted to is left exactly as it is:
+// that code simply stays unavailable to the firm's own seed until someone
+// resolves it by hand, the same way a hand-customised account always wins
+// over the seed.
+func ClearSupersededLegacyChartOfAccounts() {
+	for _, code := range legacyFlatChartCodes {
+		var account models.LedgerAccount
+		if err := DB.Where("code = ?", code).First(&account).Error; err != nil {
+			continue
+		}
+		// Already a Class or Group heading — either the firm's own chart's
+		// definition already landed here, or something deliberately set it
+		// up that way. Either reading says leave it.
+		if account.Level == models.AccountLevelClass || account.Level == models.AccountLevelGroup {
+			continue
+		}
+
+		var journalCount, txnCount int64
+		if err := DB.Model(&models.JournalEntry{}).Where("account_code = ?", code).Count(&journalCount).Error; err != nil {
+			slog.Error("Could not check a legacy chart-of-accounts entry for history", "code", code, "error", err)
+			continue
+		}
+		if err := DB.Model(&models.Transaction{}).
+			Where("debit_account = ? OR credit_account = ?", code, code).
+			Count(&txnCount).Error; err != nil {
+			slog.Error("Could not check a legacy chart-of-accounts entry for history", "code", code, "error", err)
+			continue
+		}
+		if journalCount > 0 || txnCount > 0 {
+			continue
+		}
+
+		if err := DB.Where("code = ?", code).Delete(&models.LedgerAccount{}).Error; err != nil {
+			slog.Error("Could not clear a superseded legacy chart-of-accounts entry", "code", code, "error", err)
+		}
+	}
+}
 
 func ListLedgerAccounts() ([]models.LedgerAccount, error) {
 	var accounts []models.LedgerAccount
@@ -129,11 +664,16 @@ func ListLedgerAccounts() ([]models.LedgerAccount, error) {
 }
 
 type CreateAccountInput struct {
-	Code      string `json:"code"`
-	Name      string `json:"name"`
-	Type      string `json:"type"`
-	SubLedger string `json:"sub_ledger"`
-	Currency  string `json:"currency"`
+	Code          string `json:"code"`
+	Name          string `json:"name"`
+	Type          string `json:"type"`
+	Level         string `json:"level"`
+	ParentCode    string `json:"parent_code"`
+	NormalBalance string `json:"normal_balance"`
+	Statement     string `json:"statement"`
+	SubLedger     string `json:"sub_ledger"`
+	Currency      string `json:"currency"`
+	Notes         string `json:"notes"`
 }
 
 var validAccountTypes = map[string]bool{
@@ -142,6 +682,87 @@ var validAccountTypes = map[string]bool{
 	models.AccountEquity:    true,
 	models.AccountIncome:    true,
 	models.AccountExpense:   true,
+}
+
+var validAccountLevels = map[string]bool{
+	models.AccountLevelClass:   true,
+	models.AccountLevelGroup:   true,
+	models.AccountLevelAccount: true,
+}
+
+var validNormalBalances = map[string]bool{
+	models.NormalBalanceDebit:  true,
+	models.NormalBalanceCredit: true,
+}
+
+var validStatements = map[string]bool{
+	models.StatementBalanceSheet: true,
+	models.StatementIncome:       true,
+}
+
+// normaliseAccountFields applies every chart-of-accounts default and
+// validity check shared by creating and editing an account: level defaults
+// to a postable Account, a Class carries no parent and nothing else may omit
+// one, and normal balance / statement fall back to what Type would normally
+// imply so a maker is never forced to answer questions the sheet already
+// settles for the common case.
+func normaliseAccountFields(input *CreateAccountInput, accountType string) error {
+	level := strings.ToUpper(strings.TrimSpace(input.Level))
+	if level == "" {
+		level = models.AccountLevelAccount
+	}
+	if !validAccountLevels[level] {
+		return BadRequest("Level must be CLASS, GROUP or ACCOUNT")
+	}
+	input.Level = level
+
+	parent := strings.TrimSpace(input.ParentCode)
+	if level == models.AccountLevelClass {
+		parent = ""
+	} else if parent == "" {
+		return BadRequest("A Group or Account needs a parent code — the heading it sits under")
+	}
+	if parent != "" {
+		var parentAccount models.LedgerAccount
+		if err := DB.Where("code = ?", parent).First(&parentAccount).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return BadRequest("Parent account " + parent + " does not exist")
+			}
+			return err
+		}
+		if parentAccount.Postable() {
+			return BadRequest("Parent account " + parent + " is itself postable and cannot hold child accounts")
+		}
+	}
+	input.ParentCode = parent
+
+	normal := strings.ToUpper(strings.TrimSpace(input.NormalBalance))
+	if normal == "" {
+		if accountType == models.AccountLiability || accountType == models.AccountEquity || accountType == models.AccountIncome {
+			normal = models.NormalBalanceCredit
+		} else {
+			normal = models.NormalBalanceDebit
+		}
+	}
+	if !validNormalBalances[normal] {
+		return BadRequest("Normal balance must be DR or CR")
+	}
+	input.NormalBalance = normal
+
+	statement := strings.ToUpper(strings.TrimSpace(input.Statement))
+	if statement == "" {
+		if accountType == models.AccountIncome || accountType == models.AccountExpense {
+			statement = models.StatementIncome
+		} else {
+			statement = models.StatementBalanceSheet
+		}
+	}
+	if !validStatements[statement] {
+		return BadRequest("Statement must be BS or IS")
+	}
+	input.Statement = statement
+
+	return nil
 }
 
 func CreateLedgerAccount(actor *models.User, input CreateAccountInput) (*models.LedgerAccount, error) {
@@ -156,6 +777,9 @@ func CreateLedgerAccount(actor *models.User, input CreateAccountInput) (*models.
 	accountType := strings.ToUpper(strings.TrimSpace(input.Type))
 	if !validAccountTypes[accountType] {
 		return nil, BadRequest("Account type must be ASSET, LIABILITY, EQUITY, INCOME or EXPENSE")
+	}
+	if err := normaliseAccountFields(&input, accountType); err != nil {
+		return nil, err
 	}
 
 	var existing models.LedgerAccount
@@ -173,13 +797,18 @@ func CreateLedgerAccount(actor *models.User, input CreateAccountInput) (*models.
 	}
 
 	account := models.LedgerAccount{
-		Code:      code,
-		Name:      strings.TrimSpace(input.Name),
-		Type:      accountType,
-		SubLedger: strings.TrimSpace(input.SubLedger),
-		Currency:  currency,
-		IsActive:  true,
-		CreatedAt: time.Now(),
+		Code:          code,
+		Name:          strings.TrimSpace(input.Name),
+		Type:          accountType,
+		Level:         input.Level,
+		ParentCode:    input.ParentCode,
+		NormalBalance: input.NormalBalance,
+		Statement:     input.Statement,
+		SubLedger:     strings.TrimSpace(input.SubLedger),
+		Currency:      currency,
+		Notes:         strings.TrimSpace(input.Notes),
+		IsActive:      true,
+		CreatedAt:     time.Now(),
 	}
 	if err := DB.Create(&account).Error; err != nil {
 		return nil, err
@@ -187,6 +816,165 @@ func CreateLedgerAccount(actor *models.User, input CreateAccountInput) (*models.
 
 	RecordAudit(actor, AuditModuleAccounting, "Created ledger account", account.Code, account.Name)
 	return &account, nil
+}
+
+// UpdateAccountInput edits an account in place. The code is the key every
+// journal entry and posting rule already addresses it by, so it is never
+// part of what can change here — only what the account is called and how it
+// is classified, which carries no history of its own.
+type UpdateAccountInput = CreateAccountInput
+
+// UpdateLedgerAccount is how an account already in use gets fixed — a
+// misleading name, a sub-ledger tag, a currency tag — without the delete and
+// recreate that CreateLedgerAccount's own uniqueness check would refuse
+// outright, and that would orphan every journal entry and transaction
+// already posted against the code regardless. The code itself cannot move.
+func UpdateLedgerAccount(actor *models.User, code string, input UpdateAccountInput) (*models.LedgerAccount, error) {
+	code = strings.TrimSpace(code)
+	if code == "" {
+		return nil, BadRequest("Account code is required")
+	}
+	if strings.TrimSpace(input.Name) == "" {
+		return nil, BadRequest("Account name is required")
+	}
+	accountType := strings.ToUpper(strings.TrimSpace(input.Type))
+	if !validAccountTypes[accountType] {
+		return nil, BadRequest("Account type must be ASSET, LIABILITY, EQUITY, INCOME or EXPENSE")
+	}
+	if err := normaliseAccountFields(&input, accountType); err != nil {
+		return nil, err
+	}
+	// An account cannot become its own ancestor.
+	if input.ParentCode == code {
+		return nil, BadRequest("An account cannot be its own parent")
+	}
+
+	var account models.LedgerAccount
+	if err := DB.Where("code = ?", code).First(&account).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, NotFound("Account not found")
+		}
+		return nil, err
+	}
+
+	currency := strings.ToUpper(strings.TrimSpace(input.Currency))
+	if currency == "" {
+		currency = "MULTI"
+	}
+
+	previousName := account.Name
+	account.Name = strings.TrimSpace(input.Name)
+	account.Type = accountType
+	account.Level = input.Level
+	account.ParentCode = input.ParentCode
+	account.NormalBalance = input.NormalBalance
+	account.Statement = input.Statement
+	account.SubLedger = strings.TrimSpace(input.SubLedger)
+	account.Currency = currency
+	account.Notes = strings.TrimSpace(input.Notes)
+
+	if err := DB.Model(&models.LedgerAccount{}).Where("code = ?", code).
+		Updates(map[string]any{
+			"name":           account.Name,
+			"type":           account.Type,
+			"level":          account.Level,
+			"parent_code":    account.ParentCode,
+			"normal_balance": account.NormalBalance,
+			"statement":      account.Statement,
+			"sub_ledger":     account.SubLedger,
+			"currency":       account.Currency,
+			"notes":          account.Notes,
+		}).Error; err != nil {
+		return nil, err
+	}
+
+	RecordAudit(actor, AuditModuleAccounting, "Updated ledger account", account.Code,
+		fmt.Sprintf("%s -> %s", previousName, account.Name))
+	return &account, nil
+}
+
+// postingRuleAccounts is every static code the posting engine addresses by
+// name — the Acc* constants above, read off postingRules and
+// investmentAccount's own switch rather than restated, so a new posting rule
+// can never silently leave its account deletable. The dynamic ones (Cash,
+// Client Trust Funds) are not constants at all, so they have nothing to list
+// here — DeleteLedgerAccount's own Level check protects their group headings
+// instead, and a client's own trust-funds account is protected the ordinary
+// way, by carrying real history the moment it is provisioned.
+func postingRuleAccounts() map[string]bool {
+	codes := map[string]bool{
+		AccCashBOAKES: true, AccCashBOAUSD: true, AccCashAbsaKES: true,
+		AccCashAbsaUSD: true, AccCashHouse: true,
+		AccAccruedIncome: true, AccReceivables: true,
+		AccSukuk: true, AccProperty: true, AccFixedDeposits: true, AccFixedDepositsBOA: true,
+		AccPrivateFinancing: true, AccSpecialFunds: true, AccOtherInvestments: true,
+		AccPayables: true, AccRetainedEarnings: true, AccRentalIncome: true,
+		// AccOperatingExpenses and AccPropertyExpenses are the same code
+		// (5310, Other Expenses) — one entry covers both.
+		AccFeeIncome: true, AccOperatingExpenses: true,
+	}
+	return codes
+}
+
+// DeleteLedgerAccount removes an account from the chart — but only one that
+// nothing has ever actually used: no journal entry, no transaction captured
+// against it (posted or still pending a checker), and no posting rule the
+// engine addresses by that exact code. An account with history behind it is
+// the trial balance's own record; deleting it would leave a posted entry
+// pointing at nothing. Use IsActive instead to retire one that has been used
+// — this is only for an account set up in error.
+func DeleteLedgerAccount(actor *models.User, code string) error {
+	code = strings.TrimSpace(code)
+	if code == "" {
+		return BadRequest("Account code is required")
+	}
+
+	var account models.LedgerAccount
+	if err := DB.Where("code = ?", code).First(&account).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return NotFound("Account not found")
+		}
+		return err
+	}
+
+	if postingRuleAccounts()[code] {
+		return Conflict("This account is wired into the posting engine itself and cannot be deleted")
+	}
+
+	if !account.Postable() {
+		var childCount int64
+		if err := DB.Model(&models.LedgerAccount{}).Where("parent_code = ?", code).Count(&childCount).Error; err != nil {
+			return err
+		}
+		if childCount > 0 {
+			return Conflict("This is a heading with accounts still under it and cannot be deleted")
+		}
+	}
+
+	var journalCount int64
+	if err := DB.Model(&models.JournalEntry{}).Where("account_code = ?", code).Count(&journalCount).Error; err != nil {
+		return err
+	}
+	if journalCount > 0 {
+		return Conflict("This account already carries posted journal entries and cannot be deleted — deactivate it instead")
+	}
+
+	var txnCount int64
+	if err := DB.Model(&models.Transaction{}).
+		Where("debit_account = ? OR credit_account = ?", code, code).
+		Count(&txnCount).Error; err != nil {
+		return err
+	}
+	if txnCount > 0 {
+		return Conflict("This account is named on a captured transaction and cannot be deleted — deactivate it instead")
+	}
+
+	if err := DB.Where("code = ?", code).Delete(&models.LedgerAccount{}).Error; err != nil {
+		return err
+	}
+
+	RecordAudit(actor, AuditModuleAccounting, "Deleted ledger account", account.Code, account.Name)
+	return nil
 }
 
 /* ---- Transactions ---- */
@@ -316,7 +1104,7 @@ func CreateTransaction(actor *models.User, input CreateTransactionInput) (*model
 	txnType := strings.ToUpper(strings.TrimSpace(input.TxnType))
 	rule, known := postingRules[txnType]
 	if !known {
-		return nil, BadRequest("Transaction type must be one of RECEIPT, INVESTMENT, PROFIT, FEE, WITHDRAWAL, TRANSFER or JOURNAL")
+		return nil, BadRequest("Transaction type must be one of RECEIPT, INVESTMENT, PROFIT, PROFIT_RECEIVED, FEE, WITHDRAWAL, TRANSFER or JOURNAL")
 	}
 	if input.Amount <= 0 {
 		return nil, BadRequest("Amount must be greater than zero")
@@ -376,9 +1164,143 @@ func CreateTransaction(actor *models.User, input CreateTransactionInput) (*model
 
 	RecordAudit(actor, AuditModuleAccounting, "Captured "+strings.ToLower(txnType)+" transaction",
 		transaction.Reference,
-		fmt.Sprintf("%s %s awaiting posting", transaction.Currency, money(transaction.Amount)))
+		fmt.Sprintf("%s %s awaiting posting", transaction.Currency, plainAmount(transaction.Amount)))
 
 	return &transaction, nil
+}
+
+// UpdateTransaction corrects a capture that has not been posted yet.
+//
+// Only while it is pending, and only by the maker who captured it. Once a
+// checker has posted it the entry is in the ledger and the ledger is never
+// rewritten — a posted entry is corrected by reversing it, which leaves both
+// the original and the contra on record. And a capture is the maker's own: a
+// checker who could edit what they are about to approve would be both halves
+// of the separation the posting rule exists to enforce.
+//
+// Everything is re-derived from the input rather than patched field by field,
+// so an edit that changes the type or the portfolio cannot leave the accounts
+// or the counter-portfolio of the old one behind.
+func UpdateTransaction(actor *models.User, transactionID string, input CreateTransactionInput) (*models.Transaction, error) {
+	existing, err := loadTransaction(transactionID)
+	if err != nil {
+		return nil, err
+	}
+
+	switch existing.Status {
+	case models.TxnPosted:
+		return nil, Conflict("This transaction has been posted to the ledger. Reverse it instead; a posted entry is never edited.")
+	case models.TxnReversed:
+		return nil, Conflict("This transaction has been reversed, so it can no longer be edited")
+	}
+	if existing.MakerID != actor.ID {
+		return nil, Forbidden("Only whoever captured this transaction can edit it")
+	}
+
+	txnType := strings.ToUpper(strings.TrimSpace(input.TxnType))
+	rule, known := postingRules[txnType]
+	if !known {
+		return nil, BadRequest("Transaction type must be one of RECEIPT, INVESTMENT, PROFIT, PROFIT_RECEIVED, FEE, WITHDRAWAL, TRANSFER or JOURNAL")
+	}
+	if input.Amount <= 0 {
+		return nil, BadRequest("Amount must be greater than zero")
+	}
+
+	txnDate, err := requiredDate(input.TxnDate)
+	if err != nil {
+		return nil, err
+	}
+
+	fxRate := input.FXRate
+	if fxRate == 0 {
+		fxRate = 1
+	}
+	if fxRate < 0 {
+		return nil, BadRequest("FX rate cannot be negative")
+	}
+
+	currency := strings.ToUpper(strings.TrimSpace(input.Currency))
+	if currency == "" {
+		currency = baseCurrency
+	}
+
+	updated := models.Transaction{
+		ID:          existing.ID,
+		TxnType:     txnType,
+		TxnDate:     txnDate,
+		Currency:    currency,
+		Amount:      input.Amount,
+		FXRate:      fxRate,
+		BaseAmount:  round2(input.Amount * fxRate),
+		Narration:   strings.TrimSpace(input.Narration),
+		DocumentURL: strings.TrimSpace(input.DocumentURL),
+		Status:      models.TxnPending,
+		MakerID:     existing.MakerID,
+		CreatedAt:   existing.CreatedAt,
+	}
+
+	if err := attachPortfolio(&updated, txnType, input); err != nil {
+		return nil, err
+	}
+	if err := attachOrder(&updated, input.OrderID); err != nil {
+		return nil, err
+	}
+	if err := resolveAccounts(&updated, txnType, rule, input); err != nil {
+		return nil, err
+	}
+
+	// The reference is what the capture is known by; a blank one on the way
+	// in keeps the reference it already carries rather than minting another.
+	updated.Reference = strings.TrimSpace(input.Reference)
+	if updated.Reference == "" {
+		updated.Reference = existing.Reference
+	}
+
+	if err := DB.Save(&updated).Error; err != nil {
+		return nil, err
+	}
+
+	RecordAudit(actor, AuditModuleAccounting, "Edited pending transaction", updated.Reference,
+		fmt.Sprintf("Was %s %s Dr %s / Cr %s; now %s %s Dr %s / Cr %s",
+			existing.Currency, plainAmount(existing.Amount), existing.DebitAccount, existing.CreditAccount,
+			updated.Currency, plainAmount(updated.Amount), updated.DebitAccount, updated.CreditAccount))
+
+	return &updated, nil
+}
+
+// DeleteTransaction discards a capture that was raised in error.
+//
+// The same two gates as editing, for the same reasons: only while pending,
+// and only by the maker who raised it. A pending capture has no journal
+// entries behind it — those are written when a checker posts — so discarding
+// one leaves nothing stranded in the ledger. A posted entry is reversed
+// instead, which keeps both the original and the contra on record.
+func DeleteTransaction(actor *models.User, transactionID string) error {
+	transaction, err := loadTransaction(transactionID)
+	if err != nil {
+		return err
+	}
+
+	switch transaction.Status {
+	case models.TxnPosted:
+		return Conflict("This transaction has been posted to the ledger. Reverse it instead; a posted entry is never deleted.")
+	case models.TxnReversed:
+		return Conflict("This transaction has been reversed, so there is nothing left to delete")
+	}
+	if transaction.MakerID != actor.ID {
+		return Forbidden("Only whoever captured this transaction can delete it")
+	}
+
+	if err := DB.Delete(&models.Transaction{}, "id = ?", transaction.ID).Error; err != nil {
+		return err
+	}
+
+	RecordAudit(actor, AuditModuleAccounting, "Deleted pending transaction", transaction.Reference,
+		fmt.Sprintf("%s %s Dr %s / Cr %s, discarded before posting",
+			transaction.Currency, plainAmount(transaction.Amount),
+			transaction.DebitAccount, transaction.CreditAccount))
+
+	return nil
 }
 
 // attachPortfolio resolves the portfolio a movement belongs to and, through it,
@@ -437,9 +1359,11 @@ func attachOrder(transaction *models.Transaction, orderID string) error {
 	return nil
 }
 
-// resolveAccounts settles the debit and credit sides. A journal names both; an
-// investment's debit comes from the asset class; everything else is fixed by
-// its posting rule.
+// resolveAccounts settles the debit and credit sides. A journal names both;
+// an investment's debit comes from the asset class (and, for a Wakala Fixed
+// Deposit, the placement bank); Cash and Client Trust Funds resolve
+// dynamically by custodian/currency and by client; everything else is fixed
+// by its posting rule.
 func resolveAccounts(transaction *models.Transaction, txnType string, rule postingRule, input CreateTransactionInput) error {
 	debit, credit := rule.Debit, rule.Credit
 
@@ -453,13 +1377,64 @@ func resolveAccounts(transaction *models.Transaction, txnType string, rule posti
 
 	if txnType == models.TxnTypeInvestment && debit == "" {
 		debit = investmentAccount(input.AssetClass)
+		if isFixedDepositClass(input.AssetClass) && transaction.PortfolioID != nil {
+			if portfolio, perr := GetPortfolio(*transaction.PortfolioID); perr == nil &&
+				strings.Contains(strings.ToLower(portfolio.Custodian), "boa") {
+				debit = AccFixedDepositsBOA
+			}
+		}
 		if override := strings.TrimSpace(input.DebitAccount); override != "" {
 			debit = override
 		}
 	}
 
+	if debit == dynamicCashSentinel || credit == dynamicCashSentinel {
+		if transaction.PortfolioID == nil {
+			return BadRequest("A portfolio is required to resolve which custody cash account this posts to")
+		}
+		portfolio, err := GetPortfolio(*transaction.PortfolioID)
+		if err != nil {
+			return err
+		}
+		cashCode, err := cashAccountFor(portfolio.Custodian, transaction.Currency)
+		if err != nil {
+			return err
+		}
+		if debit == dynamicCashSentinel {
+			debit = cashCode
+		}
+		if credit == dynamicCashSentinel {
+			credit = cashCode
+		}
+	}
+
+	if debit == dynamicClientFundsSentinel {
+		code, err := clientFundsAccount(stringValue(transaction.ClientID))
+		if err != nil {
+			return err
+		}
+		debit = code
+	}
+	if credit == dynamicClientFundsSentinel {
+		// The receiving side of a transfer belongs to whichever client the
+		// counter-portfolio is for — not necessarily the one making it.
+		creditClientID := stringValue(transaction.ClientID)
+		if txnType == models.TxnTypeTransfer {
+			counter, err := GetPortfolio(stringValue(transaction.CounterPortfolioID))
+			if err != nil {
+				return err
+			}
+			creditClientID = counter.ClientID
+		}
+		code, err := clientFundsAccount(creditClientID)
+		if err != nil {
+			return err
+		}
+		credit = code
+	}
+
 	// A transfer is the one movement that legitimately posts an account
-	// against itself: both portfolios sit in the same client-money liability.
+	// against itself — when both portfolios belong to the same client.
 	if debit == credit && txnType != models.TxnTypeTransfer {
 		return BadRequest("The debit and credit accounts must differ")
 	}
@@ -476,15 +1451,27 @@ func resolveAccounts(transaction *models.Transaction, txnType string, rule posti
 	return nil
 }
 
-func requireAccount(code string) error {
-	var count int64
-	if err := DB.Model(&models.LedgerAccount{}).
-		Where("code = ? AND is_active = ?", code, true).Count(&count).Error; err != nil {
-		return err
+// stringValue reads a nullable string field, empty where it is nil.
+func stringValue(value *string) string {
+	if value == nil {
+		return ""
 	}
-	if count == 0 {
+	return *value
+}
+
+func requireAccount(code string) error {
+	var account models.LedgerAccount
+	err := DB.Where("code = ? AND is_active = ?", code, true).First(&account).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return BadRequest("Ledger account " + code +
 			" is not set up. Add it to the chart of accounts before posting.")
+	}
+	if err != nil {
+		return err
+	}
+	if !account.Postable() {
+		return BadRequest("Ledger account " + code +
+			" is a heading (" + account.Level + ") in the chart of accounts, not a postable account.")
 	}
 	return nil
 }
@@ -527,7 +1514,7 @@ func PostTransaction(actor *models.User, transactionID string) (*models.Transact
 
 	RecordAudit(actor, AuditModuleAccounting, "Posted journal entry", transaction.Reference,
 		fmt.Sprintf("Dr %s / Cr %s %s %s",
-			transaction.DebitAccount, transaction.CreditAccount, baseCurrency, money(transaction.BaseAmount)))
+			transaction.DebitAccount, transaction.CreditAccount, baseCurrency, plainAmount(transaction.BaseAmount)))
 
 	return transaction, nil
 }
@@ -540,6 +1527,25 @@ func ReverseTransaction(actor *models.User, transactionID, reason string) (*mode
 		return nil, err
 	}
 
+	var reversal *models.Transaction
+	err = DB.Transaction(func(tx *gorm.DB) error {
+		reversal, err = reverseTransactionTx(tx, actor, original, reason)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	RecordAudit(actor, AuditModuleAccounting, "Reversed transaction", original.Reference, reversal.Narration)
+	return reversal, nil
+}
+
+// reverseTransactionTx is ReverseTransaction's write, run inside a caller's
+// own transaction rather than opening one of its own — so ReverseRollover
+// can back out every leg a rollover posted and restore the matured
+// placement's status in one all-or-nothing commit, rather than leaving a
+// ledger half-reversed if a later step in the undo fails.
+func reverseTransactionTx(tx *gorm.DB, actor *models.User, original *models.Transaction, reason string) (*models.Transaction, error) {
 	if original.Status != models.TxnPosted {
 		return nil, Conflict("Only a posted transaction can be reversed")
 	}
@@ -548,7 +1554,7 @@ func ReverseTransaction(actor *models.User, transactionID, reason string) (*mode
 	}
 
 	var alreadyReversed int64
-	if err := DB.Model(&models.Transaction{}).
+	if err := tx.Model(&models.Transaction{}).
 		Where("reversal_of_id = ?", original.ID).Count(&alreadyReversed).Error; err != nil {
 		return nil, err
 	}
@@ -562,7 +1568,7 @@ func ReverseTransaction(actor *models.User, transactionID, reason string) (*mode
 	}
 
 	now := time.Now()
-	reversal := models.Transaction{
+	reversal := &models.Transaction{
 		ID:                 uuid.NewString(),
 		Reference:          "REV-" + original.Reference,
 		TxnType:            original.TxnType,
@@ -587,24 +1593,19 @@ func ReverseTransaction(actor *models.User, transactionID, reason string) (*mode
 		CreatedAt:     now,
 	}
 
-	err = DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Create(&reversal).Error; err != nil {
-			return err
-		}
-		if err := writeJournalPair(tx, &reversal, narrative); err != nil {
-			return err
-		}
-		// The original keeps its journal entries and is marked REVERSED, so the
-		// funds ledger and statements stop counting it while the history stands.
-		return tx.Model(&models.Transaction{}).Where("id = ?", original.ID).
-			Update("status", models.TxnReversed).Error
-	})
-	if err != nil {
+	if err := tx.Create(reversal).Error; err != nil {
 		return nil, err
 	}
-
-	RecordAudit(actor, AuditModuleAccounting, "Reversed transaction", original.Reference, narrative)
-	return &reversal, nil
+	if err := writeJournalPair(tx, reversal, narrative); err != nil {
+		return nil, err
+	}
+	// The original keeps its journal entries and is marked REVERSED, so the
+	// funds ledger and statements stop counting it while the history stands.
+	if err := tx.Model(&models.Transaction{}).Where("id = ?", original.ID).
+		Update("status", models.TxnReversed).Error; err != nil {
+		return nil, err
+	}
+	return reversal, nil
 }
 
 // writeJournalPair writes the debit and credit legs of one posted transaction.
@@ -649,6 +1650,173 @@ func writeJournalPair(tx *gorm.DB, transaction *models.Transaction, narrative st
 	return tx.Create(&legs).Error
 }
 
+// recordProfitReceivedJournal posts the cash leg of a placement's profit
+// straight to the ledger — custody receiving what was actually paid out,
+// against the receivable recognised when the profit was earned — the same
+// way recordBillingJournal posts a billing event: the placement's own
+// liquidation or rollover, which already needed its own permission, is the
+// control, so this does not wait on a separate checker either.
+//
+// A zero or negative amount posts nothing and is not an error: a placement
+// that earned no profit over its term, or one liquidated before accruing
+// any, has nothing to receive.
+func recordProfitReceivedJournal(tx *gorm.DB, actorID int64, portfolioID, clientID, orderID, date string,
+	amount float64, currency, narration string) error {
+	if amount <= 0 {
+		return nil
+	}
+
+	fxRate := 1.0
+	currency = strings.ToUpper(strings.TrimSpace(currency))
+	if currency == "" {
+		currency = baseCurrency
+	} else if currency != baseCurrency {
+		rate, err := holdingExchangeRate(currency, date)
+		if err != nil {
+			return err
+		}
+		fxRate = rate
+	}
+
+	portfolio, err := GetPortfolio(portfolioID)
+	if err != nil {
+		return err
+	}
+	cashAccount, err := cashAccountFor(portfolio.Custodian, currency)
+	if err != nil {
+		return err
+	}
+	if err := requireAccount(cashAccount); err != nil {
+		return err
+	}
+	if err := requireAccount(AccAccruedIncome); err != nil {
+		return err
+	}
+
+	now := time.Now()
+	txn := &models.Transaction{
+		ID:            uuid.NewString(),
+		Reference:     generateReference(models.TxnTypeProfitReceived),
+		TxnType:       models.TxnTypeProfitReceived,
+		TxnDate:       date,
+		PortfolioID:   &portfolioID,
+		ClientID:      &clientID,
+		OrderID:       &orderID,
+		Currency:      currency,
+		Amount:        round2(amount),
+		FXRate:        fxRate,
+		BaseAmount:    round2(amount * fxRate),
+		DebitAccount:  cashAccount,
+		CreditAccount: AccAccruedIncome,
+		Narration:     narration,
+		Status:        models.TxnPosted,
+		MakerID:       actorID,
+		CheckerID:     &actorID,
+		PostedAt:      &now,
+		CreatedAt:     now,
+	}
+	if err := tx.Create(txn).Error; err != nil {
+		return err
+	}
+	return writeJournalPair(tx, txn, narration)
+}
+
+// recordPrincipalRepaidJournal posts principal coming back on a financing
+// facility: cash into custody against the facility's own receivable. Not
+// income and never on the income statement — the money was always the
+// fund's, it was only out on loan, so this clears what the disbursement
+// capitalised rather than recognising anything.
+//
+// Run inside the caller's own transaction. A zero or negative amount posts
+// nothing and is not an error.
+func recordPrincipalRepaidJournal(tx *gorm.DB, actorID int64, order models.Order, clientID, date string,
+	amount float64, narration string) error {
+
+	if round2(amount) <= 0 {
+		return nil
+	}
+
+	currency := strings.ToUpper(strings.TrimSpace(order.Currency))
+	if currency == "" {
+		currency = baseCurrency
+	}
+	fxRate := 1.0
+	if currency != baseCurrency {
+		rate, err := holdingExchangeRate(currency, date)
+		if err != nil {
+			return err
+		}
+		fxRate = rate
+	}
+
+	portfolio, err := GetPortfolio(order.PortfolioID)
+	if err != nil {
+		return err
+	}
+	cashAccount, err := cashAccountFor(portfolio.Custodian, currency)
+	if err != nil {
+		return err
+	}
+	receivable := investmentAccount(order.AssetClass)
+	if err := requireAccount(cashAccount); err != nil {
+		return err
+	}
+	if err := requireAccount(receivable); err != nil {
+		return err
+	}
+
+	now := time.Now()
+	txn := &models.Transaction{
+		ID:            uuid.NewString(),
+		Reference:     generateReference(models.TxnTypeJournal),
+		TxnType:       models.TxnTypeJournal,
+		TxnDate:       date,
+		PortfolioID:   &order.PortfolioID,
+		ClientID:      &clientID,
+		OrderID:       &order.ID,
+		Currency:      currency,
+		Amount:        round2(amount),
+		FXRate:        fxRate,
+		BaseAmount:    round2(amount * fxRate),
+		DebitAccount:  cashAccount,
+		CreditAccount: receivable,
+		Narration:     narration,
+		Status:        models.TxnPosted,
+		MakerID:       actorID,
+		CheckerID:     &actorID,
+		PostedAt:      &now,
+		CreatedAt:     now,
+	}
+	if err := tx.Create(txn).Error; err != nil {
+		return err
+	}
+	return writeJournalPair(tx, txn, narration)
+}
+
+// writeOffFacility charges what is still owing on a facility off as
+// irrecoverable, clearing its receivable. No cash moves and no profit is
+// recognised: the point of a write-off is that neither ever will.
+//
+// Run inside the caller's own transaction.
+func writeOffFacility(tx *gorm.DB, actor *models.User, order models.Order, clientID, date string,
+	outstanding float64) error {
+
+	if round2(outstanding) <= 0 {
+		return nil
+	}
+
+	narration := fmt.Sprintf("Facility written off as irrecoverable — %s", placementLabel(order))
+	legs := []accrualLeg{{
+		Debit:  AccPrivateFinancingWriteOff,
+		Credit: investmentAccount(order.AssetClass),
+		Amount: round2(outstanding),
+		Detail: narration,
+	}}
+	_, err := postAccrualLegs(tx, actor.ID, order.PortfolioID, clientID, order.ID,
+		date, order.Currency, legs)
+	return err
+}
+
 func nextEntryNo(tx *gorm.DB) (string, error) {
 	var used int64
 	if err := tx.Model(&models.JournalEntry{}).
@@ -673,13 +1841,14 @@ func loadTransaction(transactionID string) (*models.Transaction, error) {
 // uses when the maker does not supply one.
 func generateReference(txnType string) string {
 	prefixes := map[string]string{
-		models.TxnTypeReceipt:    "RCT",
-		models.TxnTypeInvestment: "INV",
-		models.TxnTypeProfit:     "PRF",
-		models.TxnTypeFee:        "FEE",
-		models.TxnTypeWithdrawal: "WDL",
-		models.TxnTypeTransfer:   "TRF",
-		models.TxnTypeJournal:    "JNL",
+		models.TxnTypeReceipt:        "RCT",
+		models.TxnTypeInvestment:     "INV",
+		models.TxnTypeProfit:         "PRF",
+		models.TxnTypeProfitReceived: "PRR",
+		models.TxnTypeFee:            "FEE",
+		models.TxnTypeWithdrawal:     "WDL",
+		models.TxnTypeTransfer:       "TRF",
+		models.TxnTypeJournal:        "JNL",
 	}
 	prefix, found := prefixes[txnType]
 	if !found {
@@ -709,5 +1878,14 @@ func requiredDate(value string) (string, error) {
 }
 
 func round2(value float64) float64 {
-	return math.Round(value*100) / 100
+	rounded := math.Round(value*100) / 100
+	// Negating a zero leaves negative zero, which renders as "-0.00" and
+	// reads as an error on a statement — a reader seeing it on an account
+	// with no entries reasonably assumes something is broken. Every income
+	// row on the profit and loss is negated (income is a credit balance), so
+	// an untouched account hits this on every report.
+	if rounded == 0 {
+		return 0
+	}
+	return rounded
 }
