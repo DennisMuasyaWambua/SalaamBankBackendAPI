@@ -1,0 +1,146 @@
+name: Deploy preprod (Contabo)
+
+# Push to preprod -> verify -> ship source to the Contabo server over SSH ->
+# `docker compose build` + `up -d` on the server. No registry involved: the
+# image is built on the server itself.
+
+on:
+  push:
+    branches:
+      - preprod
+
+permissions:
+  contents: read
+
+# Never run two deploys against the same server at once; queue instead.
+concurrency:
+  group: deploy-preprod
+  cancel-in-progress: false
+
+env:
+  APP_DIR: /opt/salaam-preprod
+  COMPOSE_PROJECT: salaam-preprod
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Vet and build
+        run: |
+          go vet ./...
+          go build ./...
+
+  deploy:
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: preprod
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install sshpass
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq sshpass
+
+      - name: Trust server host key
+        env:
+          SERVER_HOST: ${{ secrets.PREPROD_HOST }}
+          # Optional: output of `ssh-keyscan <host>` taken from a trusted
+          # machine. If unset, the key is fetched on first contact (TOFU).
+          KNOWN_HOSTS: ${{ secrets.PREPROD_KNOWN_HOSTS }}
+        run: |
+          set -eu
+          mkdir -p ~/.ssh
+          if [ -n "$KNOWN_HOSTS" ]; then
+            printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          else
+            ssh-keyscan -T 10 "$SERVER_HOST" > ~/.ssh/known_hosts
+          fi
+
+      - name: Build .env and ship source
+        env:
+          SSHPASS: ${{ secrets.PREPROD_SSH_PASSWORD }}
+          SERVER_HOST: ${{ secrets.PREPROD_HOST }}
+          SERVER_USER: ${{ secrets.PREPROD_USER || 'root' }}
+          POSTGRES_USER: ${{ secrets.POSTGRES_USER }}
+          POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
+          POSTGRES_DB: ${{ secrets.POSTGRES_DB }}
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          APP_ENV: ${{ secrets.APP_ENV || 'production' }}
+          FRONTEND_URL: ${{ secrets.FRONTEND_URL }}
+          OAUTH_REDIRECT_URL: ${{ secrets.OAUTH_REDIRECT_URL }}
+          STAFF_EMAIL_DOMAIN: ${{ secrets.STAFF_EMAIL_DOMAIN }}
+          MICROSOFT_OAUTH_CLIENT_ID: ${{ secrets.MICROSOFT_OAUTH_CLIENT_ID }}
+          MICROSOFT_OAUTH_CLIENT_SECRET: ${{ secrets.MICROSOFT_OAUTH_CLIENT_SECRET }}
+          MICROSOFT_OAUTH_TENANT_ID: ${{ secrets.MICROSOFT_OAUTH_TENANT_ID }}
+          BOOTSTRAP_ADMIN_EMAIL: ${{ secrets.BOOTSTRAP_ADMIN_EMAIL }}
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT || '587' }}
+          SMTP_USERNAME: ${{ secrets.SMTP_USERNAME }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          SMTP_FROM: ${{ secrets.SMTP_FROM }}
+        run: |
+          set -eu
+          umask 077
+          # Values containing spaces/brackets (SMTP_FROM) are double-quoted.
+          cat > .env <<ENVEOF
+          POSTGRES_USER=$POSTGRES_USER
+          POSTGRES_PASSWORD=$POSTGRES_PASSWORD
+          POSTGRES_DB=$POSTGRES_DB
+          JWT_SECRET=$JWT_SECRET
+          APP_ENV=$APP_ENV
+          FRONTEND_URL=$FRONTEND_URL
+          OAUTH_REDIRECT_URL=$OAUTH_REDIRECT_URL
+          STAFF_EMAIL_DOMAIN=$STAFF_EMAIL_DOMAIN
+          MICROSOFT_OAUTH_CLIENT_ID=$MICROSOFT_OAUTH_CLIENT_ID
+          MICROSOFT_OAUTH_CLIENT_SECRET=$MICROSOFT_OAUTH_CLIENT_SECRET
+          MICROSOFT_OAUTH_TENANT_ID=$MICROSOFT_OAUTH_TENANT_ID
+          BOOTSTRAP_ADMIN_EMAIL=$BOOTSTRAP_ADMIN_EMAIL
+          SMTP_HOST=$SMTP_HOST
+          SMTP_PORT=$SMTP_PORT
+          SMTP_USERNAME=$SMTP_USERNAME
+          SMTP_PASSWORD=$SMTP_PASSWORD
+          SMTP_FROM="$SMTP_FROM"
+          ENVEOF
+          sed -i 's/^ *//' .env
+
+          SSH="sshpass -e ssh -o StrictHostKeyChecking=yes -o ServerAliveInterval=30"
+          # Stream a tarball of the tracked tree + .env; no rsync needed remotely.
+          # The extract replaces code but keeps Docker volumes (db + documents).
+          tar --exclude=.git --exclude=.github -czf - . | \
+            $SSH "$SERVER_USER@$SERVER_HOST" \
+              "set -e; mkdir -p $APP_DIR/src && rm -rf $APP_DIR/src/* && tar -xzf - -C $APP_DIR/src"
+
+      - name: Build and start on server
+        env:
+          SSHPASS: ${{ secrets.PREPROD_SSH_PASSWORD }}
+          SERVER_HOST: ${{ secrets.PREPROD_HOST }}
+          SERVER_USER: ${{ secrets.PREPROD_USER || 'root' }}
+        run: |
+          set -eu
+          sshpass -e ssh -o StrictHostKeyChecking=yes "$SERVER_USER@$SERVER_HOST" \
+            "APP_DIR=$APP_DIR COMPOSE_PROJECT=$COMPOSE_PROJECT bash -s" <<'REMOTE'
+          set -eu
+          command -v docker >/dev/null || { echo "docker is not installed on the server"; exit 1; }
+          cd "$APP_DIR/src"
+          export COMPOSE_PROJECT_NAME="$COMPOSE_PROJECT"
+          docker compose build --pull app
+          docker compose up -d --remove-orphans
+
+          # Wait for the API (bound to 127.0.0.1:8081 by docker-compose.yml)
+          for i in $(seq 1 30); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8081/api/auth/me || true)
+            if [ "$code" != "000" ] && [ "$code" != "502" ]; then
+              echo "backend is up (HTTP $code)"
+              docker image prune -f >/dev/null
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "backend did not come up"
+          docker compose logs --tail=80 app
+          exit 1
+          REMOTE
