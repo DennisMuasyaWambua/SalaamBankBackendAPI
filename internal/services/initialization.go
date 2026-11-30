@@ -26,6 +26,7 @@ func LoadConfiguration() {
 	}
 
 }
+
 // databaseLogger is the query logger the service runs on.
 //
 // "Record not found" is an answer, not a fault, and a great deal of this
@@ -126,6 +127,11 @@ var migrationOrder = []any{
 	&models.LedgerAccount{},
 	&models.Transaction{},
 	&models.JournalEntry{},
+	// A client's historical position captured as a batch of balanced lines
+	// — after Transaction/JournalEntry, which PostOpeningBalanceBatch posts
+	// each line through.
+	&models.OpeningBalanceBatch{},
+	&models.OpeningBalanceLine{},
 	&models.Invoice{},
 	&models.Bill{},
 	&models.Notification{},

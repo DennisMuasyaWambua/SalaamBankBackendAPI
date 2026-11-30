@@ -119,7 +119,7 @@ func BuildAccountingSummary() (*AccountingSummary, error) {
 		}
 		// A transfer nets to nil across the two portfolios, so it does not move
 		// the total client-funds figure.
-		summary.ClientFunds += transaction.BaseAmount * fundsMovementSign[transaction.TxnType]
+		summary.ClientFunds += transaction.BaseAmount * movementSign(transaction)
 		if transaction.TxnType == models.TxnTypeTransfer {
 			summary.ClientFunds += transaction.BaseAmount
 		}
@@ -271,7 +271,7 @@ func fundsMovements(transaction models.Transaction) []fundsMovement {
 		return nil // a house journal touches no client money
 	}
 
-	sign := fundsMovementSign[transaction.TxnType]
+	sign := movementSign(transaction)
 	if sign == 0 && transaction.TxnType != models.TxnTypeTransfer {
 		return nil
 	}

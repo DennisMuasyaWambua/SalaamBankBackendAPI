@@ -264,13 +264,19 @@ func managementFeeAccount(assetClass string) string {
 	}
 }
 
-// accrualLegsFor is the five legs one period's figures come to, for any asset
+// accrualLegsFor is the six legs one period's figures come to, for any asset
 // class: the class decides which income and management-fee accounts they
 // land in, the figures decide the amounts, and a figure of nothing posts
 // nothing. Shared by every class that earns on a schedule, so a fixed
 // deposit, a financing facility and a let property all accrue the same shape
 // and the income statement adds up the same way for each.
-func accrualLegsFor(assetClass string, figures ProfitScheduleFigures, label, period string) []accrualLeg {
+//
+// clientFundsCode is the client's own Client Trust Funds account — resolved
+// once by the caller (accrueScheduledProfit), since finding or provisioning
+// it needs the database and this function otherwise stays checked without
+// one. The sixth leg below is what actually carries the client's own share
+// out of income and onto that liability; see its own comment.
+func accrualLegsFor(assetClass string, figures ProfitScheduleFigures, label, period, clientFundsCode string) []accrualLeg {
 	when := ""
 	if strings.TrimSpace(period) != "" {
 		when = " for " + period
@@ -310,6 +316,19 @@ func accrualLegsFor(assetClass string, figures ProfitScheduleFigures, label, per
 			Debit: managementFeeAccount(assetClass), Credit: AccFeePayableSIBK, Amount: figures.FirmShare,
 			Detail: fmt.Sprintf("SIBK profit-share on %s%s", label, when),
 		},
+		// What is left after every claim against the gross — tax, custody,
+		// the manager's own share — belongs to the client, not to the firm:
+		// see the same reasoning against TxnTypeProfit in accounting.go. This
+		// leg carries exactly that remainder out of income and onto the
+		// client's own liability, so what the client is owed is a real
+		// posted balance rather than only the figure the schedule happens to
+		// come to. Carried on the same income account the gross was
+		// recognised in, so the two net to the firm's own retained share —
+		// nothing, once every other leg above has also cleared.
+		{
+			Debit: income, Credit: clientFundsCode, Amount: figures.ClientShare,
+			Detail: fmt.Sprintf("Profit credited to client on %s%s", label, when),
+		},
 	}
 }
 
@@ -320,13 +339,27 @@ func accrualLegsFor(assetClass string, figures ProfitScheduleFigures, label, per
 func accrueScheduledProfit(tx *gorm.DB, actorID int64, order models.Order, clientID string,
 	months []ProfitScheduleMonth) error {
 
+	clientFundsCode, err := clientFundsAccount(clientID)
+	if err != nil {
+		return err
+	}
+	locked, err := LatestLockedDay()
+	if err != nil {
+		return err
+	}
+
 	label := placementLabel(order)
 	for _, month := range months {
 		date := strings.TrimSpace(month.End)
 		if date == "" {
 			date = time.Now().Format(dateLayout)
 		}
-		legs := accrualLegsFor(order.AssetClass, month.ProfitScheduleFigures, label, month.Period)
+		if locked != "" && date <= locked {
+			return Conflict(fmt.Sprintf(
+				"%s is on or before %s, which is locked; reopen the day or push this placement's "+
+					"profit again once a later period is open", date, locked))
+		}
+		legs := accrualLegsFor(order.AssetClass, month.ProfitScheduleFigures, label, month.Period, clientFundsCode)
 		if _, err := postAccrualLegs(tx, actorID, order.PortfolioID, clientID, order.ID,
 			date, order.Currency, legs); err != nil {
 			return err

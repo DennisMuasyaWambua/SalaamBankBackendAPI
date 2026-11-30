@@ -138,12 +138,11 @@ func BackfillPortfolioOpeningCashReceipts(maker, checker *models.User, commit bo
 			continue
 		}
 
-		custodian := &models.Custodian{Name: custodianName}
 		portfolioCopy := portfolio
 		var reference string
 		err := DB.Transaction(func(tx *gorm.DB) error {
 			var txErr error
-			reference, txErr = recordPortfolioOpeningCashReceipt(tx, maker.ID, &portfolioCopy, custodian, date)
+			reference, txErr = recordPortfolioOpeningCashReceipt(tx, maker.ID, &portfolioCopy, custodianName, date)
 			return txErr
 		})
 		if err != nil {

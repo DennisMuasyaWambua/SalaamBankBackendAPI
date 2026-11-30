@@ -116,8 +116,12 @@ type CashControlAccount struct {
 	Currency string `json:"currency"`
 	// Exactly which accounts this controls, so the tie is checkable rather
 	// than assumed.
-	AccountCodes   []string `json:"account_codes"`
-	OpeningBalance float64  `json:"opening_balance"`
+	AccountCodes []string `json:"account_codes"`
+	// Narrowed to one portfolio or one client where asked — echoed back so
+	// a reader of the JSON sees what the figures were filtered to.
+	PortfolioID    string  `json:"portfolio_id,omitempty"`
+	ClientID       string  `json:"client_id,omitempty"`
+	OpeningBalance float64 `json:"opening_balance"`
 	// The postings the opening balance is made of, in date order with a
 	// running balance — what the period started from, rather than a figure
 	// to be taken on trust. Every other number on this statement can be
@@ -451,7 +455,7 @@ func summariseCashControlByAssetClass(lines []CashControlLine) []CashControlAsse
 // segment reads: it holds the firm's money once swept out of custody, not a
 // client's. AccountCodes on the result says so outright, so what the
 // control account does and does not tie to is never left to be inferred.
-func BuildCashControlAccount(asAt, to string) (*CashControlAccount, error) {
+func BuildCashControlAccount(asAt, to, portfolioID, clientID string) (*CashControlAccount, error) {
 	codes := make([]string, 0, len(cashAccounts))
 	for _, code := range cashAccounts {
 		if code == AccCashHouse {
@@ -466,8 +470,9 @@ func BuildCashControlAccount(asAt, to string) (*CashControlAccount, error) {
 	}
 
 	var legs []models.JournalEntry
-	if err := DB.Where("account_code IN ?", codes).
-		Order("entry_date ASC, created_at ASC").Find(&legs).Error; err != nil {
+	if err := cashLegsQuery(portfolioID, clientID).
+		Where("journal_entries.account_code IN ?", codes).
+		Order("journal_entries.entry_date ASC, journal_entries.created_at ASC").Find(&legs).Error; err != nil {
 		return nil, err
 	}
 
@@ -512,6 +517,8 @@ func BuildCashControlAccount(asAt, to string) (*CashControlAccount, error) {
 		To:             toDate,
 		Currency:       baseCurrency,
 		AccountCodes:   codes,
+		PortfolioID:    strings.TrimSpace(portfolioID),
+		ClientID:       strings.TrimSpace(clientID),
 		OpeningBalance: opening,
 		OpeningLines:   fold.OpeningLines,
 		Lines:          lines,

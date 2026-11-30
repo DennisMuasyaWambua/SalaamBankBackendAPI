@@ -1200,6 +1200,61 @@ type FixedDepositPushResult struct {
 	Pushed float64 `json:"pushed"`
 }
 
+// SetOpeningAccruedProfit seeds a fixed-deposit placement's running
+// ProfitReceivedToDate at cutover — a historical placement captured into
+// this system after it had already been earning for a while, whose early
+// months were already accrued and collected under the old book before this
+// one existed.
+//
+// This reuses ProfitReceivedToDate rather than adding a parallel field on
+// purpose: nextUnpushedMonth and allUnpushedProfit already walk the
+// schedule's cumulative amount receivable against exactly this figure to
+// decide which months are still owed (see fixed_deposit_profit.go), so
+// seeding it here is enough on its own to stop the accrual engine from
+// re-accruing — and re-recognising as this period's own income — months
+// that were already closed out before migration. Nothing else needs to
+// know the difference between profit collected through this system and
+// profit carried over at cutover.
+//
+// Refused once any profit has actually been pushed through this system —
+// this is a one-time cutover figure, not a correcting entry, and seeding it
+// over the top of real pushes already made would understate what has
+// genuinely been collected since. The placement's own principal posting
+// (raised the moment it was captured) is unrelated and never blocks this:
+// what matters is whether profit specifically has started moving.
+func SetOpeningAccruedProfit(actor *models.User, orderID string, amount float64, reason string) (*models.Order, error) {
+	order, err := getOrder(orderID)
+	if err != nil {
+		return nil, err
+	}
+	if !strings.EqualFold(order.AssetClass, fixedDepositAssetClass) {
+		return nil, BadRequest("Only a fixed deposit placement carries a profit schedule to seed")
+	}
+	if amount < 0 {
+		return nil, BadRequest("The opening accrued amount cannot be negative")
+	}
+	if order.ProfitReceivedToDate != 0 {
+		return nil, Conflict("This placement already has profit pushed or seeded against it, " +
+			"so there is nothing left at cutover to carry over")
+	}
+
+	before := order.ProfitReceivedToDate
+	if err := DB.Model(&models.Order{}).Where("id = ?", order.ID).
+		Update("profit_received_to_date", round2(amount)).Error; err != nil {
+		return nil, err
+	}
+	order.ProfitReceivedToDate = round2(amount)
+
+	narration := strings.TrimSpace(reason)
+	if narration == "" {
+		narration = "Opening accrued profit at cutover"
+	}
+	RecordOrderAudit(actor, "Seeded opening accrued profit", order.ID, placementLabel(*order),
+		fmt.Sprintf("%.2f %s → %.2f %s — %s", before, order.Currency,
+			order.ProfitReceivedToDate, order.Currency, narration))
+	return order, nil
+}
+
 // systemActor is the user an automatic, unattended posting is attributed to
 // — the firm's own first administrator, since there is no desk behind a
 // monitor's own click. Nil where no admin account exists yet to stand in

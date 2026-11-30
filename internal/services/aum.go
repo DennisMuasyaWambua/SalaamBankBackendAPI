@@ -366,7 +366,7 @@ func custodianCashBalances(statements []CashAccountStatement) ([]CustodianCashBa
 // has been invested), which can run ahead of the ledger whenever a
 // placement or receipt is recorded before its own cash movement is.
 func custodyCashTotalUSD() (float64, error) {
-	statements, err := CashUniverseStatements("", "")
+	statements, err := CashUniverseStatements("", "", "", "")
 	if err != nil {
 		return 0, err
 	}

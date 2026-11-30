@@ -27,7 +27,7 @@ func sumLegs(legs []accrualLeg, account string) (debited, credited float64) {
 // earned, not just the part the custodian hands over.
 func TestAccrualRecognisesTheWholeGrossAsIncome(t *testing.T) {
 	month := exampleMonths(t)[0]
-	legs := accrualLegsFor(fixedDepositAssetClass, month.ProfitScheduleFigures, "Absa — CR0012A", month.Period)
+	legs := accrualLegsFor(fixedDepositAssetClass, month.ProfitScheduleFigures, "Absa — CR0012A", month.Period, "2110")
 
 	_, credited := sumLegs(legs, AccFixedDepositIncome)
 	if credited != month.GrossProfit {
@@ -40,7 +40,7 @@ func TestAccrualRecognisesTheWholeGrossAsIncome(t *testing.T) {
 // what the cash leg later clears.
 func TestAccrualRaisesAReceivableForWhatWillActuallyBePaid(t *testing.T) {
 	month := exampleMonths(t)[0]
-	legs := accrualLegsFor(fixedDepositAssetClass, month.ProfitScheduleFigures, "Absa — CR0012A", month.Period)
+	legs := accrualLegsFor(fixedDepositAssetClass, month.ProfitScheduleFigures, "Absa — CR0012A", month.Period, "2110")
 
 	debited, _ := sumLegs(legs, AccAccruedIncome)
 	if debited != month.AmountReceivable {
@@ -57,7 +57,7 @@ func TestAccrualRaisesAReceivableForWhatWillActuallyBePaid(t *testing.T) {
 // stops agreeing with what the client is told they earned.
 func TestAccrualLeavesExactlyTheClientShare(t *testing.T) {
 	for _, month := range exampleMonths(t) {
-		legs := accrualLegsFor(fixedDepositAssetClass, month.ProfitScheduleFigures, "Absa — CR0012A", month.Period)
+		legs := accrualLegsFor(fixedDepositAssetClass, month.ProfitScheduleFigures, "Absa — CR0012A", month.Period, "2110")
 
 		_, income := sumLegs(legs, AccFixedDepositIncome)
 		expenses := 0.0
@@ -78,11 +78,37 @@ func TestAccrualLeavesExactlyTheClientShare(t *testing.T) {
 	}
 }
 
+// The client's own share is not left as an unswept balance in income — it is
+// carried onto their own Client Trust Funds account as a real liability, in
+// the same move that leaves the income account's own net balance at zero for
+// its share. See the sixth leg's own comment in accrualLegsFor.
+func TestAccrualPostsTheClientsShareAsALiability(t *testing.T) {
+	for _, month := range exampleMonths(t) {
+		legs := accrualLegsFor(fixedDepositAssetClass, month.ProfitScheduleFigures, "Absa — CR0012A", month.Period, "2110")
+
+		debited, credited := sumLegs(legs, "2110")
+		if credited != month.ClientShare {
+			t.Errorf("%s: client funds credited = %.2f, want the client's share %.2f",
+				month.Period, credited, month.ClientShare)
+		}
+		if debited != 0 {
+			t.Errorf("%s: client funds debited = %.2f, want nothing — an accrual never takes client money away",
+				month.Period, debited)
+		}
+
+		incomeDebited, _ := sumLegs(legs, AccFixedDepositIncome)
+		if incomeDebited != month.ClientShare {
+			t.Errorf("%s: income debited back out = %.2f, want the client's share %.2f",
+				month.Period, incomeDebited, month.ClientShare)
+		}
+	}
+}
+
 // The manager's share is charged to its own asset class's line, and raised as
 // a payable rather than paid — it is swept out of custody separately.
 func TestAccrualChargesTheManagementFeeToItsOwnAssetClass(t *testing.T) {
 	month := exampleMonths(t)[0]
-	legs := accrualLegsFor(fixedDepositAssetClass, month.ProfitScheduleFigures, "Absa — CR0012A", month.Period)
+	legs := accrualLegsFor(fixedDepositAssetClass, month.ProfitScheduleFigures, "Absa — CR0012A", month.Period, "2110")
 
 	debited, _ := sumLegs(legs, AccFixedDepositManagementFee)
 	if debited != month.FirmShare {
@@ -95,7 +121,7 @@ func TestAccrualChargesTheManagementFeeToItsOwnAssetClass(t *testing.T) {
 
 	// A financing facility's fee is the same shape on a different line, so
 	// one asset class's costs never land on another's.
-	financing := accrualLegsFor("Private Financing", month.ProfitScheduleFigures, "AEL 3", month.Period)
+	financing := accrualLegsFor("Private Financing", month.ProfitScheduleFigures, "AEL 3", month.Period, "2110")
 	if debited, _ := sumLegs(financing, AccPrivateFinancingManagementFee); debited != month.FirmShare {
 		t.Errorf("financing management fee = %.2f, want %.2f on 5120", debited, month.FirmShare)
 	}
@@ -114,7 +140,7 @@ func TestAccrualDropsLegsThatComeToNothing(t *testing.T) {
 		t.Fatalf("fixture: final month should carry no custody fee, got %.2f", final.CustodyFee)
 	}
 
-	legs := accrualLegsFor(fixedDepositAssetClass, final.ProfitScheduleFigures, "Absa — CR0012A", final.Period)
+	legs := accrualLegsFor(fixedDepositAssetClass, final.ProfitScheduleFigures, "Absa — CR0012A", final.Period, "2110")
 	for _, leg := range legs {
 		if leg.Debit == AccCustodyFeeExpense && round2(leg.Amount) > 0 {
 			t.Errorf("final month posted a custody fee of %.2f", leg.Amount)
@@ -125,7 +151,7 @@ func TestAccrualDropsLegsThatComeToNothing(t *testing.T) {
 	// post carries nothing empty.
 	bare := ProfitScheduleFigures{GrossProfit: 100, AmountReceivable: 100, NetDistributable: 100,
 		ClientShare: 70, FirmShare: 30}
-	for _, leg := range accrualLegsFor("Private Financing", bare, "AEL 3", "2026-01") {
+	for _, leg := range accrualLegsFor("Private Financing", bare, "AEL 3", "2026-01", "2110") {
 		switch leg.Debit {
 		case AccWithholdingTaxAtSource, AccWithholdingTaxFinal, AccCustodyFeeExpense:
 			if round2(leg.Amount) > 0 {

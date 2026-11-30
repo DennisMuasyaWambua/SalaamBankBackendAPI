@@ -561,6 +561,13 @@ type Portfolio struct {
 	CreatedBy                int64      `json:"created_by"`
 	CreatedAt                time.Time  `json:"created_at"`
 
+	// The client's share of a fixed-deposit placement's profit, for this
+	// mandate specifically — between the asset class's own approved default
+	// and whatever one placement states for itself (see termsFor and
+	// scheduleFor in fixed_deposit_profit.go). Nil leaves the asset class's
+	// default standing, the same as before this field existed.
+	ManagementFeeClientSharePct *float64 `gorm:"type:decimal(5,2)" json:"management_fee_client_share_pct"`
+
 	// True once the currency can no longer move through a plain edit —
 	// either an allocation has been saved (its own lines are struck in that
 	// currency) or the client's own opening cash receipt has already
@@ -741,6 +748,11 @@ const (
 	TxnTypeWithdrawal     = "WITHDRAWAL"
 	TxnTypeTransfer       = "TRANSFER"
 	TxnTypeJournal        = "JOURNAL"
+	// A line of a client's historical position, captured before this system
+	// existed — see OpeningBalanceBatch. Posts against the Opening Balance
+	// Equity pivot (AccOpeningBalanceEquity) rather than a counter-account of
+	// its own, since the batch it belongs to is what actually balances.
+	TxnTypeOpeningBalance = "OPENING_BALANCE"
 )
 
 // Transaction is the single capture point behind the client funds ledger, the

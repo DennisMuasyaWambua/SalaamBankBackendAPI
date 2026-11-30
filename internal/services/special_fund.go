@@ -757,8 +757,19 @@ func CloseSpecialFundMonth(actor *models.User, portfolioID, fundName, month stri
 	closingDate := specialFundMonthEnd(month)
 	now := time.Now()
 
+	clientFundsCode, err := clientFundsAccount(portfolio.ClientID)
+	if err != nil {
+		return nil, err
+	}
+	if locked, err := LatestLockedDay(); err != nil {
+		return nil, err
+	} else if locked != "" && closingDate <= locked {
+		return nil, Conflict(fmt.Sprintf(
+			"%s is on or before %s, which is locked; reopen the day to close this month", closingDate, locked))
+	}
+
 	if err := DB.Transaction(func(tx *gorm.DB) error {
-		legs := accrualLegsFor(specialFundAssetClass, figures, fund.FundName, month)
+		legs := accrualLegsFor(specialFundAssetClass, figures, fund.FundName, month, clientFundsCode)
 		posted, err := postAccrualLegs(tx, actor.ID, portfolioID, portfolio.ClientID, anchor,
 			closingDate, baseCurrency, legs)
 		if err != nil {

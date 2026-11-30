@@ -281,14 +281,17 @@ func GeneralLedgerHandler(w http.ResponseWriter, r *http.Request) {
 // CashStatementsHandler GET /api/accounting/cash-statements?account=&from=&to=
 // One custody cash account's statement, or — with no account named — every
 // one of them: the investment universe's Cash section, and the raw material
-// behind it for a reader who wants to narrow the date range.
+// behind it for a reader who wants to narrow the date range. portfolio_id
+// and client_id narrow further, to only the postings that belong to one
+// portfolio or one client.
 func CashStatementsHandler(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	account := query.Get("account")
 	from, to := query.Get("from"), query.Get("to")
+	portfolioID, clientID := query.Get("portfolio_id"), query.Get("client_id")
 
 	if account == "" {
-		statements, err := services.CashUniverseStatements(from, to)
+		statements, err := services.CashUniverseStatements(from, to, portfolioID, clientID)
 		if err != nil {
 			writeError(w, err)
 			return
@@ -297,7 +300,7 @@ func CashStatementsHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	statement, err := services.BuildCashAccountStatement(account, from, to)
+	statement, err := services.BuildCashAccountStatement(account, from, to, portfolioID, clientID)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -337,6 +340,29 @@ func BalanceSheetHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, sheet)
+}
+
+// RunFXRevaluationHandler re-marks every foreign-currency custody cash
+// account to its as-of rate and posts the delta. POST /api/accounting/fx-revaluation
+func RunFXRevaluationHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	var input struct {
+		AsOf string `json:"as_of"`
+	}
+	if err := decode(r, &input); err != nil {
+		writeError(w, err)
+		return
+	}
+	result, err := services.RunFXRevaluation(actor, input.AsOf)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 // ClientPeriodStatementHandler GET /api/accounting/statement/periods?client_id=&portfolio_id=&from=&to=&period=
@@ -398,7 +424,8 @@ func FirmStatementHandler(w http.ResponseWriter, r *http.Request) {
 func CashControlAccountHandler(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 
-	control, err := services.BuildCashControlAccount(query.Get("as_at"), query.Get("to"))
+	control, err := services.BuildCashControlAccount(query.Get("as_at"), query.Get("to"),
+		query.Get("portfolio_id"), query.Get("client_id"))
 	if err != nil {
 		writeError(w, err)
 		return

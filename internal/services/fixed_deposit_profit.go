@@ -894,6 +894,10 @@ type scheduleOrderRow struct {
 	// cash, in its own currency — see postFixedDepositProfitReceived in
 	// orders.go, the one place that advances it.
 	ProfitReceivedToDate float64 `gorm:"column:profit_received_to_date"`
+	// The mandate's own client-share override, where the portfolio carries
+	// one — see scheduleFor, which prefers this over the asset class's
+	// approved default.
+	ManagementFeeClientSharePct *float64 `gorm:"column:management_fee_client_share_pct"`
 }
 
 // orderDetails decodes the raw bag, treating anything unreadable as empty:
@@ -916,7 +920,8 @@ const scheduleOrderSelect = "orders.id AS order_id, orders.instrument_id, orders
 	"orders.asset_class, orders.currency, orders.amount, orders.price_rate, orders.status, " +
 	"orders.placement_date, orders.maturity_date, orders.details, orders.profit_received_to_date, " +
 	"portfolios.id AS portfolio_id, portfolios.name AS portfolio_name, portfolios.client_id, " +
-	"COALESCE(NULLIF(portfolios.custodian, ''), 'Unassigned') AS custodian"
+	"COALESCE(NULLIF(portfolios.custodian, ''), 'Unassigned') AS custodian, " +
+	"portfolios.management_fee_client_share_pct"
 
 // resolveAsOf reads the caller's as-of date, defaulting to today. The date
 // only decides which months count as already earned; it never changes the
@@ -961,6 +966,14 @@ func scheduleFor(row scheduleOrderRow, names map[string]string, rates map[string
 
 	details := row.orderDetails()
 	configured := configuredClientSharePctFor(row.AssetClass, row.PlacementDate)
+	// The mandate's own split, where its portfolio carries one, stands over
+	// the asset class's approved default — the floor a placement falls back
+	// to when it states no split of its own is this mandate's, not the
+	// asset class's, once the mandate has stated one. A placement's own
+	// detail override, read inside termsFor below, still wins over both.
+	if row.ManagementFeeClientSharePct != nil {
+		configured = row.ManagementFeeClientSharePct
+	}
 	terms := termsFor(row.Currency, row.Custodian, configured, details)
 	rate := round2(row.PriceRate)
 	months := buildProfitMonths(row.Amount, rate, start, maturity, asOf, terms)

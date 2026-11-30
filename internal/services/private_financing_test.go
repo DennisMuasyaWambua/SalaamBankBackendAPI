@@ -758,7 +758,7 @@ func TestFacilityAccruesWithCustodyFeeButNoTax(t *testing.T) {
 		t.Errorf("custody fee carried = %.2f, want %.2f", figures.CustodyFee, repayment.CustodyFee)
 	}
 
-	legs := accrualLegsFor(privateCreditAssetClass, figures, "AEL 3", repayment.Period)
+	legs := accrualLegsFor(privateCreditAssetClass, figures, "AEL 3", repayment.Period, "2110")
 	_, income := sumLegs(legs, AccPrivateFinancingIncome)
 	if income != repayment.Profit {
 		t.Errorf("income credited = %.2f, want the whole gross profit %.2f", income, repayment.Profit)

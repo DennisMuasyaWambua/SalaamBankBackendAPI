@@ -193,12 +193,37 @@ func registerAccountingRoutes(r chi.Router) {
 		r.With(read).Get("/trial-balance", handlers.TrialBalanceHandler)
 		r.With(read).Get("/profit-and-loss", handlers.ProfitAndLossHandler)
 		r.With(read).Get("/balance-sheet", handlers.BalanceSheetHandler)
+		// Month-end: re-marking foreign-currency custody cash to today's
+		// rate and posting the delta — posts to the ledger, so the write
+		// permission, the same as every other posting action above.
+		r.With(write).Post("/fx-revaluation", handlers.RunFXRevaluationHandler)
 		r.With(read).Get("/reconciliation", handlers.AccountingReconciliationHandler)
 		// Whether every figure still traces back to the transaction that
 		// made it. Reconciliation above asks whether the books agree with
 		// each other; this asks whether anything on them has lost its
 		// lineage altogether — see services.BuildLineageIntegrityReport.
 		r.With(read).Get("/lineage-integrity", handlers.LineageIntegrityHandler)
+
+		// A client's historical position, captured as a batch of balanced
+		// lines before any of it reaches the ledger — see
+		// services.OpeningBalanceBatch. Capturing, listing and deleting a
+		// still-unposted draft takes the legacy-import grant, the same one
+		// portfolios:write's own legacy capture reads; posting (and
+		// reversing a posted batch) takes the posting right instead, the
+		// same reasoning as backfill-opening-cash above. Self-approval is
+		// allowed here — unlike every other posting flow — so one holder of
+		// both grants may do every step alone.
+		legacyImport := auth.RequirePermission(services.PermPortfoliosLegacyImport)
+		r.With(legacyImport).Get("/opening-balance-batches", handlers.ListOpeningBalanceBatchesHandler)
+		r.With(legacyImport).Post("/opening-balance-batches", handlers.CreateOpeningBalanceBatchHandler)
+		// Reads an uploaded workbook into a preview only — nothing posts
+		// here, so the legacy-import grant alone is enough, the same as
+		// capturing a batch by hand.
+		r.With(legacyImport).Post("/opening-balance-batches/parse-excel", handlers.ParseOpeningBalanceWorkbookHandler)
+		r.With(legacyImport).Get("/opening-balance-batches/{batchID}", handlers.GetOpeningBalanceBatchHandler)
+		r.With(legacyImport).Delete("/opening-balance-batches/{batchID}", handlers.DeleteOpeningBalanceBatchHandler)
+		r.With(post).Post("/opening-balance-batches/{batchID}/post", handlers.PostOpeningBalanceBatchHandler)
+		r.With(post).Post("/opening-balance-batches/{batchID}/reverse", handlers.ReverseOpeningBalanceBatchHandler)
 	})
 }
 
@@ -1367,6 +1392,11 @@ func registerOrderRoutes(r chi.Router) {
 		// it out — the same authority as the two above.
 		r.With(auth.RequirePermission(services.PermOrdersCreate)).
 			Post("/{orderID}/push-profit", handlers.PushFixedDepositProfitHandler)
+		// Seeding a historical placement's already-accrued profit at
+		// cutover — a one-time figure, so the same authority that can place
+		// and correct an order in the first place.
+		r.With(auth.RequirePermission(services.PermOrdersCreate)).
+			Post("/{orderID}/opening-accrued-profit", handlers.SetOpeningAccruedProfitHandler)
 		// A sukuk's own equivalent: collecting a coupon as it falls due,
 		// one at a time or the whole backlog in one go.
 		r.With(auth.RequirePermission(services.PermOrdersCreate)).

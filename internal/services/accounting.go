@@ -84,6 +84,12 @@ const (
 
 	// Fund Equity (3100 group).
 	AccRetainedEarnings = "3110"
+	// The pivot an opening-balance batch's lines post against instead of a
+	// counter-account of their own — see OpeningBalanceBatch. Its net
+	// contribution across any correctly-balanced batch is always zero; it
+	// never carries a balance on its own, and is never posted to by anything
+	// else.
+	AccOpeningBalanceEquity = "3140"
 
 	// Investment Income (4100 group) / Other Income (4200 group). One income
 	// line per asset class — what a period's accrual recognises the gross
@@ -194,6 +200,45 @@ var fundsMovementSign = map[string]float64{
 	models.TxnTypeWithdrawal:     -1,
 	models.TxnTypeTransfer:       -1,
 	models.TxnTypeJournal:        0,
+}
+
+// movementSign is the client-funds control total's own sign for a posted
+// transaction — fundsMovementSign's fixed per-type answer for every type
+// that always touches the same fixed pair of accounts, and, for an
+// OpeningBalanceBatch line (see opening_balance.go), a sign read off which
+// side of THIS posting actually touched a client's own trust-funds account
+// — that type has no fixed pair: most of its lines post an asset account
+// against the Opening Balance Equity pivot and touch client funds not at
+// all, while the odd line opens the client-funds position itself.
+func movementSign(transaction models.Transaction) float64 {
+	if transaction.TxnType == models.TxnTypeOpeningBalance {
+		return openingBalanceClientFundsSign(transaction)
+	}
+	return fundsMovementSign[transaction.TxnType]
+}
+
+func openingBalanceClientFundsSign(transaction models.Transaction) float64 {
+	if isClientFundsAccount(transaction.CreditAccount) {
+		return 1
+	}
+	if isClientFundsAccount(transaction.DebitAccount) {
+		return -1
+	}
+	return 0
+}
+
+// isClientFundsAccount reports whether code is one of the chart's own
+// per-client trust-funds accounts — the 2100 group clientFundsAccount
+// provisions, not the group heading itself.
+func isClientFundsAccount(code string) bool {
+	if code == "" {
+		return false
+	}
+	var count int64
+	DB.Model(&models.LedgerAccount{}).
+		Where("code = ? AND parent_code = ?", code, AccClientTrustFundsGroup).
+		Count(&count)
+	return count > 0
 }
 
 // isFixedDepositClass reports whether an asset class is a Wakala Fixed
@@ -408,6 +453,7 @@ var chartOfAccountsSeed = []models.LedgerAccount{
 	{Code: "3110", Name: "Retained Earnings", Level: "ACCOUNT", ParentCode: "3100", Type: models.AccountEquity, NormalBalance: "CR", Statement: "BS", Notes: ""},
 	{Code: "3120", Name: "Current Year Net Income", Level: "ACCOUNT", ParentCode: "3100", Type: models.AccountEquity, NormalBalance: "CR", Statement: "BS", Notes: "Closed from income and expense accounts"},
 	{Code: "3130", Name: "Profit Distributions to Clients (Drawings)", Level: "ACCOUNT", ParentCode: "3100", Type: models.AccountEquity, NormalBalance: "DR", Statement: "BS", Notes: "Withdrawals paid from custody cash"},
+	{Code: "3140", Name: "Opening Balance Equity", Level: "ACCOUNT", ParentCode: "3100", Type: models.AccountEquity, NormalBalance: "CR", Statement: "BS", Notes: "Pivot for opening-balance imports only — must clear to zero across every balanced batch"},
 	{Code: "4000", Name: "INCOME", Level: "CLASS", ParentCode: "", Type: models.AccountIncome, NormalBalance: "CR", Statement: "IS", Notes: ""},
 	{Code: "4100", Name: "Investment Income", Level: "GROUP", ParentCode: "4000", Type: models.AccountIncome, NormalBalance: "CR", Statement: "IS", Notes: ""},
 	{Code: "4110", Name: "Wakala Fixed Deposit Income", Level: "ACCOUNT", ParentCode: "4100", Type: models.AccountIncome, NormalBalance: "CR", Statement: "IS", Notes: "Gross monthly profit"},
@@ -1849,6 +1895,7 @@ func generateReference(txnType string) string {
 		models.TxnTypeWithdrawal:     "WDL",
 		models.TxnTypeTransfer:       "TRF",
 		models.TxnTypeJournal:        "JNL",
+		models.TxnTypeOpeningBalance: "OBL",
 	}
 	prefix, found := prefixes[txnType]
 	if !found {

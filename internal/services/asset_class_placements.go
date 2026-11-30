@@ -104,7 +104,7 @@ func AssetClassPlacements(assetClass string) (*AssetClassSummary, error) {
 		// Every posting against every custody cash account, as a statement —
 		// no date range given, so each opens on the account's inception and
 		// runs to today, the same as opening the account's full history.
-		statements, err := CashUniverseStatements("", "")
+		statements, err := CashUniverseStatements("", "", "", "")
 		if err != nil {
 			return nil, err
 		}

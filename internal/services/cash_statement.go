@@ -25,7 +25,33 @@ import (
 	"strings"
 
 	"fundmanagementbackend/internal/models"
+
+	"gorm.io/gorm"
 )
+
+// cashLegsQuery is the shared starting point for every leg query this
+// segment runs — one custody cash account's own statement, or every one of
+// them for the control account — narrowed to one portfolio or one client
+// where asked. A JournalEntry carries neither on its own, so narrowing by
+// either joins back to the transaction it belongs to; with neither asked
+// for, no join is added at all, leaving the plain, cheaper query every
+// caller already ran before this existed.
+func cashLegsQuery(portfolioID, clientID string) *gorm.DB {
+	query := DB.Model(&models.JournalEntry{})
+	portfolioID, clientID = strings.TrimSpace(portfolioID), strings.TrimSpace(clientID)
+	if portfolioID == "" && clientID == "" {
+		return query
+	}
+	query = query.Joins("JOIN transactions ON transactions.id = journal_entries.transaction_id").
+		Select("journal_entries.*")
+	if portfolioID != "" {
+		query = query.Where("transactions.portfolio_id = ?", portfolioID)
+	}
+	if clientID != "" {
+		query = query.Where("transactions.client_id = ?", clientID)
+	}
+	return query
+}
 
 // CashStatementLine is one posting against a custody cash account, read the
 // way our own books keep it rather than the way a bank presents an account
@@ -53,11 +79,16 @@ type CashStatementLine struct {
 // period: the account it is, its currency, its opening balance, every
 // posting against it in the period, and where it closes.
 type CashAccountStatement struct {
-	AccountCode    string              `json:"account_code"`
-	AccountName    string              `json:"account_name"`
-	Currency       string              `json:"currency"`
-	From           string              `json:"from,omitempty"`
-	To             string              `json:"to,omitempty"`
+	AccountCode string `json:"account_code"`
+	AccountName string `json:"account_name"`
+	Currency    string `json:"currency"`
+	From        string `json:"from,omitempty"`
+	To          string `json:"to,omitempty"`
+	// Narrowed to one portfolio or one client where asked — echoed back so
+	// a reader of the JSON sees what the figures were filtered to, not
+	// just that they might have been.
+	PortfolioID    string              `json:"portfolio_id,omitempty"`
+	ClientID       string              `json:"client_id,omitempty"`
 	OpeningBalance float64             `json:"opening_balance"`
 	Lines          []CashStatementLine `json:"lines"`
 	TotalDebit     float64             `json:"total_debit"`
@@ -195,8 +226,15 @@ func transactionOpeningBalanceLookup(transactionIDs []string) (map[string]bool, 
 	}
 	opening := make(map[string]bool, len(rows))
 	for _, row := range rows {
-		opening[row.ID] = row.TxnType == models.TxnTypeReceipt &&
-			strings.HasPrefix(row.Narration, openingBalanceNarrationPrefix)
+		// Two shapes read as an account's own opening position, whatever its
+		// date: a portfolio's own lump-sum opening receipt (the narration
+		// shape above), and a line of a general OpeningBalanceBatch (see
+		// opening_balance.go) — every leg that type ever posts belongs to
+		// the account's starting position by construction, not to a window
+		// a statement happens to be filtered to.
+		opening[row.ID] = row.TxnType == models.TxnTypeOpeningBalance ||
+			(row.TxnType == models.TxnTypeReceipt &&
+				strings.HasPrefix(row.Narration, openingBalanceNarrationPrefix))
 	}
 	return opening, nil
 }
@@ -301,7 +339,7 @@ func belongsToOpeningBalance(leg models.JournalEntry, forceOpening map[string]bo
 // keeps its own JournalEntry.Amount (base currency) rather than vanishing
 // from the statement — see buildCashStatementLines' own reasoning for why
 // a gone transaction still stands.
-func BuildCashAccountStatement(accountCode, from, to string) (*CashAccountStatement, error) {
+func BuildCashAccountStatement(accountCode, from, to, portfolioID, clientID string) (*CashAccountStatement, error) {
 	accounts, err := accountLookup()
 	if err != nil {
 		return nil, err
@@ -312,8 +350,9 @@ func BuildCashAccountStatement(accountCode, from, to string) (*CashAccountStatem
 	}
 
 	var legs []models.JournalEntry
-	if err := DB.Where("account_code = ?", accountCode).
-		Order("entry_date ASC, created_at ASC").Find(&legs).Error; err != nil {
+	if err := cashLegsQuery(portfolioID, clientID).
+		Where("journal_entries.account_code = ?", accountCode).
+		Order("journal_entries.entry_date ASC, journal_entries.created_at ASC").Find(&legs).Error; err != nil {
 		return nil, err
 	}
 
@@ -350,6 +389,8 @@ func BuildCashAccountStatement(accountCode, from, to string) (*CashAccountStatem
 		Currency:       cashAccountCurrency(accountCode),
 		From:           fromDate,
 		To:             toDate,
+		PortfolioID:    strings.TrimSpace(portfolioID),
+		ClientID:       strings.TrimSpace(clientID),
 		OpeningBalance: opening,
 		Lines:          lines,
 		TotalDebit:     totalDebit,
@@ -371,13 +412,13 @@ func BuildCashAccountStatement(accountCode, from, to string) (*CashAccountStatem
 // custodian. See custodianCashBalances/computeBookAUM in aum.go, which the
 // universe's own cash total is struck from and which never counts it
 // either, for the same reason.
-func CashUniverseStatements(from, to string) ([]CashAccountStatement, error) {
+func CashUniverseStatements(from, to, portfolioID, clientID string) ([]CashAccountStatement, error) {
 	statements := make([]CashAccountStatement, 0, len(cashAccounts))
 	for _, code := range cashAccounts {
 		if code == AccCashHouse {
 			continue
 		}
-		statement, err := BuildCashAccountStatement(code, from, to)
+		statement, err := BuildCashAccountStatement(code, from, to, portfolioID, clientID)
 		if err != nil {
 			return nil, err
 		}

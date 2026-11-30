@@ -42,6 +42,19 @@ type PortfolioUpdateInput struct {
 	Currency        string   `json:"currency"`
 	PlacementAmount *float64 `json:"placement_amount"`
 
+	// The date an opening balance posted here — whether a first one, for a
+	// portfolio that never had one struck, or a correction to one already on
+	// file — is struck on. Blank means today. Only read alongside a
+	// PlacementAmount change; it does nothing on its own.
+	OpeningBalanceDate string `json:"opening_balance_date"`
+
+	// This mandate's own client-share split for a fixed-deposit placement's
+	// profit, standing over the asset class's approved default — see
+	// scheduleFor in fixed_deposit_profit.go. Nil (the zero value, since this
+	// is a pointer) leaves whatever is already on file; clear it by name to
+	// fall back to the asset class's own default.
+	ManagementFeeClientSharePct *float64 `json:"management_fee_client_share_pct"`
+
 	// Fields to empty, named by their JSON key — the same idiom the client
 	// edit uses for the same reason: a blank alone only ever means "leave this
 	// alone", so emptying a field has to be said explicitly.
@@ -104,6 +117,13 @@ func UpdatePortfolio(actor *models.User, portfolioID string, input PortfolioUpda
 		}
 		portfolio.FundID = &fund.ID
 	}
+	if input.ManagementFeeClientSharePct != nil {
+		pct := *input.ManagementFeeClientSharePct
+		if pct < 0 || pct > 100 {
+			return nil, BadRequest("The client's share must be between 0 and 100 per cent")
+		}
+		portfolio.ManagementFeeClientSharePct = &pct
+	}
 
 	if err := applyPortfolioClears(portfolio, input.Clear); err != nil {
 		return nil, err
@@ -144,16 +164,21 @@ func UpdatePortfolio(actor *models.User, portfolioID string, input PortfolioUpda
 //   - The client's own opening cash receipt has posted. That receipt (see
 //     recordPortfolioOpeningCashReceipt) put the placement amount, as it
 //     stood that day, into the ledger — Dr custody cash, Cr Client Trust
-//     Funds. In practice this posts in the very same transaction as the
-//     portfolio's own creation, so a real placement is never actually
-//     caught editable by this alone. Rather than lock the figure out for
-//     the life of the portfolio, a placement-amount correction here posts
-//     the difference as its own entry (see recordOpeningReceiptCorrection)
-//     — never rewriting the original posting, only adding to it, the same
-//     way a reversal corrects a mis-posted journal elsewhere in this
-//     package. Currency is not corrected this way: a currency change once
-//     real cash has posted would need every historical FX conversion
-//     redone, not just one entry, so that stays refused.
+//     Funds. In practice this usually posts in the very same transaction as
+//     the portfolio's own creation — a zero placement, or a portfolio
+//     raised before its custodian is settled, posts nothing there and
+//     leaves the account with no opening balance at all. Rather than lock
+//     the figure out for the life of the portfolio, a placement-amount
+//     change here posts straight into the ledger: a first opening receipt
+//     if the account never had one (OpeningBalanceDate lets this be struck
+//     on the day it should have been, not just today), or, once one has
+//     posted, the difference as its own correcting entry (see
+//     recordOpeningReceiptCorrection) — never rewriting the original
+//     posting, only adding to it, the same way a reversal corrects a
+//     mis-posted journal elsewhere in this package. Currency is not
+//     corrected this way: a currency change once real cash has posted would
+//     need every historical FX conversion redone, not just one entry, so
+//     that stays refused.
 func applyPortfolioFinancials(tx *gorm.DB, actorID int64, portfolio *models.Portfolio, input PortfolioUpdateInput) error {
 	currency := strings.ToUpper(strings.TrimSpace(input.Currency))
 	changingCurrency := currency != "" && currency != portfolio.Currency
@@ -184,6 +209,18 @@ func applyPortfolioFinancials(tx *gorm.DB, actorID int64, portfolio *models.Port
 	}
 
 	if changingPlacement {
+		openingDate, err := optionalDate(input.OpeningBalanceDate)
+		if err != nil {
+			return err
+		}
+		date := time.Now().Format(dateLayout)
+		if openingDate != nil {
+			if *openingDate > date {
+				return BadRequest("The opening balance date cannot be in the future")
+			}
+			date = *openingDate
+		}
+
 		receiptPosted, err := portfolioOpeningReceiptPosted(portfolio.ID)
 		if err != nil {
 			return err
@@ -191,7 +228,14 @@ func applyPortfolioFinancials(tx *gorm.DB, actorID int64, portfolio *models.Port
 		previous := portfolio.PlacementAmount
 		portfolio.PlacementAmount = *input.PlacementAmount
 		if receiptPosted {
-			if err := recordOpeningReceiptCorrection(tx, actorID, portfolio, previous, *input.PlacementAmount); err != nil {
+			if err := recordOpeningReceiptCorrection(tx, actorID, portfolio, previous, *input.PlacementAmount, date); err != nil {
+				return err
+			}
+		} else {
+			if strings.TrimSpace(portfolio.Custodian) == "" {
+				return BadRequest("A custodian must be set before an opening balance can be posted")
+			}
+			if _, err := recordPortfolioOpeningCashReceipt(tx, actorID, portfolio, portfolio.Custodian, date); err != nil {
 				return err
 			}
 		}
@@ -204,11 +248,10 @@ func applyPortfolioFinancials(tx *gorm.DB, actorID int64, portfolio *models.Port
 // common case, since that receipt posts in the same transaction as the
 // portfolio's own creation (see applyPortfolioFinancials). The original
 // posting is never rewritten; a second entry for just the difference is
-// posted instead, dated today rather than backdated to the opening, since
-// today is when the correction actually happens: a top-up receipt if the
-// corrected figure is higher than what was first recorded, a correcting
-// withdrawal if it is lower.
-func recordOpeningReceiptCorrection(tx *gorm.DB, actorID int64, portfolio *models.Portfolio, previousAmount, correctedAmount float64) error {
+// posted instead — dated today unless the caller gives this correction its
+// own as-of date — a top-up receipt if the corrected figure is higher than
+// what was first recorded, a correcting withdrawal if it is lower.
+func recordOpeningReceiptCorrection(tx *gorm.DB, actorID int64, portfolio *models.Portfolio, previousAmount, correctedAmount float64, date string) error {
 	delta := round2(correctedAmount - previousAmount)
 	if delta == 0 {
 		return nil
@@ -233,10 +276,9 @@ func recordOpeningReceiptCorrection(tx *gorm.DB, actorID int64, portfolio *model
 	if currency == "" {
 		currency = baseCurrency
 	}
-	today := time.Now().Format(dateLayout)
 	fxRate := 1.0
 	if currency != baseCurrency {
-		rate, err := holdingExchangeRate(currency, today)
+		rate, err := holdingExchangeRate(currency, date)
 		if err != nil {
 			return err
 		}
@@ -259,7 +301,7 @@ func recordOpeningReceiptCorrection(tx *gorm.DB, actorID int64, portfolio *model
 		ID:            uuid.NewString(),
 		Reference:     generateReference(txnType),
 		TxnType:       txnType,
-		TxnDate:       today,
+		TxnDate:       date,
 		PortfolioID:   &portfolio.ID,
 		ClientID:      &portfolio.ClientID,
 		Currency:      currency,
@@ -286,11 +328,12 @@ func recordOpeningReceiptCorrection(tx *gorm.DB, actorID int64, portfolio *model
 // each of those, so there is no "empty" for them to fall back to.
 func portfolioClearers(portfolio *models.Portfolio) map[string]func() {
 	return map[string]func(){
-		"mandate_type":     func() { portfolio.MandateType = "" },
-		"legacy_reference": func() { portfolio.LegacyReference = "" },
-		"inception_date":   func() { portfolio.InceptionDate = nil },
-		"custodian_id":     func() { portfolio.CustodianID = nil; portfolio.Custodian = "" },
-		"fund_id":          func() { portfolio.FundID = nil },
+		"mandate_type":                    func() { portfolio.MandateType = "" },
+		"legacy_reference":                func() { portfolio.LegacyReference = "" },
+		"inception_date":                  func() { portfolio.InceptionDate = nil },
+		"custodian_id":                    func() { portfolio.CustodianID = nil; portfolio.Custodian = "" },
+		"fund_id":                         func() { portfolio.FundID = nil },
+		"management_fee_client_share_pct": func() { portfolio.ManagementFeeClientSharePct = nil },
 	}
 }
 

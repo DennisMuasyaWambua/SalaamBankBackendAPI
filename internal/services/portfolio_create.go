@@ -197,12 +197,11 @@ func NewPortfolio(actor *models.User, input NewPortfolioInput) (*PortfolioResult
 		return nil, err
 	}
 
-	// The date the opening receipt is struck on: today for a new portfolio,
-	// or the date the legacy capture says the firm already held it since —
-	// never today for a legacy one, which would misdate money received
-	// before this system existed.
+	// The date the opening receipt is struck on: the date given — a legacy
+	// capture's own inception date, or any other portfolio's own chosen
+	// as-of date — or today when none was given at all.
 	openingDate := time.Now().Format(dateLayout)
-	if legacy && inception != nil {
+	if inception != nil {
 		openingDate = *inception
 	}
 
@@ -211,7 +210,11 @@ func NewPortfolio(actor *models.User, input NewPortfolioInput) (*PortfolioResult
 		if err := tx.Omit("IPS", "Orders", "Assignments").Create(&portfolio).Error; err != nil {
 			return err
 		}
-		if _, err := recordPortfolioOpeningCashReceipt(tx, actor.ID, &portfolio, custodian, openingDate); err != nil {
+		custodianName := ""
+		if custodian != nil {
+			custodianName = custodian.Name
+		}
+		if _, err := recordPortfolioOpeningCashReceipt(tx, actor.ID, &portfolio, custodianName, openingDate); err != nil {
 			return err
 		}
 		if len(assignments) > 0 {
@@ -300,12 +303,13 @@ func NewPortfolio(actor *models.User, input NewPortfolioInput) (*PortfolioResult
 // Run inside the caller's own transaction, so the portfolio and its
 // opening receipt are created together or not at all.
 func recordPortfolioOpeningCashReceipt(tx *gorm.DB, actorID int64, portfolio *models.Portfolio,
-	custodian *models.Custodian, date string) (string, error) {
-	if round2(portfolio.PlacementAmount) <= 0 || custodian == nil {
+	custodianName string, date string) (string, error) {
+	custodianName = strings.TrimSpace(custodianName)
+	if round2(portfolio.PlacementAmount) <= 0 || custodianName == "" {
 		return "", nil
 	}
 
-	cashAccount, err := cashAccountFor(custodian.Name, portfolio.Currency)
+	cashAccount, err := cashAccountFor(custodianName, portfolio.Currency)
 	if err != nil {
 		return "", err
 	}
@@ -341,7 +345,7 @@ func recordPortfolioOpeningCashReceipt(tx *gorm.DB, actorID int64, portfolio *mo
 	}
 
 	now := time.Now()
-	narration := fmt.Sprintf("Opening cash balance for %s on %s", portfolio.Name, custodian.Name)
+	narration := fmt.Sprintf("Opening cash balance for %s on %s", portfolio.Name, custodianName)
 	txn := &models.Transaction{
 		ID:            uuid.NewString(),
 		Reference:     generateReference(models.TxnTypeReceipt),

@@ -228,6 +228,30 @@ func PushFixedDepositProfitHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, result)
 }
 
+// SetOpeningAccruedProfitHandler seeds a historical placement's already-
+// accrued profit at cutover. POST /api/orders/{orderID}/opening-accrued-profit
+func SetOpeningAccruedProfitHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	var input struct {
+		Amount float64 `json:"amount"`
+		Reason string  `json:"reason"`
+	}
+	if err := decode(r, &input); err != nil {
+		writeError(w, err)
+		return
+	}
+	order, err := services.SetOpeningAccruedProfit(actor, chi.URLParam(r, "orderID"), input.Amount, input.Reason)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, order)
+}
+
 // SukukCouponScheduleHandler is one sukuk's coupon calendar — what each
 // coupon date pays, and which of them have already been collected.
 // GET /api/orders/{orderID}/coupon-schedule?as_of=YYYY-MM-DD
