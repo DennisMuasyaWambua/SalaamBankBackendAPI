@@ -9,6 +9,7 @@ import (
 	"fundmanagementbackend/internal/storage"
 	"log/slog"
 	"net/http"
+	"os"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -143,7 +144,19 @@ func main() {
 
 	router := chi.NewRouter()
 	router.Use(loggingMiddleware(logger))
-	slog.Info("Starting server on :8080")
+
+	// Render (and most other platforms-as-a-service) assign the port to
+	// listen on through this env var and health-check that one specifically
+	// — a hardcoded port here would have the app come up healthy on its own
+	// terms while the platform's own check against the port it actually
+	// assigned never succeeds, timing the deploy out regardless of how fast
+	// boot itself is. Local development sets nothing, so 8080 stays the
+	// default there.
+	port := os.Getenv("PORT")
+	if port == "" {
+		port = "8080"
+	}
+	slog.Info("Starting server", "port", port)
 
 	router.Get("/", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, "Hello, World!")
@@ -151,5 +164,5 @@ func main() {
 	})
 	routes.RegisterRoutes(router)
 
-	http.ListenAndServe(":8080", router)
+	http.ListenAndServe(":"+port, router)
 }
