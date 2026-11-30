@@ -294,7 +294,6 @@ var AllPermissions = []string{
 	PermLedgerWrite,
 	PermLedgerPost,
 	PermLedgerReverse,
-	PermCashAccountsRead,
 	PermCashAccountsWrite,
 	PermCashAccountsReveal,
 	PermPricesRead,
@@ -673,23 +672,72 @@ func revokeSeparatedDuties(role models.Role) {
 // two fixed roles are the exception and are rewritten every boot, which is
 // also how a permission added to the catalogue reaches administrators
 // without anyone having to grant it. Safe to run on every boot.
+// SeedPermissions lays down every permission AllPermissions names and
+// grants each role its own defaults — on a deployment with nothing yet, or
+// catching one up after a grant was added to RolePermissions since.
+//
+// Reads and writes in batches rather than one row at a time: against a
+// local database the difference is immaterial, but against a managed
+// Postgres instance behind a pooler — where every round trip costs what a
+// local one does not — one existence check per permission and one lookup
+// per role turns what should be two or three queries into several hundred,
+// which is minutes of boot time this function alone has no business
+// costing.
 func SeedPermissions() {
+	var existingPermissions []models.Permission
+	if err := DB.Find(&existingPermissions).Error; err != nil {
+		slog.Error("Failed to load existing permissions", "error", err)
+		return
+	}
 	catalogue := make(map[string]models.Permission, len(AllPermissions))
+	for _, permission := range existingPermissions {
+		catalogue[permission.Name] = permission
+	}
 
+	missing := make([]models.Permission, 0)
 	for _, name := range AllPermissions {
+		if _, found := catalogue[name]; found {
+			continue
+		}
 		permission := models.Permission{Name: name}
-		if err := DB.Where("name = ?", name).FirstOrCreate(&permission).Error; err != nil {
-			slog.Error("Failed to seed permission", "permission", name, "error", err)
+		missing = append(missing, permission)
+		// Queued immediately, not only once the batch below actually
+		// creates it — AllPermissions names the same permission more than
+		// once here and there, and without this a fresh database would see
+		// every repeat as still missing and try to insert the same unique
+		// name twice in one batch, which the chart's own constraint refuses
+		// outright.
+		catalogue[name] = permission
+	}
+	if len(missing) > 0 {
+		if err := DB.Create(&missing).Error; err != nil {
+			slog.Error("Failed to seed permissions", "error", err)
 			return
 		}
-		catalogue[name] = permission
+		for _, permission := range missing {
+			catalogue[permission.Name] = permission
+		}
+	}
+
+	roleNames := make([]string, 0, len(RolePermissions))
+	for roleName := range RolePermissions {
+		roleNames = append(roleNames, roleName)
+	}
+	var roleRows []models.Role
+	if err := DB.Where("name IN ?", roleNames).Find(&roleRows).Error; err != nil {
+		slog.Error("Failed to load roles for permission seeding", "error", err)
+		return
+	}
+	rolesByName := make(map[string]models.Role, len(roleRows))
+	for _, role := range roleRows {
+		rolesByName[role.Name] = role
 	}
 
 	now := time.Now()
 	for roleName, granted := range RolePermissions {
-		var role models.Role
-		if err := DB.Where("name = ?", roleName).First(&role).Error; err != nil {
-			slog.Error("Failed to load role for permission seeding", "role", roleName, "error", err)
+		role, found := rolesByName[roleName]
+		if !found {
+			slog.Error("Failed to load role for permission seeding", "role", roleName)
 			continue
 		}
 

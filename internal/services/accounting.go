@@ -491,24 +491,40 @@ var chartOfAccountsSeed = []models.LedgerAccount{
 // EnsureChartOfAccountsSeeded lays the firm's own chart down the first time
 // — never touching a code that already exists, so a deployment the risk
 // desk or finance has already customised is left exactly as they made it.
+//
+// Checked and written as one batch rather than one round trip per code:
+// against a managed Postgres instance behind a pooler, where every round
+// trip costs what a local one does not, a one-row-at-a-time existence
+// check over this whole chart is minutes of boot time it has no business
+// costing — and on every boot after the first, where every code already
+// exists, that cost buys nothing at all.
 func EnsureChartOfAccountsSeeded() {
+	var existingCodes []string
+	if err := DB.Model(&models.LedgerAccount{}).Pluck("code", &existingCodes).Error; err != nil {
+		slog.Error("Could not check which chart-of-accounts codes already exist", "error", err)
+		return
+	}
+	known := make(map[string]bool, len(existingCodes))
+	for _, code := range existingCodes {
+		known[code] = true
+	}
+
+	now := time.Now()
+	missing := make([]models.LedgerAccount, 0)
 	for _, account := range chartOfAccountsSeed {
-		var existing models.LedgerAccount
-		err := DB.Where("code = ?", account.Code).First(&existing).Error
-		if err == nil {
-			continue
-		}
-		if !errors.Is(err, gorm.ErrRecordNotFound) {
-			slog.Error("Could not check whether a chart-of-accounts code already exists",
-				"code", account.Code, "error", err)
+		if known[account.Code] {
 			continue
 		}
 		account.IsActive = true
 		account.Currency = "MULTI"
-		account.CreatedAt = time.Now()
-		if err := DB.Create(&account).Error; err != nil {
-			slog.Error("Could not seed a chart-of-accounts entry", "code", account.Code, "error", err)
-		}
+		account.CreatedAt = now
+		missing = append(missing, account)
+	}
+	if len(missing) == 0 {
+		return
+	}
+	if err := DB.Create(&missing).Error; err != nil {
+		slog.Error("Could not seed the chart of accounts", "error", err)
 	}
 }
 
