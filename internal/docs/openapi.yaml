@@ -934,21 +934,6 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/Forbidden" }
 
-  /api/ips:
-    get:
-      tags: [Portfolios]
-      summary: All investment policy statements
-      description: "Requires `portfolios:read`."
-      responses:
-        "200":
-          description: Mandates
-          content:
-            application/json:
-              schema:
-                type: array
-                items: { $ref: "#/components/schemas/IPSMandate" }
-        "403": { $ref: "#/components/responses/Forbidden" }
-
   /api/custodians:
     get:
       tags: [Portfolios]
