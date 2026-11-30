@@ -52,17 +52,59 @@ func databaseLogger() gormlogger.Interface {
 	)
 }
 
+// ConnectToDatabase opens the pool and blocks the boot sequence until it is
+// actually reachable, retrying with a short backoff rather than handing a
+// broken *gorm.DB to SynchronizeDatabase the moment the very first dial
+// fails — a cloud Postgres instance (or the pooler in front of it) is not
+// always up the instant this process is, and failing fast on one clear
+// error here beats a boot log full of "sql: database is closed" from every
+// migration step that follows a connection that never came up.
+//
+// Exits the process once every attempt is spent: there is nothing useful
+// this service can do without its own database, so running on anyway would
+// only turn one clear failure into dozens of confusing ones downstream.
 func ConnectToDatabase() {
 	dsn := os.Getenv("DB_DSN_URL")
 	if dsn == "" {
 		slog.Error("Database DSN not found in environment variables")
+		os.Exit(1)
 	}
-	var err error
-	DB, err = gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: databaseLogger()})
-	if err != nil {
-		slog.Error("Failed to connect to database", "error", err)
+
+	const attempts = 5
+	var lastErr error
+	for attempt := 1; attempt <= attempts; attempt++ {
+		db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: databaseLogger()})
+		if err == nil {
+			sqlDB, pingErr := db.DB()
+			if pingErr == nil {
+				pingErr = sqlDB.Ping()
+			}
+			if pingErr == nil {
+				// A connection the pool has held idle longer than this is
+				// recycled before use rather than trusted — a managed
+				// Postgres instance (and any pooler sitting in front of it,
+				// like Supabase's Supavisor) commonly drops a connection
+				// server-side well before this driver would otherwise
+				// notice on its own.
+				sqlDB.SetMaxOpenConns(10)
+				sqlDB.SetMaxIdleConns(5)
+				sqlDB.SetConnMaxLifetime(5 * time.Minute)
+				sqlDB.SetConnMaxIdleTime(2 * time.Minute)
+				DB = db
+				slog.Info("Successfully connected to the database")
+				return
+			}
+			err = pingErr
+		}
+		lastErr = err
+		slog.Error("Could not connect to the database, retrying",
+			"attempt", attempt, "of", attempts, "error", err)
+		if attempt < attempts {
+			time.Sleep(time.Duration(attempt) * 2 * time.Second)
+		}
 	}
-	slog.Info("Successfully connected to the database")
+	slog.Error("Giving up connecting to the database", "error", lastErr)
+	os.Exit(1)
 }
 
 // migrationOrder is every table this system owns, in the order it is
