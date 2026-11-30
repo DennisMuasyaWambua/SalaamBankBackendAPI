@@ -10,12 +10,38 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 
 	"go.uber.org/zap"
 )
+
+// bootGate is what the server listens behind from the moment the process
+// binds its port until the migration and seed chain below has actually
+// finished. A platform like Render assigns the port this process listens on
+// and judges the deploy healthy the moment something answers on it — not
+// once every route is registered — so a slow migration pass against a
+// high-latency database (a pooled connection to a managed Postgres
+// instance, say, every round trip costing what a local one does not) must
+// never be what that health check is timed against. Binding the port first
+// and answering every request with a plain 503 until boot finishes
+// decouples the two: the deploy is marked healthy right away, and a request
+// that arrives in that brief window gets a clean, honest answer instead of
+// a hung connection or a reset one.
+type bootGate struct {
+	ready atomic.Pointer[http.Handler]
+}
+
+func (g *bootGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if h := g.ready.Load(); h != nil {
+		(*h).ServeHTTP(w, r)
+		return
+	}
+	w.Header().Set("Retry-After", "5")
+	http.Error(w, "Starting up — try again shortly", http.StatusServiceUnavailable)
+}
 
 func loggingMiddleware(logger *zap.Logger) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
@@ -59,6 +85,24 @@ func main() {
 		return
 	}
 	defer logger.Sync()
+
+	// Bound and listening before anything below runs — see bootGate's own
+	// comment for why. Render (and most other platforms-as-a-service)
+	// assign the port to listen on through this env var and health-check
+	// that one specifically; local development sets nothing, so 8080 stays
+	// the default there.
+	port := os.Getenv("PORT")
+	if port == "" {
+		port = "8080"
+	}
+	gate := &bootGate{}
+	go func() {
+		slog.Info("Listening", "port", port)
+		if err := http.ListenAndServe(":"+port, gate); err != nil {
+			slog.Error("Server stopped", "error", err)
+		}
+	}()
+
 	// flushes buffer, if any
 	services.ConnectToDatabase()
 	services.SynchronizeDatabase()
@@ -145,24 +189,17 @@ func main() {
 	router := chi.NewRouter()
 	router.Use(loggingMiddleware(logger))
 
-	// Render (and most other platforms-as-a-service) assign the port to
-	// listen on through this env var and health-check that one specifically
-	// — a hardcoded port here would have the app come up healthy on its own
-	// terms while the platform's own check against the port it actually
-	// assigned never succeeds, timing the deploy out regardless of how fast
-	// boot itself is. Local development sets nothing, so 8080 stays the
-	// default there.
-	port := os.Getenv("PORT")
-	if port == "" {
-		port = "8080"
-	}
-	slog.Info("Starting server", "port", port)
-
 	router.Get("/", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, "Hello, World!")
 		slog.Info("Received request", "method", r.Method, "path", r.URL.Path)
 	})
 	routes.RegisterRoutes(router)
 
-	http.ListenAndServe(":"+port, router)
+	// Everything above has finished — the gate now answers every request the
+	// same way it would have all along without it.
+	var handler http.Handler = router
+	gate.ready.Store(&handler)
+	slog.Info("Ready to serve")
+
+	select {}
 }
