@@ -67,9 +67,20 @@ func accountLookup() (map[string]models.LedgerAccount, error) {
 // first — the order a running balance has to be accumulated in.
 func postedTransactions(filters TransactionFilters) ([]models.Transaction, error) {
 	filters.Status = models.TxnPosted
-	transactions, err := queryTransactions(filters)
+	all, err := queryTransactions(filters)
 	if err != nil {
 		return nil, err
+	}
+	// A reversed transaction drops out here (it is REVERSED, not POSTED), so
+	// its reversal must drop out with it: a reversal carries the original's
+	// type, and counting it alone would book a reversed withdrawal as a
+	// second withdrawal. The pair nets to nothing, which is what the ledger
+	// says too.
+	transactions := all[:0]
+	for _, transaction := range all {
+		if transaction.ReversalOfID == nil {
+			transactions = append(transactions, transaction)
+		}
 	}
 	sort.SliceStable(transactions, func(i, j int) bool {
 		if transactions[i].TxnDate != transactions[j].TxnDate {
@@ -669,7 +680,7 @@ func BuildGeneralLedger(accountCode, from, to string) ([]GeneralLedgerRow, error
 	}
 
 	var entries []models.JournalEntry
-	if err := query.Order("entry_date DESC, entry_no DESC").Find(&entries).Error; err != nil {
+	if err := query.Order("entry_date DESC, entry_no DESC, side DESC, account_code").Find(&entries).Error; err != nil {
 		return nil, err
 	}
 	if len(entries) == 0 {
@@ -688,41 +699,61 @@ func BuildGeneralLedger(accountCode, from, to string) ([]GeneralLedgerRow, error
 		return nil, err
 	}
 
-	byEntry := make(map[string]*GeneralLedgerRow)
+	// A journal's lines share one entry number. A journal of one debit and
+	// one credit reads as a single row, as it always has; a journal of more
+	// lines reads as one row per line, the debit or credit column filled in
+	// as the line is — pairing them up would have to invent which debit a
+	// given credit belongs to.
+	groups := make(map[string][]models.JournalEntry)
 	order := make([]string, 0, len(entries)/2)
-
 	for _, entry := range entries {
-		row, seen := byEntry[entry.EntryNo]
-		if !seen {
-			row = &GeneralLedgerRow{
-				EntryNo:       entry.EntryNo,
-				EntryDate:     entry.EntryDate,
-				Narrative:     entry.Narrative,
-				TransactionID: entry.TransactionID,
-				Amount:        entry.Amount,
-				Currency:      entry.Currency,
-				Status:        "Posted",
-			}
-			if reversedTransactions[entry.TransactionID] {
-				row.Status = "Reversed"
-			}
-			byEntry[entry.EntryNo] = row
-			order = append(order, entry.EntryNo)
+		key := entry.EntryNo + "|" + entry.TransactionID
+		if _, seen := groups[key]; !seen {
+			order = append(order, key)
 		}
-
-		name := accounts[entry.AccountCode].Name
-		if entry.Side == models.SideDebit {
-			row.DebitAccount = entry.AccountCode
-			row.DebitName = name
-		} else {
-			row.CreditAccount = entry.AccountCode
-			row.CreditName = name
-		}
+		groups[key] = append(groups[key], entry)
 	}
 
-	rows := make([]GeneralLedgerRow, 0, len(order))
-	for _, entryNo := range order {
-		rows = append(rows, *byEntry[entryNo])
+	rows := make([]GeneralLedgerRow, 0, len(entries))
+	for _, key := range order {
+		legs := groups[key]
+		status := "Posted"
+		if reversedTransactions[legs[0].TransactionID] {
+			status = "Reversed"
+		}
+		row := func(entry models.JournalEntry) GeneralLedgerRow {
+			narrative := entry.Narrative
+			if strings.TrimSpace(entry.LineNarrative) != "" && len(legs) > 2 {
+				narrative = entry.LineNarrative
+			}
+			return GeneralLedgerRow{
+				EntryNo: entry.EntryNo, EntryDate: entry.EntryDate, Narrative: narrative,
+				TransactionID: entry.TransactionID, Amount: entry.Amount, Currency: entry.Currency,
+				Status: status,
+			}
+		}
+
+		if len(legs) == 2 && legs[0].Side != legs[1].Side && legs[0].Amount == legs[1].Amount {
+			paired := row(legs[0])
+			for _, leg := range legs {
+				if leg.Side == models.SideDebit {
+					paired.DebitAccount, paired.DebitName = leg.AccountCode, accounts[leg.AccountCode].Name
+				} else {
+					paired.CreditAccount, paired.CreditName = leg.AccountCode, accounts[leg.AccountCode].Name
+				}
+			}
+			rows = append(rows, paired)
+			continue
+		}
+		for _, leg := range legs {
+			line := row(leg)
+			if leg.Side == models.SideDebit {
+				line.DebitAccount, line.DebitName = leg.AccountCode, accounts[leg.AccountCode].Name
+			} else {
+				line.CreditAccount, line.CreditName = leg.AccountCode, accounts[leg.AccountCode].Name
+			}
+			rows = append(rows, line)
+		}
 	}
 	return rows, nil
 }

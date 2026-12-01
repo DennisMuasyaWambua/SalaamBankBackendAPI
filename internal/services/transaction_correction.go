@@ -179,7 +179,7 @@ func CorrectTransaction(actor *models.User, transactionID string, input Transact
 
 		var result CorrectedTransactionResult
 		err = DB.Transaction(func(tx *gorm.DB) error {
-			reversal, err := reverseTransactionTx(tx, actor, original, reason)
+			reversal, err := reverseJournalTx(tx, actor.ID, original, reason, "", false)
 			if err != nil {
 				return err
 			}
@@ -212,7 +212,8 @@ func CorrectTransaction(actor *models.User, transactionID string, input Transact
 					replacement.DebitAccount = fixedAccount
 					replacement.CreditAccount = line.account
 				}
-				if err := tx.Create(replacement).Error; err != nil {
+				replacement.Source = original.Source
+				if err := captureSinglePairTx(tx, actor.ID, replacement); err != nil {
 					return err
 				}
 				result.Replacements = append(result.Replacements, replacement)
@@ -224,7 +225,7 @@ func CorrectTransaction(actor *models.User, transactionID string, input Transact
 		}
 
 		RecordAudit(actor, AuditModuleAccounting, "Corrected transaction", original.Reference,
-			fmt.Sprintf("Reversed and replaced with %d line(s) totalling %s %s, awaiting a checker's post",
+			fmt.Sprintf("Reversed and replaced with %d line(s) totalling %s %s, through maker-checker",
 				len(result.Replacements), original.Currency, plainAmount(amount)))
 		return &result, nil
 	}
@@ -256,7 +257,7 @@ func CorrectTransaction(actor *models.User, transactionID string, input Transact
 
 	var result CorrectedTransactionResult
 	err = DB.Transaction(func(tx *gorm.DB) error {
-		reversal, err := reverseTransactionTx(tx, actor, original, reason)
+		reversal, err := reverseJournalTx(tx, actor.ID, original, reason, "", false)
 		if err != nil {
 			return err
 		}
@@ -283,7 +284,8 @@ func CorrectTransaction(actor *models.User, transactionID string, input Transact
 			MakerID:            actor.ID,
 			CreatedAt:          now,
 		}
-		if err := tx.Create(replacement).Error; err != nil {
+		replacement.Source = original.Source
+		if err := captureSinglePairTx(tx, actor.ID, replacement); err != nil {
 			return err
 		}
 		result.Replacement = replacement
@@ -294,7 +296,7 @@ func CorrectTransaction(actor *models.User, transactionID string, input Transact
 	}
 
 	RecordAudit(actor, AuditModuleAccounting, "Corrected transaction", original.Reference,
-		fmt.Sprintf("Reversed and replaced with %s %s, awaiting a checker's post",
+		fmt.Sprintf("Reversed and replaced with %s %s, through maker-checker",
 			result.Replacement.Currency, plainAmount(result.Replacement.Amount)))
 	return &result, nil
 }

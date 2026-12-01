@@ -3,6 +3,7 @@ package services
 import (
 	"os"
 	"testing"
+	"time"
 
 	"fundmanagementbackend/internal/models"
 
@@ -32,6 +33,12 @@ func TestTransactionEditAndDeleteDB(t *testing.T) {
 		t.Fatalf("connect: %v", err)
 	}
 	DB = database
+
+	// Capture waits for a checker only while maker-checker is on; this test
+	// is about that wait, so it switches it on and puts it back after.
+	previous := settingValue(DB, SettingMakerChecker)
+	DB.Save(&models.SystemSetting{Key: SettingMakerChecker, Value: "true", UpdatedAt: time.Now()})
+	defer DB.Save(&models.SystemSetting{Key: SettingMakerChecker, Value: previous, UpdatedAt: time.Now()})
 
 	maker := &models.User{ID: 7}
 	checker := &models.User{ID: 5}

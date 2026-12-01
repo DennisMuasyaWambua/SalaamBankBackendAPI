@@ -169,6 +169,7 @@ var migrationOrder = []any{
 	&models.LedgerAccount{},
 	&models.Transaction{},
 	&models.JournalEntry{},
+	&models.SystemSetting{},
 	// A client's historical position captured as a batch of balanced lines
 	// — after Transaction/JournalEntry, which PostOpeningBalanceBatch posts
 	// each line through.
@@ -307,6 +308,8 @@ func SynchronizeDatabase() {
 	// write — plus the shape rules behind the reconciliation and mandate
 	// registers.
 	ensureDayCloseSchema()
+	ensureJournalSchema()
+	backfillJournalLineDimensions()
 	EnsureMandateRulesSeeded()
 	// The pre-trade check's own reference sequence and shape rules, and the
 	// suitability matrix's starting cells.
