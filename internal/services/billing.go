@@ -328,10 +328,21 @@ type BankMovement struct {
 // single blended one, so the feed covers all of them.
 var cashAccounts = []string{AccCashBOAKES, AccCashBOAUSD, AccCashAbsaKES, AccCashAbsaUSD, AccCashHouse}
 
-func ListBankMovements() ([]BankMovement, error) {
+// ListBankMovements is the banking feed, newest first — every custody and
+// house cash account's own movements, capped at 200 rows. from/to narrow it
+// to a date window (the dashboard's own cash-movement card uses this; the
+// Accounting module's own Banking tab leaves both blank for its usual
+// most-recent-200 view).
+func ListBankMovements(from, to string) ([]BankMovement, error) {
+	query := DB.Where("account_code IN ?", cashAccounts)
+	if value := strings.TrimSpace(from); value != "" {
+		query = query.Where("entry_date >= ?", value)
+	}
+	if value := strings.TrimSpace(to); value != "" {
+		query = query.Where("entry_date <= ?", value)
+	}
 	var legs []models.JournalEntry
-	if err := DB.Where("account_code IN ?", cashAccounts).
-		Order("entry_date DESC, created_at DESC").Limit(200).Find(&legs).Error; err != nil {
+	if err := query.Order("entry_date DESC, created_at DESC").Limit(200).Find(&legs).Error; err != nil {
 		return nil, err
 	}
 

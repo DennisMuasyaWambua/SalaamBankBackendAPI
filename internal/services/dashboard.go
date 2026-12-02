@@ -292,6 +292,90 @@ func buildProfitTrend(now time.Time) (*ProfitTrend, error) {
 	return bucketProfitTrend(now, rows), nil
 }
 
+// maxProfitTrendRangeMonths caps a caller-chosen range, so a chart asked for
+// "everything" draws at most this many points rather than one per month
+// since the firm's first posting.
+const maxProfitTrendRangeMonths = 60
+
+// BuildProfitTrendRange is the dashboard's own profit trend, over whatever
+// window the reader picked rather than the fixed trailing twelve months
+// BuildDashboardSummary always shows — the one piece of the dashboard the
+// date filter actually narrows; AUM and Cash stay "as of now" the same as
+// everywhere else, since there is no approved order or ledger balance to
+// read as of a day that is not today.
+func BuildProfitTrendRange(from, to string) (*ProfitTrend, error) {
+	toDate, err := optionalDate(to)
+	if err != nil {
+		return nil, err
+	}
+	end := time.Now()
+	if toDate != nil {
+		if parsed, err := time.Parse(dateLayout, *toDate); err == nil {
+			end = parsed
+		}
+	}
+	end = time.Date(end.Year(), end.Month(), 1, 0, 0, 0, 0, time.UTC)
+
+	fromDate, err := optionalDate(from)
+	if err != nil {
+		return nil, err
+	}
+	start := profitTrendStart(end)
+	if fromDate != nil {
+		if parsed, err := time.Parse(dateLayout, *fromDate); err == nil {
+			start = time.Date(parsed.Year(), parsed.Month(), 1, 0, 0, 0, 0, time.UTC)
+		}
+	}
+	if start.After(end) {
+		return nil, BadRequest("The range's start must not be after its end")
+	}
+	if months := monthsBetween(start, end); months > maxProfitTrendRangeMonths {
+		start = end.AddDate(0, -(maxProfitTrendRangeMonths - 1), 0)
+	}
+
+	var rows []profitRow
+	if err := DB.Model(&models.Transaction{}).
+		Select("txn_date, base_amount").
+		Where("txn_type = ? AND status = ? AND reversal_of_id IS NULL AND txn_date >= ? AND txn_date < ?",
+			models.TxnTypeProfit, models.TxnPosted, start.Format(dateLayout), end.AddDate(0, 1, 0).Format(dateLayout)).
+		Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	return bucketProfitTrendRange(start, end, rows), nil
+}
+
+func monthsBetween(start, end time.Time) int {
+	return (end.Year()-start.Year())*12 + int(end.Month()-start.Month()) + 1
+}
+
+// bucketProfitTrendRange is bucketProfitTrend generalised to an arbitrary
+// start and end month instead of always ending at "now".
+func bucketProfitTrendRange(start, end time.Time, rows []profitRow) *ProfitTrend {
+	byMonth := make(map[string]float64, monthsBetween(start, end))
+	for _, row := range rows {
+		date := normaliseDate(row.TxnDate)
+		if len(date) < 7 {
+			continue
+		}
+		byMonth[date[:7]] += row.BaseAmount
+	}
+
+	trend := &ProfitTrend{
+		Basis:  profitTrendBasis,
+		From:   start.Format("2006-01"),
+		To:     end.Format("2006-01"),
+		Points: make([]ProfitPoint, 0, monthsBetween(start, end)),
+	}
+	for month := start; !month.After(end); month = month.AddDate(0, 1, 0) {
+		period := month.Format("2006-01")
+		amount := round2(byMonth[period])
+		trend.Points = append(trend.Points, ProfitPoint{Period: period, Amount: amount})
+		trend.Total += amount
+	}
+	trend.Total = round2(trend.Total)
+	return trend
+}
+
 // bucketProfitTrend folds the rows into one point per month of the window,
 // oldest first, with months that saw no profit present at zero. A row dated
 // outside the window is ignored rather than trusted to the query that

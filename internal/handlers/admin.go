@@ -32,6 +32,19 @@ func DashboardDrilldownHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, drilldown)
 }
 
+// ProfitTrendRangeHandler GET /api/dashboard/profit-trend?from=&to=
+// The dashboard's own date filter — every other dashboard figure stays "as
+// of now"; this is the one that reads over a window the caller picks.
+func ProfitTrendRangeHandler(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	trend, err := services.BuildProfitTrendRange(query.Get("from"), query.Get("to"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, trend)
+}
+
 // ListUsersHandler GET /api/admin/users
 func ListUsersHandler(w http.ResponseWriter, r *http.Request) {
 	users, err := services.ListUsers()

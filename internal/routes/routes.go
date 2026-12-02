@@ -856,6 +856,8 @@ func registerDashboardRoutes(r chi.Router) {
 			Get("/summary", handlers.DashboardSummaryHandler)
 		r.With(auth.RequirePermission(services.PermDashboardRead)).
 			Get("/drilldown", handlers.DashboardDrilldownHandler)
+		r.With(auth.RequirePermission(services.PermDashboardRead)).
+			Get("/profit-trend", handlers.ProfitTrendRangeHandler)
 	})
 }
 

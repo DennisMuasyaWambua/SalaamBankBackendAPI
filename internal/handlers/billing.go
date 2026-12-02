@@ -158,9 +158,10 @@ func SettlePayablesHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, posted)
 }
 
-// BankMovementsHandler GET /api/accounting/banking
+// BankMovementsHandler GET /api/accounting/banking?from=&to=
 func BankMovementsHandler(w http.ResponseWriter, r *http.Request) {
-	movements, err := services.ListBankMovements()
+	query := r.URL.Query()
+	movements, err := services.ListBankMovements(query.Get("from"), query.Get("to"))
 	if err != nil {
 		writeError(w, err)
 		return
