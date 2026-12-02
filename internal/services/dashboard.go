@@ -273,23 +273,64 @@ func profitTrendStart(now time.Time) time.Time {
 	return firstOfMonth.AddDate(0, -(profitTrendMonths - 1), 0)
 }
 
-// buildProfitTrend sums posted PROFIT transactions by calendar month over the
+// buildProfitTrend sums income recognised by calendar month over the
 // trailing window that ends at the month `now` falls in.
-//
-// A reversal is itself a POSTED transaction of the same type — the original is
-// what gets marked REVERSED — so counting every posted row would add the
-// reversal on top rather than cancel the original. Reversal rows are left out
-// and the REVERSED original is excluded by status, which nets the pair to nil.
 func buildProfitTrend(now time.Time) (*ProfitTrend, error) {
-	var rows []profitRow
-	if err := DB.Model(&models.Transaction{}).
-		Select("txn_date, base_amount").
-		Where("txn_type = ? AND status = ? AND reversal_of_id IS NULL AND txn_date >= ?",
-			models.TxnTypeProfit, models.TxnPosted, profitTrendStart(now).Format(dateLayout)).
-		Scan(&rows).Error; err != nil {
+	rows, err := incomeRows(profitTrendStart(now).Format(dateLayout), now.Format(dateLayout))
+	if err != nil {
 		return nil, err
 	}
 	return bucketProfitTrend(now, rows), nil
+}
+
+// incomeRows is every posting against an income-type ledger account within
+// a date range, one row per journal leg, signed the way income reads — a
+// credit (income recognised) positive, a debit (a reversal, or a contra
+// entry correcting one) negative — so summing them by month is this firm's
+// own definition of "profit earned", the same ledger accounts BuildProfitAndLoss
+// reads rather than a single transaction type.
+//
+// This is deliberately not scoped to models.TxnTypeProfit: the fixed-deposit
+// profit-accrual engine (accrualLegsFor) recognises income through ordinary
+// JOURNAL-type postings against these same accounts, which a transaction-type
+// filter would miss entirely — the one thing that actually earns this firm
+// most of its profit would otherwise never appear on its own trend.
+func incomeRows(from, to string) ([]profitRow, error) {
+	accounts, err := ListLedgerAccounts()
+	if err != nil {
+		return nil, err
+	}
+	codes := make([]string, 0, len(accounts))
+	for _, account := range accounts {
+		if account.Type == models.AccountIncome && account.Level == "ACCOUNT" {
+			codes = append(codes, account.Code)
+		}
+	}
+	if len(codes) == 0 {
+		return nil, nil
+	}
+
+	var legs []struct {
+		EntryDate string
+		Side      string
+		Amount    float64
+	}
+	if err := DB.Model(&models.JournalEntry{}).
+		Select("entry_date, side, amount").
+		Where("account_code IN ? AND entry_date >= ? AND entry_date <= ?", codes, from, to).
+		Scan(&legs).Error; err != nil {
+		return nil, err
+	}
+
+	rows := make([]profitRow, 0, len(legs))
+	for _, leg := range legs {
+		amount := leg.Amount
+		if leg.Side == models.SideDebit {
+			amount = -amount
+		}
+		rows = append(rows, profitRow{TxnDate: leg.EntryDate, BaseAmount: amount})
+	}
+	return rows, nil
 }
 
 // maxProfitTrendRangeMonths caps a caller-chosen range, so a chart asked for
@@ -333,12 +374,8 @@ func BuildProfitTrendRange(from, to string) (*ProfitTrend, error) {
 		start = end.AddDate(0, -(maxProfitTrendRangeMonths - 1), 0)
 	}
 
-	var rows []profitRow
-	if err := DB.Model(&models.Transaction{}).
-		Select("txn_date, base_amount").
-		Where("txn_type = ? AND status = ? AND reversal_of_id IS NULL AND txn_date >= ? AND txn_date < ?",
-			models.TxnTypeProfit, models.TxnPosted, start.Format(dateLayout), end.AddDate(0, 1, 0).Format(dateLayout)).
-		Scan(&rows).Error; err != nil {
+	rows, err := incomeRows(start.Format(dateLayout), end.AddDate(0, 1, 0).AddDate(0, 0, -1).Format(dateLayout))
+	if err != nil {
 		return nil, err
 	}
 	return bucketProfitTrendRange(start, end, rows), nil
