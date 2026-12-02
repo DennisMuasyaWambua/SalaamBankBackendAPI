@@ -185,6 +185,13 @@ func registerAccountingRoutes(r chi.Router) {
 		r.With(write).Post("/bills", handlers.CreateBillHandler)
 		r.With(write).Post("/bills/{billID}/payments", handlers.PayBillHandler)
 		r.With(read).Get("/banking", handlers.BankMovementsHandler)
+		// Clearing the payables a profit-share accrual raises (SIBK's own
+		// fee, the custodian's fee, the final withholding tax) out of
+		// custody cash — the client's own share is already a real balance
+		// on their Client Trust Funds account the moment it accrues, so
+		// there is nothing to settle for it here; see profit_settlement.go.
+		r.With(read).Get("/profit-share-payables", handlers.OutstandingPayablesHandler)
+		r.With(post).Post("/profit-share-payables/settle", handlers.SettlePayablesHandler)
 
 		r.With(read).Get("/client-funds", handlers.FundsLedgerHandler)
 		r.With(read).Get("/statement", handlers.ClientStatementHandler)

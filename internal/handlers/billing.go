@@ -126,6 +126,38 @@ func PayBillHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, bill)
 }
 
+// OutstandingPayablesHandler GET /api/accounting/profit-share-payables
+func OutstandingPayablesHandler(w http.ResponseWriter, r *http.Request) {
+	rows, err := services.OutstandingPayables()
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, rows)
+}
+
+// SettlePayablesHandler POST /api/accounting/profit-share-payables/settle
+func SettlePayablesHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	var input services.SettlePayablesInput
+	if err := decode(r, &input); err != nil {
+		writeError(w, err)
+		return
+	}
+
+	posted, err := services.SettlePayables(actor, input)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, posted)
+}
+
 // BankMovementsHandler GET /api/accounting/banking
 func BankMovementsHandler(w http.ResponseWriter, r *http.Request) {
 	movements, err := services.ListBankMovements()
