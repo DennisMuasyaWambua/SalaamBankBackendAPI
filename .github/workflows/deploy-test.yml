@@ -55,10 +55,13 @@ jobs:
           # Separate DB name only; same credentials as prod, own container/volume
           POSTGRES_DB: sibk_fundmanagement_test
           JWT_SECRET: ${{ secrets.JWT_SECRET }}
-          APP_ENV: ${{ secrets.TEST_APP_ENV || 'development' }}
-          # Direct-port HTTP, no nginx in front
-          FRONTEND_URL: ${{ secrets.TEST_FRONTEND_URL || 'http://172.17.0.100:3001' }}
-          OAUTH_REDIRECT_URL: ${{ secrets.TEST_OAUTH_REDIRECT_URL || 'http://172.17.0.100:8091/api/auth/oauth/microsoft/callback' }}
+          # "production" so OAuth state cookies get Secure, matching the now-TLS exposure
+          APP_ENV: ${{ secrets.TEST_APP_ENV || 'production' }}
+          # Fronted by nginx TLS on 8444/3444 (see /etc/nginx/sites-available/salaam-fund-test
+          # on the office box) — a content-filtering gateway on the office network was
+          # quarantining plain-HTTP POST bodies to the old direct ports as "file uploads".
+          FRONTEND_URL: ${{ secrets.TEST_FRONTEND_URL || 'https://172.17.0.100:3444' }}
+          OAUTH_REDIRECT_URL: ${{ secrets.TEST_OAUTH_REDIRECT_URL || 'https://172.17.0.100:8444/api/auth/oauth/microsoft/callback' }}
           STAFF_EMAIL_DOMAIN: ${{ secrets.STAFF_EMAIL_DOMAIN }}
           MICROSOFT_OAUTH_CLIENT_ID: ${{ secrets.MICROSOFT_OAUTH_CLIENT_ID }}
           MICROSOFT_OAUTH_CLIENT_SECRET: ${{ secrets.MICROSOFT_OAUTH_CLIENT_SECRET }}
@@ -69,7 +72,8 @@ jobs:
           SMTP_USERNAME: ${{ secrets.SMTP_USERNAME }}
           SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
           SMTP_FROM: ${{ secrets.SMTP_FROM }}
-          HOST_BIND: 0.0.0.0
+          # Loopback only; nginx on the host exposes it over TLS on :8444
+          HOST_BIND: 127.0.0.1
           HOST_PORT: 8091
         run: |
           set -eu
