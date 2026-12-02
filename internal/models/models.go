@@ -723,13 +723,120 @@ func (a LedgerAccount) Postable() bool {
 	return a.Level == AccountLevelAccount || a.Level == ""
 }
 
-// Transaction lifecycle. A maker captures it as PENDING; a different person
-// posts it, which is the point the journal entries are written.
+// Transaction lifecycle. A journal is captured as DRAFT (the maker is still
+// working on it) or PENDING (waiting for a checker); a different person posts
+// it, which is the point the journal entries are written. A checker — or the
+// maker withdrawing it — can REJECT a draft or pending journal instead, which
+// keeps it on record with no accounting effect. A POSTED journal is never
+// edited: a reversal journal backs it out, and once that reversal posts the
+// original is marked REVERSED.
 const (
+	TxnDraft    = "DRAFT"
 	TxnPending  = "PENDING"
 	TxnPosted   = "POSTED"
 	TxnReversed = "REVERSED"
+	TxnRejected = "REJECTED"
 )
+
+// Journal line categories: what a line on a custody cash account did to the
+// client's money, which is what the client funds statement buckets by —
+// opening + receipts − investments + proceeds − fees − withdrawals ± transfers.
+// Alloc marks the automatic allocation of a client journal's net profit or
+// loss to the client's trust funds.
+const (
+	LineReceipt    = "receipt"
+	LineInvestment = "investment"
+	LineProceeds   = "proceeds"
+	LineFee        = "fee"
+	LineWithdrawal = "withdrawal"
+	LineTransfer   = "transfer"
+	LineOpening    = "opening"
+	LineAlloc      = "alloc"
+)
+
+// JournalLine is one line of a journal before it is posted: the account, the
+// amount in the journal's own currency and in base currency, and the
+// dimensions the line belongs to. Held on the Transaction while the journal
+// is a draft or pending, and written out as JournalEntry rows when it posts.
+type JournalLine struct {
+	Account string `json:"account"`
+	// In the journal's own currency.
+	Debit  float64 `json:"debit"`
+	Credit float64 `json:"credit"`
+	// Restated into base currency at the journal's rate.
+	BaseDebit  float64 `json:"base_debit"`
+	BaseCredit float64 `json:"base_credit"`
+
+	ClientID      string `json:"client_id,omitempty"`
+	PortfolioID   string `json:"portfolio_id,omitempty"`
+	CustodianID   string `json:"custodian_id,omitempty"`
+	OrderID       string `json:"order_id,omitempty"`
+	InvestmentRef string `json:"investment_ref,omitempty"`
+	Category      string `json:"category,omitempty"`
+	Narrative     string `json:"narrative,omitempty"`
+}
+
+// JournalLines is stored as one jsonb column on the journal header.
+type JournalLines []JournalLine
+
+func (l JournalLines) Value() (driver.Value, error) {
+	if len(l) == 0 {
+		return nil, nil
+	}
+	return json.Marshal(l)
+}
+
+func (l *JournalLines) Scan(value any) error {
+	return scanJSON(value, l, "journal lines")
+}
+
+// StringList is a list of strings stored as one jsonb column.
+type StringList []string
+
+func (s StringList) Value() (driver.Value, error) {
+	if len(s) == 0 {
+		return nil, nil
+	}
+	return json.Marshal(s)
+}
+
+func (s *StringList) Scan(value any) error {
+	return scanJSON(value, s, "string list")
+}
+
+// JSONMap is a small bag of keyed values stored as one jsonb column.
+type JSONMap map[string]any
+
+func (m JSONMap) Value() (driver.Value, error) {
+	if len(m) == 0 {
+		return nil, nil
+	}
+	return json.Marshal(m)
+}
+
+func (m *JSONMap) Scan(value any) error {
+	return scanJSON(value, m, "json map")
+}
+
+// scanJSON reads a jsonb column into target, treating NULL as empty.
+func scanJSON(value any, target any, what string) error {
+	if value == nil {
+		return nil
+	}
+	var raw []byte
+	switch typed := value.(type) {
+	case []byte:
+		raw = typed
+	case string:
+		raw = []byte(typed)
+	default:
+		return fmt.Errorf("cannot read %s from %T", what, value)
+	}
+	if len(raw) == 0 {
+		return nil
+	}
+	return json.Unmarshal(raw, target)
+}
 
 // Transaction types recognised by the posting engine.
 const (
@@ -797,6 +904,30 @@ type Transaction struct {
 	// transaction it backs out. The original is left exactly as posted.
 	ReversalOfID *string   `gorm:"type:char(36);index" json:"reversal_of_id"`
 	CreatedAt    time.Time `json:"created_at"`
+
+	// Which module raised the journal (CLIENT_FUNDS, INVESTMENT, PROPERTY,
+	// RECEIVABLES, PAYABLES, BANKING, MANUAL, OPENING_BALANCE, VALUATION,
+	// REVERSAL) and what for (ORDER_PLACEMENT, FD_ACCRUAL…). Purpose is what
+	// the journal hooks key on, so a module's own record follows its
+	// journal's approval, rejection and reversal.
+	Source  string  `gorm:"size:30;index" json:"source,omitempty"`
+	Purpose string  `gorm:"size:40;index" json:"purpose,omitempty"`
+	Meta    JSONMap `gorm:"type:jsonb" json:"meta,omitempty"`
+	// The journal's lines while it is a draft or pending. Posting writes them
+	// out as JournalEntry rows; journal_entries only ever holds posted lines,
+	// which is what keeps every ledger report free of unapproved figures.
+	ProposedLines JournalLines `gorm:"type:jsonb" json:"lines,omitempty"`
+	// Warnings raised against the journal at capture — an investment policy
+	// limit it would breach, cash it would overdraw while the ledger is not
+	// yet the book of record. Flagged for the checker, not a refusal.
+	Exceptions StringList `gorm:"type:jsonb" json:"exceptions,omitempty"`
+	// Funds and holdings brought forward at go-live rather than a movement in
+	// the period: shown as opening funds, never as a receipt.
+	IsOpening bool `gorm:"not null;default:false" json:"is_opening"`
+
+	RejectedByID    *int64     `json:"rejected_by_id,omitempty"`
+	RejectedAt      *time.Time `json:"rejected_at,omitempty"`
+	RejectionReason string     `gorm:"type:text" json:"rejection_reason,omitempty"`
 }
 
 // Journal entry sides.
@@ -819,6 +950,32 @@ type JournalEntry struct {
 	Amount        float64   `gorm:"type:decimal(18,2);not null" json:"amount"`
 	Currency      string    `gorm:"size:10;not null;default:'USD'" json:"currency"`
 	CreatedAt     time.Time `json:"created_at"`
+
+	// The line's dimensions: whose money it is, which portfolio, which
+	// custodian holds it, and which investment it belongs to. Balances by
+	// client, portfolio, custodian or investment are sums over these.
+	ClientID      *string `gorm:"type:char(36);index" json:"client_id,omitempty"`
+	PortfolioID   *string `gorm:"type:char(36);index" json:"portfolio_id,omitempty"`
+	CustodianID   *string `gorm:"type:char(36);index" json:"custodian_id,omitempty"`
+	OrderID       *string `gorm:"type:char(36);index" json:"order_id,omitempty"`
+	InvestmentRef string  `gorm:"size:60;index" json:"investment_ref,omitempty"`
+	// See the Line* constants.
+	Category      string `gorm:"size:20;index" json:"category,omitempty"`
+	LineNarrative string `gorm:"type:text" json:"line_narrative,omitempty"`
+	// The line in the journal's own currency. Amount above is base currency.
+	NativeAmount   float64 `gorm:"type:decimal(18,2);not null;default:0" json:"native_amount"`
+	NativeCurrency string  `gorm:"size:10" json:"native_currency,omitempty"`
+	FXRate         float64 `gorm:"type:decimal(18,6);not null;default:1" json:"fx_rate"`
+}
+
+// SystemSetting is one firm-wide switch an administrator can change without
+// a release: whether postings need a second person, and which source the
+// AUM and cash figures are read from while the ledger takes over.
+type SystemSetting struct {
+	Key         string    `gorm:"size:60;primaryKey" json:"key"`
+	Value       string    `gorm:"size:200;not null" json:"value"`
+	UpdatedByID *int64    `json:"updated_by_id,omitempty"`
+	UpdatedAt   time.Time `json:"updated_at"`
 }
 
 // Billing sub-ledger statuses. An invoice or bill opens unpaid, moves to

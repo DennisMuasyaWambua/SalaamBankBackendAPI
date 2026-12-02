@@ -253,7 +253,9 @@ A KYC override needs ≥20 chars of justification, a risk-acceptance tick, an ap
 
 **Chart of accounts.** CLASS → GROUP → ACCOUNT, only leaf accounts postable. ~70 seeded rows, never overwriting existing codes: 1000s assets (1100 cash per bank+currency, 1200 investments, 1300 receivables), 2000s liabilities (2100 client trust funds per client, 2200 client profits, 2300 payables), 3000s equity, 4000s income per asset class, 5000s expenses. Cash and client-trust accounts resolve dynamically (per custodian+currency; per client, auto-provisioned at max-sibling-code + 10).
 
-**Posting.** `resolveAccounts` produces exactly one debit and one credit account — the only shape the engine supports; multi-leg accruals are several single-leg transactions sharing a date and reference.
+**Journal engine (`journal.go`).** The template's accounting model: a journal is one `Transaction` header with N lines. While DRAFT or PENDING its lines live in `Transaction.ProposedLines` (jsonb); posting writes them to `journal_entries` under one entry number (a Postgres sequence), each line carrying client, portfolio, custodian, order/investment, category (`receipt|investment|proceeds|fee|withdrawal|transfer|opening|alloc`) and its native amount, currency and rate. Capture checks the period lock, active postable accounts, non-negative amounts, ≥2 lines, balance in native and base currency (residual cent absorbed by the largest line on the short side) and client cash available counting pending outflows; approval refuses the maker while maker-checker is on and re-checks cash on posted figures. A shortfall is flagged on the journal (`Exceptions`) while `figures_source=legacy` and refused once it is `ledger`. `Allocate` adds Dr 3130 / Cr the client's trust account for a client journal's net P&L. Rejection needs a reason; a reversal is a new journal of swapped lines, approved like any other, and the original turns REVERSED when it posts. Module records follow their journals through the purpose-keyed hook registry. Settings (`system_settings.go`): `maker_checker_enabled` (default off) and `figures_source` (`legacy` until the ledger-parity review). Lines posted before the engine were given their dimensions by the idempotent `backfillJournalLineDimensions` at boot.
+
+**Posting.** `resolveAccounts` produces one debit and one credit account for the single-pair capture types below; `captureSinglePairTx` turns that pair into a two-line journal. Multi-line journals come from `POST /accounting/journals` and the modules moving onto the engine.
 
 | TxnType | Debit | Credit |
 |---|---|---|
@@ -287,7 +289,7 @@ sequenceDiagram
     Svc->>DB: contra txn posted immediately, original -> REVERSED
 ```
 
-The ledger is balanced **by construction** (always one debit and one equal credit); `Balanced` on the trial balance and balance sheet is a sanity assertion, not the enforcement. There is **no period close or lock** anywhere — any date can be posted or reversed at any time. The balance sheet adds a synthetic "Profit for the period" equity line computed since inception so it balances without a formal year-end.
+The ledger is balanced **by construction** (always one debit and one equal credit); `Balanced` on the trial balance and balance sheet is a sanity assertion, not the enforcement. The period lock is the day close: no line may be dated on or before the latest locked day, in the service (`assertJournalDateOpen`) and in a trigger on `journal_entries`. The balance sheet adds a synthetic "Profit for the period" equity line computed since inception so it balances without a formal year-end.
 
 Client funds control: `opening + receipts − investments + profit − fees − withdrawals ± transfers`. PROFIT_RECEIVED and JOURNAL move zero — which is exactly why accruals are posted as JOURNAL.
 
@@ -442,14 +444,14 @@ sequenceDiagram
 
 **Concurrency**
 
-- `nextEntryNo` derives `JE-%04d` from `COUNT(DISTINCT entry_no)` inside the transaction: concurrent posting can duplicate an `EntryNo`, which `BuildGeneralLedger` relies on to pair legs.
+- `nextEntryNo` now reads `journal_entry_no_seq`; entry numbers posted before it may still be shared by two transactions, so `BuildGeneralLedger` groups by entry number *and* transaction.
 - No row locking on `Order.ProfitReceivedToDate` / `PrincipalRepaidToDate` — two concurrent pushes or collections could double-collect a period (`pushTolerance` guards float noise, not races).
 - OAuth handoff codes live in an in-process map: a second replica behind the load balancer breaks OAuth without sticky sessions.
 
 **Controls**
 
-- There is **no period close or lock**: any date can be posted or reversed at any time.
-- Billing postings (invoices, bills, payments) bypass maker-checker entirely and reach the GL immediately.
+- The day lock is the only period lock; a backdated module posting (an opening balance, a rollover catch-up) is refused once its date is locked.
+- Until each module moves onto the journal engine (plan phases 3–5), billing, orders, profit pushes and opening balances post at once through `writeJournalPair`, bypassing maker-checker even when it is on.
 - `ReviewFinancialRisk` deliberately does **not** enforce reviewer ≠ preparer — a conscious divergence from the spec, documented in the code, because the firm is small.
 - Three reconciliation surfaces exist and never cross-check each other, so compensating errors can make two of them agree while the data is still wrong.
 - `IsFixedRole` only recognises ADMIN and DEFAULT USER, so an administrator can quietly undo the separation-of-duties baked into other roles' defaults through the roles screen.

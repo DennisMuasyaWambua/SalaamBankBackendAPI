@@ -146,6 +146,7 @@ func registerAccountingRoutes(r chi.Router) {
 		read := auth.RequirePermission(services.PermAccountingRead)
 		write := auth.RequirePermission(services.PermAccountingWrite)
 		post := auth.RequirePermission(services.PermAccountingPost)
+		writeOrPost := auth.RequireAnyPermission(services.PermAccountingWrite, services.PermAccountingPost)
 
 		r.With(read).Get("/summary", handlers.AccountingSummaryHandler)
 
@@ -161,7 +162,16 @@ func registerAccountingRoutes(r chi.Router) {
 		r.With(write).Patch("/transactions/{transactionID}", handlers.UpdateTransactionHandler)
 		r.With(write).Delete("/transactions/{transactionID}", handlers.DeleteTransactionHandler)
 		r.With(post).Post("/transactions/{transactionID}/post", handlers.PostTransactionHandler)
-		r.With(post).Post("/transactions/{transactionID}/reverse", handlers.ReverseTransactionHandler)
+		// The template's journal lifecycle. A draft is submitted by its
+		// maker; a pending journal is rejected by a checker, or withdrawn by
+		// its maker; a reversal is raised by either and then approved like
+		// any other journal while maker-checker is on.
+		r.With(write).Post("/transactions/{transactionID}/submit", handlers.SubmitTransactionHandler)
+		r.With(writeOrPost).Post("/transactions/{transactionID}/reject", handlers.RejectTransactionHandler)
+		r.With(writeOrPost).Post("/transactions/{transactionID}/reverse", handlers.ReverseTransactionHandler)
+		r.With(write).Post("/journals", handlers.CreateJournalHandler)
+		r.With(read).Get("/journals/{journalID}", handlers.GetJournalHandler)
+		r.With(write).Put("/journals/{journalID}", handlers.UpdateJournalHandler)
 		r.With(post).Post("/transactions/{transactionID}/correct", handlers.CorrectTransactionHandler)
 
 		// Accounts receivable, accounts payable and the banking feed. Raising an
@@ -1609,5 +1619,11 @@ func registerAdminRoutes(r chi.Router) {
 			Put("/roles/{roleID}/permissions", handlers.SetRolePermissionsHandler)
 		r.With(auth.RequirePermission(services.PermAdminRoles)).
 			Get("/permissions", handlers.ListPermissionsHandler)
+
+		// Maker-checker and the figures source. Read by every screen that
+		// captures money; changed by an administrator only.
+		r.Get("/settings", handlers.SystemSettingsHandler)
+		r.With(auth.RequirePermission(services.PermAdminSettings)).
+			Put("/settings", handlers.UpdateSystemSettingsHandler)
 	})
 }

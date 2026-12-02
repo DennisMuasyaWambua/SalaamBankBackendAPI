@@ -32,6 +32,10 @@ const (
 	PermAccountingPost   = "accounting:post"
 	PermAdminUsers       = "admin:users"
 	PermAdminRoles       = "admin:roles"
+	// The firm-wide switches: maker-checker, and where AUM and cash are read
+	// from. Held by ADMIN alone, which is rewritten every boot, so adding it
+	// needs no defaultsRevision bump.
+	PermAdminSettings = "admin:settings"
 
 	// The two risk assessments, each with its own owner: Compliance screens
 	// the entity, Finance assesses the books.
@@ -243,6 +247,7 @@ var AllPermissions = []string{
 	PermAccountingPost,
 	PermAdminUsers,
 	PermAdminRoles,
+	PermAdminSettings,
 	PermComplianceRiskRead,
 	PermComplianceRiskScreen,
 	PermComplianceRiskDecide,

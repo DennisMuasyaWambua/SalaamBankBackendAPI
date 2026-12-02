@@ -84,6 +84,11 @@ const (
 
 	// Fund Equity (3100 group).
 	AccRetainedEarnings = "3110"
+	// Where a client journal's net profit or loss passes on its way to the
+	// client's trust funds: the journal engine adds Dr 3130 / Cr the
+	// client's trust account for a profit, the reverse for a loss, so every
+	// income and cost booked for a client reaches what the client is owed.
+	AccProfitAllocatedToClients = "3130"
 	// The pivot an opening-balance batch's lines post against instead of a
 	// counter-account of their own — see OpeningBalanceBatch. Its net
 	// contribution across any correctly-balanced batch is always zero; it
@@ -447,12 +452,13 @@ var chartOfAccountsSeed = []models.LedgerAccount{
 	{Code: "2320", Name: "Fund Management Fee Payable — SIBK", Level: "ACCOUNT", ParentCode: "2300", Type: models.AccountLiability, NormalBalance: "CR", Statement: "BS", Notes: "Cleared when SIBK profit-share is transferred to SIBK Office account"},
 	{Code: "2330", Name: "Custody Fee Payable", Level: "ACCOUNT", ParentCode: "2300", Type: models.AccountLiability, NormalBalance: "CR", Statement: "BS", Notes: "Paid from custody cash"},
 	{Code: "2360", Name: "Final Withholding Tax Payable — KRA", Level: "ACCOUNT", ParentCode: "2300", Type: models.AccountLiability, NormalBalance: "CR", Statement: "BS", Notes: "Second WHT deduction, remitted from custody cash"},
+	{Code: "2380", Name: "Output VAT Payable", Level: "ACCOUNT", ParentCode: "2300", Type: models.AccountLiability, NormalBalance: "CR", Statement: "BS", Notes: "Sales tax billed on rent invoices, remitted to KRA"},
 	{Code: "2370", Name: "Rent Deposits — Salaam Building", Level: "ACCOUNT", ParentCode: "2300", Type: models.AccountLiability, NormalBalance: "CR", Statement: "BS", Notes: ""},
 	{Code: "3000", Name: "EQUITY", Level: "CLASS", ParentCode: "", Type: models.AccountEquity, NormalBalance: "CR", Statement: "BS", Notes: ""},
 	{Code: "3100", Name: "Fund Equity", Level: "GROUP", ParentCode: "3000", Type: models.AccountEquity, NormalBalance: "CR", Statement: "BS", Notes: ""},
 	{Code: "3110", Name: "Retained Earnings", Level: "ACCOUNT", ParentCode: "3100", Type: models.AccountEquity, NormalBalance: "CR", Statement: "BS", Notes: ""},
 	{Code: "3120", Name: "Current Year Net Income", Level: "ACCOUNT", ParentCode: "3100", Type: models.AccountEquity, NormalBalance: "CR", Statement: "BS", Notes: "Closed from income and expense accounts"},
-	{Code: "3130", Name: "Profit Distributions to Clients (Drawings)", Level: "ACCOUNT", ParentCode: "3100", Type: models.AccountEquity, NormalBalance: "DR", Statement: "BS", Notes: "Withdrawals paid from custody cash"},
+	{Code: "3130", Name: "Profit Allocated to Client Trust Funds", Level: "ACCOUNT", ParentCode: "3100", Type: models.AccountEquity, NormalBalance: "DR", Statement: "BS", Notes: "Each client journal's net profit or loss, carried to the client's trust funds by the journal engine"},
 	{Code: "3140", Name: "Opening Balance Equity", Level: "ACCOUNT", ParentCode: "3100", Type: models.AccountEquity, NormalBalance: "CR", Statement: "BS", Notes: "Pivot for opening-balance imports only — must clear to zero across every balanced batch"},
 	{Code: "4000", Name: "INCOME", Level: "CLASS", ParentCode: "", Type: models.AccountIncome, NormalBalance: "CR", Statement: "IS", Notes: ""},
 	{Code: "4100", Name: "Investment Income", Level: "GROUP", ParentCode: "4000", Type: models.AccountIncome, NormalBalance: "CR", Statement: "IS", Notes: ""},
@@ -464,6 +470,8 @@ var chartOfAccountsSeed = []models.LedgerAccount{
 	{Code: "4200", Name: "Other Income", Level: "GROUP", ParentCode: "4000", Type: models.AccountIncome, NormalBalance: "CR", Statement: "IS", Notes: ""},
 	{Code: "4210", Name: "Foreign Exchange Gain", Level: "ACCOUNT", ParentCode: "4200", Type: models.AccountIncome, NormalBalance: "CR", Statement: "IS", Notes: "New — workbook converts KES to USD at 129"},
 	{Code: "4220", Name: "Other Income", Level: "ACCOUNT", ParentCode: "4200", Type: models.AccountIncome, NormalBalance: "CR", Statement: "IS", Notes: ""},
+	{Code: "4230", Name: "Unrealised Valuation Gain / (Loss)", Level: "ACCOUNT", ParentCode: "4200", Type: models.AccountIncome, NormalBalance: "CR", Statement: "IS", Notes: "Revaluation of holdings and investment property"},
+	{Code: "4240", Name: "Realised Gain / (Loss) on Investments", Level: "ACCOUNT", ParentCode: "4200", Type: models.AccountIncome, NormalBalance: "CR", Statement: "IS", Notes: "Sale of sukuk, redemption of special funds"},
 	{Code: "4800", Name: "SIBK Fee Income (SIBK books)", Level: "GROUP", ParentCode: "4000", Type: models.AccountIncome, NormalBalance: "CR", Statement: "IS", Notes: ""},
 	{Code: "4810", Name: "Wakala Fixed Deposit Management fee", Level: "ACCOUNT", ParentCode: "4800", Type: models.AccountIncome, NormalBalance: "CR", Statement: "IS", Notes: "Mirror of 5110 in SIBK books"},
 	{Code: "4820", Name: "Private Financing Management fees", Level: "ACCOUNT", ParentCode: "4800", Type: models.AccountIncome, NormalBalance: "CR", Statement: "IS", Notes: "Mirror of 5120 in SIBK books"},
@@ -485,6 +493,7 @@ var chartOfAccountsSeed = []models.LedgerAccount{
 	{Code: "5310", Name: "Other Expenses", Level: "ACCOUNT", ParentCode: "5300", Type: models.AccountExpense, NormalBalance: "DR", Statement: "IS", Notes: ""},
 	{Code: "5320", Name: "Foreign Exchange Loss", Level: "ACCOUNT", ParentCode: "5300", Type: models.AccountExpense, NormalBalance: "DR", Statement: "IS", Notes: "New"},
 	{Code: "5330", Name: "Bank Charges", Level: "ACCOUNT", ParentCode: "5300", Type: models.AccountExpense, NormalBalance: "DR", Statement: "IS", Notes: "New"},
+	{Code: "5350", Name: "Property Expenses", Level: "ACCOUNT", ParentCode: "5300", Type: models.AccountExpense, NormalBalance: "DR", Statement: "IS", Notes: "Repairs, utilities, rates and other costs of investment property"},
 	{Code: "5340", Name: "Private Financing Write-off", Level: "ACCOUNT", ParentCode: "5300", Type: models.AccountExpense, NormalBalance: "DR", Statement: "IS", Notes: "Facility principal charged off as irrecoverable; clears 1250"},
 }
 
@@ -535,6 +544,10 @@ func EnsureChartOfAccountsSeeded() {
 var renamedCustodyFeeAccounts = map[string]string{
 	"2330": "Custody Fee Payable + VAT & Excise duty on custody fee",
 	"5230": "Custody Fee + VAT and Excise duty on custody",
+	// Not a custody account, but renamed by the same guarded rule: 3130 now
+	// carries every client journal's allocated profit or loss, not only
+	// distributions.
+	"3130": "Profit Distributions to Clients (Drawings)",
 }
 
 // RenameCustodyFeeAccountsOffVATAndExcise relabels the two custody fee
@@ -1219,16 +1232,60 @@ func CreateTransaction(actor *models.User, input CreateTransactionInput) (*model
 	if transaction.Reference == "" {
 		transaction.Reference = generateReference(txnType)
 	}
+	transaction.Source = sourceForTxnType(txnType)
 
-	if err := DB.Create(&transaction).Error; err != nil {
+	if err := DB.Transaction(func(tx *gorm.DB) error {
+		return captureSinglePairTx(tx, actor.ID, &transaction)
+	}); err != nil {
 		return nil, err
 	}
 
+	outcome := "awaiting posting"
+	if transaction.Status == models.TxnPosted {
+		outcome = "posted (maker-checker is off)"
+	}
 	RecordAudit(actor, AuditModuleAccounting, "Captured "+strings.ToLower(txnType)+" transaction",
 		transaction.Reference,
-		fmt.Sprintf("%s %s awaiting posting", transaction.Currency, plainAmount(transaction.Amount)))
+		fmt.Sprintf("%s %s %s", transaction.Currency, plainAmount(transaction.Amount), outcome))
 
 	return &transaction, nil
+}
+
+// captureSinglePairTx records a one-debit-one-credit capture as a pending
+// journal: its two lines worked out from the header, client cash checked
+// against posted and pending outflows, and posted at once when maker-checker
+// is off.
+func captureSinglePairTx(tx *gorm.DB, makerID int64, transaction *models.Transaction) error {
+	lines, err := legacyJournalLines(tx, transaction)
+	if err != nil {
+		return err
+	}
+	transaction.ProposedLines = lines
+	if err := assertJournalDateOpen(normaliseDate(transaction.TxnDate)); err != nil {
+		return err
+	}
+	if err := applyCashCheck(tx, transaction, lines, true); err != nil {
+		return err
+	}
+	if err := tx.Create(transaction).Error; err != nil {
+		return err
+	}
+	if !makerCheckerEnabledTx(tx) {
+		return postJournalTx(tx, makerID, transaction, false)
+	}
+	return nil
+}
+
+// sourceForTxnType is the module a manual capture of a given type belongs to.
+func sourceForTxnType(txnType string) string {
+	switch txnType {
+	case models.TxnTypeJournal:
+		return JournalSourceManual
+	case models.TxnTypeInvestment, models.TxnTypeProfit, models.TxnTypeProfitReceived:
+		return JournalSourceInvestment
+	default:
+		return JournalSourceClientFunds
+	}
 }
 
 // UpdateTransaction corrects a capture that has not been posted yet.
@@ -1254,9 +1311,14 @@ func UpdateTransaction(actor *models.User, transactionID string, input CreateTra
 		return nil, Conflict("This transaction has been posted to the ledger. Reverse it instead; a posted entry is never edited.")
 	case models.TxnReversed:
 		return nil, Conflict("This transaction has been reversed, so it can no longer be edited")
+	case models.TxnRejected:
+		return nil, Conflict("This transaction was rejected, so it can no longer be edited; capture it again")
 	}
 	if existing.MakerID != actor.ID {
 		return nil, Forbidden("Only whoever captured this transaction can edit it")
+	}
+	if len(existing.ProposedLines) > 2 {
+		return nil, Conflict("This is a multi-line journal; edit it from the journal screen")
 	}
 
 	txnType := strings.ToUpper(strings.TrimSpace(input.TxnType))
@@ -1296,7 +1358,7 @@ func UpdateTransaction(actor *models.User, transactionID string, input CreateTra
 		BaseAmount:  round2(input.Amount * fxRate),
 		Narration:   strings.TrimSpace(input.Narration),
 		DocumentURL: strings.TrimSpace(input.DocumentURL),
-		Status:      models.TxnPending,
+		Status:      existing.Status,
 		MakerID:     existing.MakerID,
 		CreatedAt:   existing.CreatedAt,
 	}
@@ -1317,8 +1379,25 @@ func UpdateTransaction(actor *models.User, transactionID string, input CreateTra
 	if updated.Reference == "" {
 		updated.Reference = existing.Reference
 	}
+	updated.Source = existing.Source
+	if updated.Source == "" {
+		updated.Source = sourceForTxnType(txnType)
+	}
 
-	if err := DB.Save(&updated).Error; err != nil {
+	if err := DB.Transaction(func(tx *gorm.DB) error {
+		lines, err := legacyJournalLines(tx, &updated)
+		if err != nil {
+			return err
+		}
+		updated.ProposedLines = lines
+		if err := assertJournalDateOpen(txnDate); err != nil {
+			return err
+		}
+		if err := applyCashCheck(tx, &updated, lines, true); err != nil {
+			return err
+		}
+		return tx.Save(&updated).Error
+	}); err != nil {
 		return nil, err
 	}
 
@@ -1538,178 +1617,38 @@ func requireAccount(code string) error {
 	return nil
 }
 
-// PostTransaction is the checker's action. It writes the double-entry pair in
-// the same database transaction that flips the status, so a posted transaction
-// can never exist without its journal entries.
+// PostTransaction is the checker's action: the journal engine's approval,
+// which writes the lines in the same database transaction that flips the
+// status, so a posted transaction can never exist without its journal
+// entries.
 func PostTransaction(actor *models.User, transactionID string) (*models.Transaction, error) {
-	transaction, err := loadTransaction(transactionID)
-	if err != nil {
-		return nil, err
-	}
+	return ApproveJournal(actor, transactionID)
+}
 
-	if transaction.Status == models.TxnPosted {
-		return nil, Conflict("This transaction has already been posted")
-	}
-	if transaction.Status == models.TxnReversed {
-		return nil, Conflict("This transaction has been reversed")
-	}
-	// The same separation the order blotter enforces: whoever captured a
-	// movement cannot be the one who lets it reach the ledger.
-	if transaction.MakerID == actor.ID {
-		return nil, Forbidden("You captured this transaction, so you cannot post it")
-	}
-
-	now := time.Now()
-	transaction.CheckerID = &actor.ID
-	transaction.PostedAt = &now
-	transaction.Status = models.TxnPosted
-
-	err = DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Save(transaction).Error; err != nil {
-			return err
+// ReverseTransaction raises the reversal of a posted transaction. It is a
+// journal like any other: it waits for a checker while maker-checker is on,
+// and the original is marked REVERSED once it posts.
+func ReverseTransaction(actor *models.User, transactionID, reason, date string) (*models.Transaction, error) {
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		original, err := loadTransaction(transactionID)
+		if err != nil {
+			return nil, err
 		}
-		return writeJournalPair(tx, transaction, transaction.Narration)
-	})
-	if err != nil {
-		return nil, err
+		reason = "Reversal of " + original.Reference
 	}
-
-	RecordAudit(actor, AuditModuleAccounting, "Posted journal entry", transaction.Reference,
-		fmt.Sprintf("Dr %s / Cr %s %s %s",
-			transaction.DebitAccount, transaction.CreditAccount, baseCurrency, plainAmount(transaction.BaseAmount)))
-
-	return transaction, nil
+	return ReverseJournal(actor, transactionID, reason, date)
 }
 
-// ReverseTransaction backs a posted transaction out with a linked contra entry.
-// The original rows are never edited — that is what makes the ledger auditable.
-func ReverseTransaction(actor *models.User, transactionID, reason string) (*models.Transaction, error) {
-	original, err := loadTransaction(transactionID)
-	if err != nil {
-		return nil, err
-	}
-
-	var reversal *models.Transaction
-	err = DB.Transaction(func(tx *gorm.DB) error {
-		reversal, err = reverseTransactionTx(tx, actor, original, reason)
-		return err
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	RecordAudit(actor, AuditModuleAccounting, "Reversed transaction", original.Reference, reversal.Narration)
-	return reversal, nil
-}
-
-// reverseTransactionTx is ReverseTransaction's write, run inside a caller's
-// own transaction rather than opening one of its own — so ReverseRollover
-// can back out every leg a rollover posted and restore the matured
-// placement's status in one all-or-nothing commit, rather than leaving a
-// ledger half-reversed if a later step in the undo fails.
+// reverseTransactionTx backs a posted transaction out at once, inside a
+// caller's own transaction — for an undo (a rollover's, say) that has to land
+// all together or not at all. Dated today.
 func reverseTransactionTx(tx *gorm.DB, actor *models.User, original *models.Transaction, reason string) (*models.Transaction, error) {
-	if original.Status != models.TxnPosted {
-		return nil, Conflict("Only a posted transaction can be reversed")
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = "Reversal of " + original.Reference
 	}
-	if original.ReversalOfID != nil {
-		return nil, Conflict("A reversal cannot itself be reversed")
-	}
-
-	var alreadyReversed int64
-	if err := tx.Model(&models.Transaction{}).
-		Where("reversal_of_id = ?", original.ID).Count(&alreadyReversed).Error; err != nil {
-		return nil, err
-	}
-	if alreadyReversed > 0 {
-		return nil, Conflict("This transaction has already been reversed")
-	}
-
-	narrative := strings.TrimSpace(reason)
-	if narrative == "" {
-		narrative = "Reversal of " + original.Reference
-	}
-
-	now := time.Now()
-	reversal := &models.Transaction{
-		ID:                 uuid.NewString(),
-		Reference:          "REV-" + original.Reference,
-		TxnType:            original.TxnType,
-		TxnDate:            now.Format(dateLayout),
-		PortfolioID:        original.PortfolioID,
-		ClientID:           original.ClientID,
-		OrderID:            original.OrderID,
-		CounterPortfolioID: original.CounterPortfolioID,
-		Currency:           original.Currency,
-		Amount:             original.Amount,
-		FXRate:             original.FXRate,
-		BaseAmount:         original.BaseAmount,
-		// Swapping the sides is the reversal.
-		DebitAccount:  original.CreditAccount,
-		CreditAccount: original.DebitAccount,
-		Narration:     narrative,
-		Status:        models.TxnPosted,
-		MakerID:       actor.ID,
-		CheckerID:     &actor.ID,
-		PostedAt:      &now,
-		ReversalOfID:  &original.ID,
-		CreatedAt:     now,
-	}
-
-	if err := tx.Create(reversal).Error; err != nil {
-		return nil, err
-	}
-	if err := writeJournalPair(tx, reversal, narrative); err != nil {
-		return nil, err
-	}
-	// The original keeps its journal entries and is marked REVERSED, so the
-	// funds ledger and statements stop counting it while the history stands.
-	if err := tx.Model(&models.Transaction{}).Where("id = ?", original.ID).
-		Update("status", models.TxnReversed).Error; err != nil {
-		return nil, err
-	}
-	return reversal, nil
-}
-
-// writeJournalPair writes the debit and credit legs of one posted transaction.
-// Both carry the same entry number so the general ledger can present them as a
-// single line.
-func writeJournalPair(tx *gorm.DB, transaction *models.Transaction, narrative string) error {
-	entryNo, err := nextEntryNo(tx)
-	if err != nil {
-		return err
-	}
-	if strings.TrimSpace(narrative) == "" {
-		narrative = transaction.Reference
-	}
-
-	now := time.Now()
-	legs := []models.JournalEntry{
-		{
-			ID:            uuid.NewString(),
-			EntryNo:       entryNo,
-			TransactionID: transaction.ID,
-			EntryDate:     transaction.TxnDate,
-			Narrative:     narrative,
-			AccountCode:   transaction.DebitAccount,
-			Side:          models.SideDebit,
-			Amount:        transaction.BaseAmount,
-			Currency:      baseCurrency,
-			CreatedAt:     now,
-		},
-		{
-			ID:            uuid.NewString(),
-			EntryNo:       entryNo,
-			TransactionID: transaction.ID,
-			EntryDate:     transaction.TxnDate,
-			Narrative:     narrative,
-			AccountCode:   transaction.CreditAccount,
-			Side:          models.SideCredit,
-			Amount:        transaction.BaseAmount,
-			Currency:      baseCurrency,
-			CreatedAt:     now,
-		},
-	}
-	return tx.Create(&legs).Error
+	return reverseJournalTx(tx, actor.ID, original, reason, "", true)
 }
 
 // recordProfitReceivedJournal posts the cash leg of a placement's profit
@@ -1880,12 +1819,14 @@ func writeOffFacility(tx *gorm.DB, actor *models.User, order models.Order, clien
 }
 
 func nextEntryNo(tx *gorm.DB) (string, error) {
-	var used int64
-	if err := tx.Model(&models.JournalEntry{}).
-		Distinct("entry_no").Count(&used).Error; err != nil {
+	// A sequence rather than a count of the numbers already used: two
+	// postings at the same moment would count the same total and share a
+	// number, and the general ledger groups a journal's lines by it.
+	var next int64
+	if err := tx.Raw(`SELECT nextval('journal_entry_no_seq')`).Scan(&next).Error; err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("JE-%04d", used+1), nil
+	return fmt.Sprintf("JE-%04d", next), nil
 }
 
 func loadTransaction(transactionID string) (*models.Transaction, error) {

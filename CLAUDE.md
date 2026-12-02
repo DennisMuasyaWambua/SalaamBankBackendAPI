@@ -13,6 +13,7 @@ A Shariah-compliant fund and portfolio management backend for Salaam Investment 
 - Business logic belongs in `internal/services`. Handlers never check permissions (route middleware does) and never pick HTTP status codes (`services.Error` carries them).
 - Access control is two-level: the route gates by **permission**, the service gates by **identity** (maker ≠ checker ≠ approver, no self-approval) — even for ADMIN.
 - Never rewrite history: reverse a posted transaction with a contra entry, supersede a published version, deactivate rather than delete.
+- Money reaches the ledger only through the journal engine (`services/journal.go`, the v8 template's model): a journal of N lines tagged by client/portfolio/custodian/investment is captured DRAFT/PENDING, approved by a different person while maker-checker is on (`system_settings.go`, off by default), rejected with a reason, or reversed by a journal that is itself approved. `journal_entries` holds posted lines only. Modules not yet moved onto approval still post through `writeJournalPair`, which applies the same period lock and line dimensions.
 - Thresholds are data, not constants — add a limit to `services/risk_appetite.go` and read it with `LimitOr`.
 - Schema changes go in `internal/models` plus the AutoMigrate list in `services/initialization.go`; there are no SQL migration files, and every backfill must be safe to re-run on each boot.
 - Adding a permission means bumping `defaultsRevision` in `services/rbac.go`, or existing deployments never receive it.

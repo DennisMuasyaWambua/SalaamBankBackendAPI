@@ -186,6 +186,9 @@ func ReverseTransactionHandler(w http.ResponseWriter, r *http.Request) {
 
 	var input struct {
 		Reason string `json:"reason"`
+		// The reversal's posting date; today, or the original's date if
+		// later, when not given.
+		Date string `json:"date"`
 	}
 	// A reason is optional, so an empty body is not an error.
 	if r.ContentLength > 0 {
@@ -195,7 +198,7 @@ func ReverseTransactionHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	reversal, err := services.ReverseTransaction(actor, chi.URLParam(r, "transactionID"), input.Reason)
+	reversal, err := services.ReverseTransaction(actor, chi.URLParam(r, "transactionID"), input.Reason, input.Date)
 	if err != nil {
 		writeError(w, err)
 		return
