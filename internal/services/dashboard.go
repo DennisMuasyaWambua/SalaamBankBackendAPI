@@ -74,7 +74,7 @@ type DashboardSummary struct {
 // included.
 const profitTrendMonths = 12
 
-const profitTrendBasis = "Profit earned on client assets: posted PROFIT transactions, reversals excluded, in the base currency"
+const profitTrendBasis = "Profit earned on client assets: every posting against an income-type ledger account, in the base currency — the same accounts the Profit & Loss statement reads"
 
 // BuildDashboardSummary aggregates the figures behind the executive dashboard
 // from live portfolio, client and order data.
