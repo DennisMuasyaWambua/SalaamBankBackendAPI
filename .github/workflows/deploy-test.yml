@@ -1,0 +1,126 @@
+name: Build and deploy (test)
+
+# Mirrors deploy.yml but ships the test branch to its own directory/port on
+# the same office box, with its own Postgres container and volume (compose
+# isolates these per project directory) so it never touches prod data.
+
+on:
+  push:
+    branches:
+      - test
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build and push image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: dockerfile
+          push: true
+          tags: |
+            docker.io/${{ secrets.DOCKERHUB_USERNAME }}/fundmanagementbackend:test
+            docker.io/${{ secrets.DOCKERHUB_USERNAME }}/fundmanagementbackend:test-${{ github.sha }}
+
+  deploy:
+    needs: build
+    # Same office runner as prod; isolation comes from a separate APP_DIR/port/DB below
+    runs-on: [self-hosted, salaam-backend]
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Deploy with Docker Compose
+        env:
+          APP_DIR: /home/srv/apps/backend-test
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          POSTGRES_USER: ${{ secrets.POSTGRES_USER }}
+          POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
+          # Separate DB name only; same credentials as prod, own container/volume
+          POSTGRES_DB: sibk_fundmanagement_test
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          APP_ENV: ${{ secrets.TEST_APP_ENV || 'development' }}
+          # Direct-port HTTP, no nginx in front
+          FRONTEND_URL: ${{ secrets.TEST_FRONTEND_URL || 'http://172.17.0.100:3001' }}
+          OAUTH_REDIRECT_URL: ${{ secrets.TEST_OAUTH_REDIRECT_URL || 'http://172.17.0.100:8091/api/auth/oauth/microsoft/callback' }}
+          STAFF_EMAIL_DOMAIN: ${{ secrets.STAFF_EMAIL_DOMAIN }}
+          MICROSOFT_OAUTH_CLIENT_ID: ${{ secrets.MICROSOFT_OAUTH_CLIENT_ID }}
+          MICROSOFT_OAUTH_CLIENT_SECRET: ${{ secrets.MICROSOFT_OAUTH_CLIENT_SECRET }}
+          MICROSOFT_OAUTH_TENANT_ID: ${{ secrets.MICROSOFT_OAUTH_TENANT_ID }}
+          BOOTSTRAP_ADMIN_EMAIL: ${{ secrets.BOOTSTRAP_ADMIN_EMAIL }}
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT || '587' }}
+          SMTP_USERNAME: ${{ secrets.SMTP_USERNAME }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          SMTP_FROM: ${{ secrets.SMTP_FROM }}
+          HOST_BIND: 0.0.0.0
+          HOST_PORT: 8091
+        run: |
+          set -eu
+          mkdir -p "$APP_DIR"
+          cp docker-compose.yml "$APP_DIR/docker-compose.yml"
+          cd "$APP_DIR"
+          umask 077
+          cat > .env <<ENVEOF
+          POSTGRES_USER=$POSTGRES_USER
+          POSTGRES_PASSWORD=$POSTGRES_PASSWORD
+          POSTGRES_DB=$POSTGRES_DB
+          DOCKERHUB_USERNAME=$DOCKERHUB_USERNAME
+          JWT_SECRET=$JWT_SECRET
+          APP_ENV=$APP_ENV
+          FRONTEND_URL=$FRONTEND_URL
+          OAUTH_REDIRECT_URL=$OAUTH_REDIRECT_URL
+          STAFF_EMAIL_DOMAIN=$STAFF_EMAIL_DOMAIN
+          MICROSOFT_OAUTH_CLIENT_ID=$MICROSOFT_OAUTH_CLIENT_ID
+          MICROSOFT_OAUTH_CLIENT_SECRET=$MICROSOFT_OAUTH_CLIENT_SECRET
+          MICROSOFT_OAUTH_TENANT_ID=$MICROSOFT_OAUTH_TENANT_ID
+          BOOTSTRAP_ADMIN_EMAIL=$BOOTSTRAP_ADMIN_EMAIL
+          SMTP_HOST=$SMTP_HOST
+          SMTP_PORT=$SMTP_PORT
+          SMTP_USERNAME=$SMTP_USERNAME
+          SMTP_PASSWORD=$SMTP_PASSWORD
+          SMTP_FROM=$SMTP_FROM
+          HOST_BIND=$HOST_BIND
+          HOST_PORT=$HOST_PORT
+          ENVEOF
+          # Pin the test tag so `docker compose pull` doesn't grab :latest
+          sed -i 's/fundmanagementbackend:latest/fundmanagementbackend:test/' docker-compose.yml
+          printf '%s' "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USERNAME" --password-stdin
+          pulled=0
+          for attempt in 1 2 3; do
+            if docker compose pull; then pulled=1; break; fi
+            echo "pull failed (attempt $attempt); retrying in 10s"; sleep 10
+          done
+          [ "$pulled" = 1 ] || { echo "image pull failed after 3 attempts"; exit 1; }
+          docker compose up -d --no-build
+          docker image prune -f
+
+      - name: Smoke test
+        run: |
+          for i in $(seq 1 30); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8091/api/auth/me || true)
+            if [ "$code" != "000" ]; then
+              echo "test backend responded with HTTP $code"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "test backend did not come up"
+          cd /home/srv/apps/backend-test && docker compose logs --tail=50 app
+          exit 1

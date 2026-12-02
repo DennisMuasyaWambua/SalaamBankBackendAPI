@@ -44,8 +44,10 @@ services:
       # Uploaded documents. Survives image upgrades like postgres_data does.
       - documents_data:/var/lib/fundmanagement/documents
     ports:
-      # Loopback only; nginx on the host exposes it on :8443
-      - "127.0.0.1:8081:8080"
+      # Defaults match prod (loopback only; nginx on the host exposes it on
+      # :8443). Override HOST_BIND/HOST_PORT for other deployments on the
+      # same box, e.g. the test-branch stack on a direct port.
+      - "${HOST_BIND:-127.0.0.1}:${HOST_PORT:-8081}:8080"
 
 volumes:
   postgres_data:
