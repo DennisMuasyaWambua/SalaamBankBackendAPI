@@ -53,7 +53,14 @@ func buildOpeningBalanceTemplate() (*excelize.File, error) {
 		book.Close()
 		return nil, err
 	}
-	moneyStyle, err := book.NewStyle(&excelize.Style{NumFmt: 3}) // "#,##0"
+	// An explicit custom format, not a built-in NumFmt id: ParseOpeningBalanceWorkbook
+	// reads a cell's own formatted display string (excelize.GetRows), not its
+	// raw value, so a format with no decimal places would silently round
+	// every amount to a whole number before the parser ever sees it — and
+	// round differently on different rows, breaking the very balance this
+	// template exists to demonstrate.
+	moneyFmt := "#,##0.00"
+	moneyStyle, err := book.NewStyle(&excelize.Style{CustomNumFmt: &moneyFmt})
 	if err != nil {
 		book.Close()
 		return nil, err
@@ -111,7 +118,7 @@ func buildOpeningBalanceTemplate() (*excelize.File, error) {
 		{"Accrued Income", 16408.80, 0},
 		{"Custody Fee Payable", 0, 634.98},
 		{"Final Withholding Tax Payable — KRA", 0, 5791.34},
-		{"Fund Management Fee Payable — SIBK", 0, 3863.44},
+		{"Fund Management Fee Payable", 0, 3863.44},
 		{"Client Trust Funds — <Client Name>", 0, 1016829.57},
 	}
 
