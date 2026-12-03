@@ -28,10 +28,16 @@ const (
 	OpeningBalanceLineGeneric     = "GENERIC"
 )
 
-// OpeningBalanceBatch is the header. A batch is immutable once Posted —
-// correcting one posts a second batch with every line's side flipped (see
-// ReversesBatchID), the same "never rewrite history" rule the rest of the
-// ledger follows.
+// OpeningBalanceBatch is the header. A batch — Draft or Posted — is
+// corrected by editing it in place (see services.UpdateOpeningBalanceBatch):
+// a Draft's lines are simply replaced; a Posted one has every one of its
+// standing Transactions reversed with its own contra entry first, so the
+// underlying ledger still never has a posting rewritten, even though the
+// batch the preparer sees is just edited.
+//
+// ReversesBatchID/ReversedByBatchID are kept on the model for batches
+// reversed before this edit-in-place path existed; nothing posts a new pair
+// of them going forward.
 type OpeningBalanceBatch struct {
 	ID          string  `gorm:"type:char(36);primaryKey" json:"id"`
 	ClientID    string  `gorm:"type:char(36);not null;index" json:"client_id"`

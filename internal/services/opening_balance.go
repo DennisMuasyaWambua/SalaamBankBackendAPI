@@ -28,9 +28,11 @@ import (
 // shaped. Self-approval is allowed here, unlike the rest of this ledger's
 // maker-checker flows — the same person may capture and post a batch.
 //
-// Once Posted, a batch is immutable; a correction is a new batch with every
-// line's side flipped (see ReverseOpeningBalanceBatch), never an edit to what
-// already posted.
+// A batch — Draft or Posted — is corrected by editing it in place (see
+// UpdateOpeningBalanceBatch): editing a Posted one reverses every line's
+// standing Transaction with its own contra entry first, then posts the
+// corrected lines fresh, so the ledger underneath still never has a posting
+// rewritten even though the batch itself just reads as edited.
 
 // OpeningBalanceLineInput is one figure as the caller gives it — never a raw
 // ledger code, except for Kind GENERIC, which still only ever resolves to a
@@ -443,7 +445,7 @@ func DeleteOpeningBalanceBatch(actor *models.User, batchID string) error {
 		return err
 	}
 	if batch.Status != models.OpeningBalanceDraft {
-		return Conflict("Only a batch still being prepared can be deleted; a posted one is reversed instead")
+		return Conflict("Only a batch still being prepared can be deleted; a posted one is corrected by editing it instead")
 	}
 	err = DB.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Where("batch_id = ?", batch.ID).Delete(&models.OpeningBalanceLine{}).Error; err != nil {
@@ -458,91 +460,152 @@ func DeleteOpeningBalanceBatch(actor *models.User, batchID string) error {
 	return nil
 }
 
-// ReverseOpeningBalanceBatch corrects a Posted batch by posting a second,
-// immediately-posted batch with every line's side flipped — the original is
-// never rewritten, the same rule a reversal follows everywhere else in this
-// ledger.
-func ReverseOpeningBalanceBatch(actor *models.User, batchID, note string) (*OpeningBalanceBatchView, error) {
-	original, err := loadOpeningBalanceBatch(batchID)
+// UpdateOpeningBalanceBatch corrects a batch in place, Draft or Posted —
+// there is no separate reversal step the preparer has to reach for.
+//
+// A Draft has posted nothing, so its lines are simply replaced. A Posted
+// batch's underlying ledger is never rewritten even so: every line that had
+// already posted gets its own standing Transaction reversed with a contra
+// entry first (reverseTransactionTx — the same mechanism any other posted
+// Transaction in this ledger is corrected with), and only then do the
+// corrected lines post fresh. The batch itself reads as "what the client
+// actually held" once this returns; the superseded postings stay on record
+// underneath it, same as everywhere else in this ledger.
+func UpdateOpeningBalanceBatch(actor *models.User, batchID string, input CreateOpeningBalanceBatchInput) (*OpeningBalanceBatchView, error) {
+	batch, err := loadOpeningBalanceBatch(batchID)
 	if err != nil {
 		return nil, err
 	}
-	if original.Status != models.OpeningBalancePosted {
-		return nil, Conflict("Only a posted batch can be reversed")
+
+	profile, err := loadClient(DB, input.ClientID)
+	if err != nil {
+		return nil, err
 	}
-	if original.ReversedByBatchID != nil {
-		return nil, Conflict("This batch has already been reversed")
+	if profile.ClientID != batch.ClientID {
+		return nil, BadRequest("An opening balance batch cannot be moved to a different client")
 	}
 
-	reversal := models.OpeningBalanceBatch{
-		ID:              uuid.NewString(),
-		ClientID:        original.ClientID,
-		PortfolioID:     original.PortfolioID,
-		AsOfDate:        time.Now().Format(dateLayout),
-		Narration:       "Reversal of " + original.ID + ". " + strings.TrimSpace(note),
-		Status:          models.OpeningBalanceDraft,
-		MakerID:         actor.ID,
-		ReversesBatchID: &original.ID,
-		CreatedAt:       time.Now(),
-	}
-	lines := make([]models.OpeningBalanceLine, 0, len(original.Lines))
-	for _, line := range original.Lines {
-		flipped := line
-		flipped.ID = uuid.NewString()
-		flipped.BatchID = reversal.ID
-		flipped.TransactionID = nil
-		flipped.CreatedAt = time.Now()
-		if line.Side == models.SideDebit {
-			flipped.Side = models.SideCredit
-		} else {
-			flipped.Side = models.SideDebit
+	var portfolioID *string
+	if id := strings.TrimSpace(input.PortfolioID); id != "" {
+		portfolio, err := GetPortfolio(id)
+		if err != nil {
+			return nil, err
 		}
-		lines = append(lines, flipped)
+		if portfolio.ClientID != profile.ClientID {
+			return nil, BadRequest("That portfolio does not belong to this client")
+		}
+		portfolioID = &portfolio.ID
 	}
-	reversal.Lines = lines
+
+	asOf, err := optionalDate(input.AsOfDate)
+	if err != nil {
+		return nil, err
+	}
+	if asOf == nil {
+		return nil, BadRequest("Give the date these balances are as of")
+	}
+	if *asOf > time.Now().Format(dateLayout) {
+		return nil, BadRequest("The opening balance date cannot be in the future")
+	}
+	if len(input.Lines) == 0 {
+		return nil, BadRequest("An opening balance needs at least one line")
+	}
+
+	newLines := make([]models.OpeningBalanceLine, 0, len(input.Lines))
+	var totalDebit, totalCredit float64
+	for i, lineInput := range input.Lines {
+		line, err := buildOpeningBalanceLine(profile.ClientID, lineInput)
+		if err != nil {
+			return nil, lineError(i, err)
+		}
+		switch line.Side {
+		case models.SideDebit:
+			totalDebit = round2(totalDebit + line.Amount)
+		case models.SideCredit:
+			totalCredit = round2(totalCredit + line.Amount)
+		}
+		line.ID = uuid.NewString()
+		line.BatchID = batch.ID
+		line.CreatedAt = time.Now()
+		newLines = append(newLines, *line)
+	}
+	if totalDebit != totalCredit {
+		return nil, BadRequest(fmt.Sprintf(
+			"The batch does not balance: debits come to %.2f against credits of %.2f", totalDebit, totalCredit))
+	}
+
+	wasPosted := batch.Status == models.OpeningBalancePosted
+	if wasPosted && !actor.HasPermission(PermAccountingPost) {
+		return nil, Forbidden("Editing a posted opening balance requires the " + PermAccountingPost + " permission")
+	}
+	oldLines := batch.Lines
+	batch.PortfolioID = portfolioID
+	batch.AsOfDate = *asOf
+	batch.Narration = strings.TrimSpace(input.Narration)
 
 	now := time.Now()
 	err = DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Omit("Lines").Create(&reversal).Error; err != nil {
-			return err
-		}
-		if err := tx.Create(&lines).Error; err != nil {
-			return err
-		}
-		for i := range lines {
-			txn, err := postOpeningBalanceLine(tx, actor.ID, reversal, lines[i])
-			if err != nil {
-				return err
+		if wasPosted {
+			for _, old := range oldLines {
+				if old.TransactionID == nil {
+					continue
+				}
+				var original models.Transaction
+				if err := tx.Where("id = ?", *old.TransactionID).First(&original).Error; err != nil {
+					return err
+				}
+				if original.Status != models.TxnPosted {
+					continue // already reversed by an earlier edit
+				}
+				if _, err := reverseTransactionTx(tx, actor, &original,
+					"Superseded by an edit to this opening balance batch"); err != nil {
+					return err
+				}
 			}
-			lines[i].TransactionID = &txn.ID
-			if err := tx.Model(&models.OpeningBalanceLine{}).Where("id = ?", lines[i].ID).
-				Update("transaction_id", txn.ID).Error; err != nil {
-				return err
-			}
 		}
-		if err := tx.Model(&models.OpeningBalanceBatch{}).Where("id = ?", reversal.ID).
-			Updates(map[string]any{
-				"status": models.OpeningBalancePosted, "checker_id": actor.ID, "posted_at": now,
-			}).Error; err != nil {
+
+		if err := tx.Where("batch_id = ?", batch.ID).Delete(&models.OpeningBalanceLine{}).Error; err != nil {
 			return err
 		}
-		return tx.Model(&models.OpeningBalanceBatch{}).Where("id = ?", original.ID).
-			Update("reversed_by_batch_id", reversal.ID).Error
+		if err := tx.Create(&newLines).Error; err != nil {
+			return err
+		}
+
+		updates := map[string]any{
+			"portfolio_id": batch.PortfolioID,
+			"as_of_date":   batch.AsOfDate,
+			"narration":    batch.Narration,
+		}
+		if wasPosted {
+			for i := range newLines {
+				line := &newLines[i]
+				txn, err := postOpeningBalanceLine(tx, actor.ID, *batch, *line)
+				if err != nil {
+					return err
+				}
+				line.TransactionID = &txn.ID
+				if err := tx.Model(&models.OpeningBalanceLine{}).Where("id = ?", line.ID).
+					Update("transaction_id", txn.ID).Error; err != nil {
+					return err
+				}
+			}
+			updates["checker_id"] = actor.ID
+			updates["posted_at"] = now
+		}
+		return tx.Model(&models.OpeningBalanceBatch{}).Where("id = ?", batch.ID).Updates(updates).Error
 	})
 	if err != nil {
 		return nil, err
 	}
-	reversal.Status = models.OpeningBalancePosted
-	reversal.CheckerID = &actor.ID
-	reversal.PostedAt = &now
-	reversal.Lines = lines
-
-	profile, err := loadClient(DB, reversal.ClientID)
-	if err != nil {
-		return nil, err
+	batch.Lines = newLines
+	if wasPosted {
+		batch.CheckerID = &actor.ID
+		batch.PostedAt = &now
 	}
-	RecordAudit(actor, AuditModuleAccounting, "Reversed an opening balance batch", original.ID, note)
-	return describeOpeningBalanceBatch(reversal, clientDisplayName(*profile)), nil
+
+	RecordAudit(actor, AuditModuleAccounting, "Edited an opening balance batch", batch.ID,
+		fmt.Sprintf("%s — %d lines, %.2f as of %s", clientDisplayName(*profile), len(newLines), totalDebit, batch.AsOfDate))
+	return describeOpeningBalanceBatch(*batch, clientDisplayName(*profile)), nil
 }
 
 func loadOpeningBalanceBatch(batchID string) (*models.OpeningBalanceBatch, error) {

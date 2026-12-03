@@ -72,7 +72,8 @@ func PostOpeningBalanceBatchHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 // DeleteOpeningBalanceBatchHandler DELETE /api/opening-balance-batches/{batchID}
-// — only a batch still being prepared; a posted one is reversed instead.
+// — only a batch still being prepared; a posted one is corrected by editing
+// it instead (see UpdateOpeningBalanceBatchHandler).
 func DeleteOpeningBalanceBatchHandler(w http.ResponseWriter, r *http.Request) {
 	actor, err := currentUser(r)
 	if err != nil {
@@ -86,26 +87,22 @@ func DeleteOpeningBalanceBatchHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusNoContent, nil)
 }
 
-// ReverseOpeningBalanceBatchInput is the note explaining a reversal.
-type ReverseOpeningBalanceBatchInput struct {
-	Note string `json:"note"`
-}
-
-// ReverseOpeningBalanceBatchHandler POST /api/opening-balance-batches/{batchID}/reverse
-// — corrects a posted batch with a second, flipped one; the original is
-// never edited.
-func ReverseOpeningBalanceBatchHandler(w http.ResponseWriter, r *http.Request) {
+// UpdateOpeningBalanceBatchHandler PUT /api/opening-balance-batches/{batchID}
+// — corrects a batch in place, Draft or Posted. A Posted batch's standing
+// Transactions are reversed with their own contra entries before the
+// corrected lines post fresh; see services.UpdateOpeningBalanceBatch.
+func UpdateOpeningBalanceBatchHandler(w http.ResponseWriter, r *http.Request) {
 	actor, err := currentUser(r)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	var input ReverseOpeningBalanceBatchInput
+	var input services.CreateOpeningBalanceBatchInput
 	if err := decode(r, &input); err != nil {
 		writeError(w, err)
 		return
 	}
-	batch, err := services.ReverseOpeningBalanceBatch(actor, chi.URLParam(r, "batchID"), input.Note)
+	batch, err := services.UpdateOpeningBalanceBatch(actor, chi.URLParam(r, "batchID"), input)
 	if err != nil {
 		writeError(w, err)
 		return

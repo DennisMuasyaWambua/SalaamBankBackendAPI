@@ -243,7 +243,9 @@ func registerAccountingRoutes(r chi.Router) {
 		r.With(legacyImport).Get("/opening-balance-batches/{batchID}", handlers.GetOpeningBalanceBatchHandler)
 		r.With(legacyImport).Delete("/opening-balance-batches/{batchID}", handlers.DeleteOpeningBalanceBatchHandler)
 		r.With(post).Post("/opening-balance-batches/{batchID}/post", handlers.PostOpeningBalanceBatchHandler)
-		r.With(post).Post("/opening-balance-batches/{batchID}/reverse", handlers.ReverseOpeningBalanceBatchHandler)
+		// Draft or Posted — UpdateOpeningBalanceBatch itself requires the
+		// post permission additionally once the batch has actually posted.
+		r.With(legacyImport).Put("/opening-balance-batches/{batchID}", handlers.UpdateOpeningBalanceBatchHandler)
 	})
 }
 
