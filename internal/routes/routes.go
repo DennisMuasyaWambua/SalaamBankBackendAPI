@@ -256,10 +256,9 @@ func registerAccountingRoutes(r chi.Router) {
 // Validating and submitting take the same legacy-import grant capturing an
 // opening balance always has; approving and rejecting take the posting
 // right instead, since that is the point a journal actually reaches the
-// ledger and a holding is raised as a live order or property record. Unlike
-// opening-balance-batches, self-approval is refused here — see
-// services.ApproveOnboardingBatch — so this alone is not enough for one
-// person to carry a batch start to finish.
+// ledger and a holding is raised as a live order or property record.
+// Self-approval is allowed, the same exception opening-balance-batches
+// already carries — see services.ApproveOnboardingBatch.
 func registerClientCutoverRoutes(r chi.Router) {
 	r.Route("/onboarding", func(r chi.Router) {
 		r.Use(auth.Authenticate)

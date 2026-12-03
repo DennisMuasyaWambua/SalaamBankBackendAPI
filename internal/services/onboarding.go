@@ -18,13 +18,14 @@ import (
 // shapes this stages, and docs/CLAUDE.md's "journal engine" section for the
 // v8 template this posts lines.csv through rather than inventing a second
 // posting path: lines.csv becomes one real journal per distinct currency it
-// carries (CaptureJournal), captured PENDING, and only a different person's
-// ApproveJournal call actually writes it to journal_entries — the same
-// maker!=checker control every other journal in this ledger already has.
+// carries (CaptureJournal), captured PENDING, and only ApproveOnboardingBatch
+// actually writes it to journal_entries. Self-approval is allowed, the same
+// exception Opening Balance batches already carry — see
+// approveOnboardingJournal.
 //
 // A holding becomes a live Order or Property record only once its batch is
-// approved, never at Submit: nothing is live while a second signature is
-// still outstanding.
+// approved, never at Submit: nothing is live while the batch is still
+// PENDING_APPROVAL.
 
 /* ---- Inputs, as parsed from the four CSVs ------------------------------ */
 
@@ -631,11 +632,41 @@ func loadOnboardingBatch(batchID string) (*models.ClientOnboardingBatch, error) 
 	return &batch, nil
 }
 
+// approveOnboardingJournal posts one of a cutover batch's journals —
+// ApproveJournal's own logic, minus its maker-checker guard: a cutover
+// batch allows self-approval by design (see ApproveOnboardingBatch), so
+// this never refuses on that basis the way ApproveJournal otherwise would.
+func approveOnboardingJournal(actor *models.User, journalID string) (*models.Transaction, error) {
+	var journal *models.Transaction
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		var err error
+		journal, err = lockJournal(tx, journalID)
+		if err != nil {
+			return err
+		}
+		switch journal.Status {
+		case models.TxnPending:
+		case models.TxnDraft:
+			return Conflict("This journal is still a draft; submit it for approval first")
+		case models.TxnPosted, models.TxnReversed:
+			return Conflict("This journal has already been posted")
+		default:
+			return Conflict("This journal is " + strings.ToLower(journal.Status) + ", not pending")
+		}
+		return postJournalTx(tx, actor.ID, journal, true)
+	})
+	if err != nil {
+		return nil, err
+	}
+	auditJournal(actor, journal, "Approved and posted journal (client cutover, self-approval allowed)")
+	return journal, nil
+}
+
 // ApproveOnboardingBatch posts lines.csv's journal(s) and promotes every
-// non-placeholder holding to a live Order or Property record. A different
-// person from whoever submitted — ApproveJournal enforces this per journal
-// too, but checking it here first gives one clear error rather than one per
-// journal on a multi-currency batch.
+// non-placeholder holding to a live Order or Property record. Self-approval
+// is allowed here — unlike the rest of this ledger's maker-checker flows,
+// the same exception Opening Balance batches already carry — so whoever
+// submitted a cutover may also approve it.
 func ApproveOnboardingBatch(actor *models.User, batchID string) (*models.ClientOnboardingBatch, error) {
 	batch, err := loadOnboardingBatch(batchID)
 	if err != nil {
@@ -644,16 +675,13 @@ func ApproveOnboardingBatch(actor *models.User, batchID string) (*models.ClientO
 	if batch.Status != models.OnboardingPendingApproval {
 		return nil, Conflict("This batch is not awaiting approval")
 	}
-	if batch.MakerID == actor.ID {
-		return nil, Forbidden("You submitted this batch, so a different person must approve it")
-	}
 
 	for _, journalID := range strings.Split(batch.JournalIDs, ",") {
 		journalID = strings.TrimSpace(journalID)
 		if journalID == "" {
 			continue
 		}
-		if _, err := ApproveJournal(actor, journalID); err != nil {
+		if _, err := approveOnboardingJournal(actor, journalID); err != nil {
 			return nil, err
 		}
 	}

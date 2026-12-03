@@ -33,7 +33,7 @@ func TestOnboardingEngineDB(t *testing.T) {
 	EnsureChartOfAccountsSeeded()
 	EnsureNeedsHoldingBackfilled()
 
-	maker, checker := journalTestUsers(t)
+	maker, _ := journalTestUsers(t)
 	clientID, portfolioID := journalTestClient(t, maker)
 	setSetting := func(key, value string) {
 		t.Helper()
@@ -90,7 +90,7 @@ func TestOnboardingEngineDB(t *testing.T) {
 		t.Fatal("expected the batch to balance")
 	}
 
-	t.Run("a maker cannot approve their own batch", func(t *testing.T) {
+	t.Run("a maker may approve their own batch", func(t *testing.T) {
 		batch, err := SubmitOnboardingBatch(maker, clientID, "2026-01-01", portfolioID, "test batch",
 			result.Holdings, result.Lines, nil, nil, nil)
 		if err != nil {
@@ -99,11 +99,10 @@ func TestOnboardingEngineDB(t *testing.T) {
 		if batch.Status != models.OnboardingPendingApproval {
 			t.Fatalf("status = %s, want PENDING_APPROVAL", batch.Status)
 		}
-		if _, err := ApproveOnboardingBatch(maker, batch.ID); err == nil {
-			t.Fatal("the maker approved their own batch")
-		}
 
-		approved, err := ApproveOnboardingBatch(checker, batch.ID)
+		// Self-approval is allowed for a cutover batch, the same exception
+		// Opening Balance batches already carry.
+		approved, err := ApproveOnboardingBatch(maker, batch.ID)
 		if err != nil {
 			t.Fatalf("approve: %v", err)
 		}
