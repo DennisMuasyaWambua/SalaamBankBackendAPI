@@ -120,7 +120,11 @@ func (r *ValidationResult) addWarning(code, subject string, row int, format stri
 func ValidateOnboardingBatch(clientID, cutoverDate string, holdings []OnboardingHoldingInput, lines []LineInput,
 	custodianBalances []CustodianBalanceInput, custodianPositions []CustodianPositionInput) (*ValidationResult, error) {
 
-	result := &ValidationResult{}
+	// Errors/Warnings start as empty slices, not nil — a nil slice marshals
+	// to JSON null, and a caller that reads result.warnings.length or maps
+	// over it (there being nothing wrong yet, the common case) should never
+	// have to guard against that first.
+	result := &ValidationResult{Errors: []ValidationIssue{}, Warnings: []ValidationIssue{}}
 
 	profile, err := loadClient(DB, clientID)
 	if err != nil {
@@ -150,7 +154,13 @@ func ValidateOnboardingBatch(clientID, cutoverDate string, holdings []Onboarding
 
 	result.Balanced = len(result.Errors) == 0
 	result.Holdings = holdings
+	if result.Holdings == nil {
+		result.Holdings = []OnboardingHoldingInput{}
+	}
 	result.Lines = lines
+	if result.Lines == nil {
+		result.Lines = []LineInput{}
+	}
 	_ = profile
 	return result, nil
 }
