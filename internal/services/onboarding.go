@@ -72,11 +72,14 @@ type CustodianPositionInput struct {
 
 /* ---- Validation result -------------------------------------------------- */
 
-// ValidationIssue is one finding, blocking or not. Row is 1-based within
-// whichever file Code implies; Subject is whichever holding_id or
-// account_code it's about, for a reader scanning a long list.
+// ValidationIssue is one finding, blocking or not. File names which of the
+// four CSVs it's about; Row is 1-based within that file (the header row is
+// not counted); Subject is whichever holding_id or account_code it's
+// about, for a reader scanning a long list. Message repeats File and Row in
+// plain language too, so a caller rendering only Message still sees them.
 type ValidationIssue struct {
 	Code    string `json:"code"`
+	File    string `json:"file,omitempty"`
 	Row     int    `json:"row,omitempty"`
 	Subject string `json:"subject,omitempty"`
 	Message string `json:"message"`
@@ -103,12 +106,27 @@ type ValidationResult struct {
 	Lines    []LineInput              `json:"lines"`
 }
 
-func (r *ValidationResult) addError(code, subject string, row int, format string, args ...any) {
-	r.Errors = append(r.Errors, ValidationIssue{Code: code, Subject: subject, Row: row, Message: fmt.Sprintf(format, args...)})
-}
+// issueAdder is bound to one of the four CSVs, so every finding it raises
+// carries that file's name without the caller having to repeat it.
+type issueAdder func(code, subject string, row int, format string, args ...any)
 
-func (r *ValidationResult) addWarning(code, subject string, row int, format string, args ...any) {
-	r.Warnings = append(r.Warnings, ValidationIssue{Code: code, Subject: subject, Row: row, Message: fmt.Sprintf(format, args...)})
+func (r *ValidationResult) issueAdder(file string, warning bool) issueAdder {
+	return func(code, subject string, row int, format string, args ...any) {
+		message := fmt.Sprintf(format, args...)
+		located := message
+		switch {
+		case file != "" && row > 0:
+			located = fmt.Sprintf("%s row %d: %s", file, row, message)
+		case file != "":
+			located = fmt.Sprintf("%s: %s", file, message)
+		}
+		issue := ValidationIssue{Code: code, File: file, Subject: subject, Row: row, Message: located}
+		if warning {
+			r.Warnings = append(r.Warnings, issue)
+		} else {
+			r.Errors = append(r.Errors, issue)
+		}
+	}
 }
 
 /* ---- Validation ---------------------------------------------------------- */
@@ -211,6 +229,7 @@ func nextGeneratedHoldingID(known map[string]bool, nextSeq *int) string {
 func validateHoldings(result *ValidationResult, clientID, cutover string, holdings []OnboardingHoldingInput,
 	accounts map[string]models.LedgerAccount, known map[string]bool) map[string]OnboardingHoldingInput {
 
+	addError := result.issueAdder("holdings.csv", false)
 	byID := make(map[string]OnboardingHoldingInput, len(holdings))
 	seq := 0
 	for i := range holdings {
@@ -221,7 +240,7 @@ func validateHoldings(result *ValidationResult, clientID, cutover string, holdin
 			id = nextGeneratedHoldingID(known, &seq)
 			result.AssignedHoldingIDs = append(result.AssignedHoldingIDs, HoldingAssignment{Row: row, HoldingID: id})
 		} else if known[id] {
-			result.addError("HOLDING_ID_DUPLICATE", id, row,
+			addError("HOLDING_ID_DUPLICATE", id, row,
 				"holding_id %q already exists on the books or elsewhere in this file", id)
 			continue
 		} else {
@@ -233,27 +252,27 @@ func validateHoldings(result *ValidationResult, clientID, cutover string, holdin
 		account, ok := accounts[code]
 		switch {
 		case !ok || !account.IsActive || !account.Postable():
-			result.addError("HOLDING_ACCOUNT_INVALID", id, row,
+			addError("HOLDING_ACCOUNT_INVALID", id, row,
 				"custody_account %q is not a real, active, postable account", h.CustodyAccount)
 		case account.ClientID != nil && *account.ClientID != clientID:
-			result.addError("HOLDING_ACCOUNT_OTHER_CLIENT", id, row,
+			addError("HOLDING_ACCOUNT_OTHER_CLIENT", id, row,
 				"custody_account %q belongs to a different client", h.CustodyAccount)
 		}
 
 		if h.FaceAmount <= 0 {
-			result.addError("HOLDING_FACE_AMOUNT", id, row, "face_amount must be greater than zero")
+			addError("HOLDING_FACE_AMOUNT", id, row, "face_amount must be greater than zero")
 		}
 		if strings.TrimSpace(h.MaturityDate) != "" && h.MaturityDate <= cutover {
-			result.addError("HOLDING_MATURED", id, row,
+			addError("HOLDING_MATURED", id, row,
 				"maturity_date %s is not after the cutover date %s — a matured deal isn't a holding any more", h.MaturityDate, cutover)
 		}
 		if !h.IsPlaceholder && strings.TrimSpace(h.ShariahCertRef) == "" {
-			result.addError("HOLDING_SHARIAH_REF_REQUIRED", id, row,
+			addError("HOLDING_SHARIAH_REF_REQUIRED", id, row,
 				"shariah_cert_ref is required unless is_placeholder=1")
 		}
 		if !h.IsPlaceholder && needsTerms(h.AssetClass) {
 			if h.ProfitRate <= 0 || strings.TrimSpace(h.StartDate) == "" || strings.TrimSpace(h.MaturityDate) == "" {
-				result.addError("HOLDING_TERMS_REQUIRED", id, row,
+				addError("HOLDING_TERMS_REQUIRED", id, row,
 					"profit_rate, start_date and maturity_date are all required unless is_placeholder=1")
 			}
 		}
@@ -275,6 +294,8 @@ func needsTerms(assetClass string) bool {
 func validateLines(result *ValidationResult, clientID, cutover string, lines []LineInput,
 	accounts map[string]models.LedgerAccount, holdingByID map[string]OnboardingHoldingInput) {
 
+	addError := result.issueAdder("lines.csv", false)
+	addWarning := result.issueAdder("lines.csv", true)
 	type currencyTotal struct{ debit, credit float64 }
 	totals := map[string]*currencyTotal{}
 	investmentSums := map[string]float64{} // holding_id -> net debit against a NeedsHolding account
@@ -287,7 +308,7 @@ func validateLines(result *ValidationResult, clientID, cutover string, lines []L
 		l := lines[i]
 		debit, credit := round2(l.Debit), round2(l.Credit)
 		if debit > 0 && credit > 0 {
-			result.addError("LINE_BOTH_SIDES", l.AccountCode, row, "a line is either a debit or a credit, never both")
+			addError("LINE_BOTH_SIDES", l.AccountCode, row, "a line is either a debit or a credit, never both")
 			continue
 		}
 		if debit == 0 && credit == 0 {
@@ -296,19 +317,19 @@ func validateLines(result *ValidationResult, clientID, cutover string, lines []L
 		code := strings.ToUpper(strings.TrimSpace(l.AccountCode))
 		account, ok := accounts[code]
 		if !ok {
-			result.addError("LINE_ACCOUNT_UNKNOWN", code, row, "ledger account %s does not exist", code)
+			addError("LINE_ACCOUNT_UNKNOWN", code, row, "ledger account %s does not exist", code)
 			continue
 		}
 		if !account.IsActive || !account.Postable() {
-			result.addError("LINE_ACCOUNT_NOT_POSTABLE", code, row, "ledger account %s is not active and postable", code)
+			addError("LINE_ACCOUNT_NOT_POSTABLE", code, row, "ledger account %s is not active and postable", code)
 			continue
 		}
 		if account.ClientID != nil && *account.ClientID != clientID {
-			result.addError("LINE_ACCOUNT_OTHER_CLIENT", code, row, "ledger account %s belongs to a different client", code)
+			addError("LINE_ACCOUNT_OTHER_CLIENT", code, row, "ledger account %s belongs to a different client", code)
 			continue
 		}
 		if account.Type == models.AccountEquity && code != AccOtherInvestments {
-			result.addError("LINE_ACCOUNT_FIRM_EQUITY", code, row,
+			addError("LINE_ACCOUNT_FIRM_EQUITY", code, row,
 				"ledger account %s is firm equity and cannot be posted to directly", code)
 			continue
 		}
@@ -316,10 +337,10 @@ func validateLines(result *ValidationResult, clientID, cutover string, lines []L
 		holdingID := strings.TrimSpace(l.HoldingID)
 		if account.NeedsHolding {
 			if holdingID == "" {
-				result.addError("LINE_HOLDING_REQUIRED", code, row,
+				addError("LINE_HOLDING_REQUIRED", code, row,
 					"ledger account %s is a sub-ledger account; name the holding_id this line belongs to", code)
 			} else if holding, exists := holdingByID[holdingID]; !exists {
-				result.addError("LINE_HOLDING_UNKNOWN", holdingID, row,
+				addError("LINE_HOLDING_UNKNOWN", holdingID, row,
 					"holding_id %q is not in holdings.csv", holdingID)
 			} else if code == strings.ToUpper(strings.TrimSpace(holding.CustodyAccount)) {
 				// Only the holding's own investment/custody account counts
@@ -346,7 +367,7 @@ func validateLines(result *ValidationResult, clientID, cutover string, lines []L
 
 		rate, rateErr := holdingExchangeRate(currency, cutover)
 		if rateErr != nil {
-			result.addError("LINE_FX_RATE", code, row, "%s", rateErr.Error())
+			addError("LINE_FX_RATE", code, row, "%s", rateErr.Error())
 			continue
 		}
 		baseDebit = round2(baseDebit + debit*rate)
@@ -372,19 +393,19 @@ func validateLines(result *ValidationResult, clientID, cutover string, lines []L
 			expected = holding.Nominal
 		}
 		if round2(net) != round2(expected) {
-			result.addError("LINE_HOLDING_AMOUNT_MISMATCH", holdingID, 0,
+			addError("LINE_HOLDING_AMOUNT_MISMATCH", holdingID, 0,
 				"the lines posted against holding %q come to %.2f, not its face amount of %.2f", holdingID, net, expected)
 		}
 	}
 
 	for currency, total := range totals {
 		if total.debit != total.credit {
-			result.addError("LINES_NOT_BALANCED", currency, 0,
+			addError("LINES_NOT_BALANCED", currency, 0,
 				"%s does not balance: debits %.2f against credits %.2f", currency, total.debit, total.credit)
 		}
 	}
 	if baseDebit != baseCredit {
-		result.addError("LINES_NOT_BALANCED_BASE", "", 0,
+		addError("LINES_NOT_BALANCED_BASE", "", 0,
 			"converted to %s at the cutover-date rate, debits %.2f do not equal credits %.2f", baseCurrency, baseDebit, baseCredit)
 	}
 
@@ -392,11 +413,11 @@ func validateLines(result *ValidationResult, clientID, cutover string, lines []L
 	if netAssets != clientLiabilityBase {
 		difference := round2(netAssets - clientLiabilityBase)
 		if !suspenseDescriptions[fmt.Sprintf("%.2f", difference)] && len(suspenseDescriptions) == 0 {
-			result.addError("A_NOT_EQUAL_B", "", 0,
+			addError("A_NOT_EQUAL_B", "", 0,
 				"client capital and profit (%.2f) does not equal net assets (%.2f) — a difference of %.2f must be posted to account %s with a reason, or corrected",
 				clientLiabilityBase, netAssets, difference, AccOtherInvestments)
 		} else {
-			result.addWarning("A_NOT_EQUAL_B_SUSPENSE", "", 0,
+			addWarning("A_NOT_EQUAL_B_SUSPENSE", "", 0,
 				"a difference of %.2f between net assets and client capital/profit was posted to %s and will stay flagged until cleared",
 				difference, AccOtherInvestments)
 		}
@@ -404,6 +425,7 @@ func validateLines(result *ValidationResult, clientID, cutover string, lines []L
 }
 
 func validateCustodianBalances(result *ValidationResult, lines []LineInput, balances []CustodianBalanceInput) {
+	addError := result.issueAdder("custodian_balances.csv", false)
 	net := map[string]float64{}
 	for _, l := range lines {
 		code := strings.ToUpper(strings.TrimSpace(l.AccountCode))
@@ -414,7 +436,7 @@ func validateCustodianBalances(result *ValidationResult, lines []LineInput, bala
 		code := strings.ToUpper(strings.TrimSpace(balance.CustodyAccount))
 		ours := net[code]
 		if ours != round2(balance.Balance) {
-			result.addError("CUSTODIAN_BALANCE_MISMATCH", code, row,
+			addError("CUSTODIAN_BALANCE_MISMATCH", code, row,
 				"our own lines.csv figure for %s is %.2f; the custodian's own statement says %.2f as of %s",
 				code, ours, balance.Balance, balance.AsOf)
 		}
@@ -422,11 +444,12 @@ func validateCustodianBalances(result *ValidationResult, lines []LineInput, bala
 }
 
 func validateCustodianPositions(result *ValidationResult, holdingByID map[string]OnboardingHoldingInput, positions []CustodianPositionInput) {
+	addError := result.issueAdder("custodian_positions.csv", false)
 	for i, position := range positions {
 		row := i + 1
 		holding, ok := holdingByID[position.HoldingID]
 		if !ok {
-			result.addError("CUSTODIAN_POSITION_UNKNOWN_HOLDING", position.HoldingID, row,
+			addError("CUSTODIAN_POSITION_UNKNOWN_HOLDING", position.HoldingID, row,
 				"holding_id %q is not in holdings.csv", position.HoldingID)
 			continue
 		}
@@ -435,7 +458,7 @@ func validateCustodianPositions(result *ValidationResult, holdingByID map[string
 			expected = holding.Nominal
 		}
 		if round2(position.Amount) != round2(expected) {
-			result.addError("CUSTODIAN_POSITION_MISMATCH", position.HoldingID, row,
+			addError("CUSTODIAN_POSITION_MISMATCH", position.HoldingID, row,
 				"we hold %q at %.2f; the custodian's own report says %.2f as of %s",
 				position.HoldingID, expected, position.Amount, position.AsOf)
 		}
