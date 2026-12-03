@@ -547,6 +547,15 @@ type Portfolio struct {
 
 	// What the client placed, and the state of the mandate.
 	PlacementAmount  float64 `gorm:"type:decimal(18,2)" json:"placement_amount"`
+	// What a client cutover brought across alongside the placement, kept in
+	// their own columns so neither is folded into the placement (and so into
+	// the portfolio's cash): profit earned but not yet received, and what the
+	// client's own books owed at the cutover date (custody fee, withholding
+	// tax, management fee). Both are in the portfolio's own currency and are
+	// zero for any portfolio that never came through a cutover. AUM adds the
+	// first and deducts the second; cash is still placement less invested.
+	AccruedIncome float64 `gorm:"type:decimal(18,2);not null;default:0" json:"accrued_income"`
+	Payables      float64 `gorm:"type:decimal(18,2);not null;default:0" json:"payables"`
 	Currency         string  `gorm:"size:3;default:'USD'" json:"currency"`
 	FXRateAtCreation float64 `gorm:"type:decimal(12,6);default:1" json:"fx_rate_at_creation"`
 	Status           string  `gorm:"size:25;not null;default:'ACTIVE';index" json:"status"`

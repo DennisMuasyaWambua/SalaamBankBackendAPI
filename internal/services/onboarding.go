@@ -724,6 +724,10 @@ func ApproveOnboardingBatch(actor *models.User, batchID string) (*models.ClientO
 		}
 	}
 
+	if err := applyCutoverToPortfolio(batch); err != nil {
+		return nil, err
+	}
+
 	if err := DB.Model(&models.ClientOnboardingBatch{}).Where("id = ?", batch.ID).Updates(map[string]any{
 		"status": models.OnboardingApproved, "checker_id": actor.ID, "approved_at": now,
 	}).Error; err != nil {
@@ -875,4 +879,93 @@ func DeleteOnboardingBatch(actor *models.User, batchID string) error {
 	}
 	RecordAudit(actor, AuditModuleOnboarding, "Deleted a client onboarding batch", batch.ID, "")
 	return nil
+}
+
+
+// applyCutoverToPortfolio gives the batch's portfolio the opening position
+// the cutover just posted, so the portfolio's AUM and cash read right
+// without anyone keying a placement amount by hand: placement is the
+// invested principal plus custody cash, accrued income and payables are kept
+// in their own columns (see models.Portfolio). A portfolio that already has
+// a placement is left alone — it was funded some other way, and overwriting
+// it here would double count what it holds.
+func applyCutoverToPortfolio(batch *models.ClientOnboardingBatch) error {
+	if batch.PortfolioID == nil {
+		return nil
+	}
+	var portfolio models.Portfolio
+	if err := DB.Where("id = ?", *batch.PortfolioID).First(&portfolio).Error; err != nil {
+		return err
+	}
+	if round2(portfolio.PlacementAmount) != 0 || round2(portfolio.AccruedIncome) != 0 || round2(portfolio.Payables) != 0 {
+		return nil
+	}
+
+	accounts, err := journalAccounts(DB)
+	if err != nil {
+		return err
+	}
+	cutover := batch.CutoverDate
+	if len(cutover) > 10 {
+		cutover = cutover[:10]
+	}
+	cashCodes := map[string]bool{}
+	for _, code := range cashAccounts {
+		cashCodes[code] = true
+	}
+
+	var invested, cash, accrued, payables float64 // USD, the book's base currency
+	for _, line := range batch.Lines {
+		code := strings.ToUpper(strings.TrimSpace(line.AccountCode))
+		account, ok := accounts[code]
+		if !ok {
+			continue
+		}
+		currency := strings.ToUpper(strings.TrimSpace(line.Currency))
+		if currency == "" {
+			currency = baseCurrency
+		}
+		rate, err := holdingExchangeRate(currency, cutover)
+		if err != nil {
+			return err
+		}
+		debit, credit := line.Debit*rate, line.Credit*rate
+		switch {
+		case code == AccAccruedIncome:
+			accrued += debit - credit
+		case cashCodes[code]:
+			cash += debit - credit
+		case account.Type == models.AccountAsset && account.NeedsHolding:
+			invested += debit - credit
+		case account.Type == models.AccountLiability && account.ParentCode == "2300":
+			payables += credit - debit
+		}
+	}
+
+	toPortfolio := func(usd float64) (float64, error) {
+		currency := strings.ToUpper(strings.TrimSpace(portfolio.Currency))
+		if currency == "" || currency == baseCurrency {
+			return round2(usd), nil
+		}
+		rate, err := holdingExchangeRate(currency, cutover)
+		if err != nil {
+			return 0, err
+		}
+		return round2(usd / rate), nil
+	}
+	placement, err := toPortfolio(invested + cash)
+	if err != nil {
+		return err
+	}
+	accruedIncome, err := toPortfolio(accrued)
+	if err != nil {
+		return err
+	}
+	owed, err := toPortfolio(payables)
+	if err != nil {
+		return err
+	}
+	return DB.Model(&models.Portfolio{}).Where("id = ?", portfolio.ID).Updates(map[string]any{
+		"placement_amount": placement, "accrued_income": accruedIncome, "payables": owed,
+	}).Error
 }

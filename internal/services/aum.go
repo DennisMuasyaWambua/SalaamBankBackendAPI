@@ -222,6 +222,10 @@ type bookAUM struct {
 	CashByPortfolio map[string]float64
 	// Invested is the book-wide total placed via approved orders.
 	Invested float64
+	// NetAccrued is profit earned but not yet received, less what is owed,
+	// across every portfolio a client cutover has filled in — in USD. It is
+	// the part of AUM that is neither invested nor cash.
+	NetAccrued float64
 	// Cash is the book-wide total sitting uninvested: total AUM less total
 	// invested.
 	Cash float64
@@ -261,9 +265,11 @@ func computeBookAUM() (*bookAUM, error) {
 		ID              string  `gorm:"column:id"`
 		Currency        string  `gorm:"column:currency"`
 		PlacementAmount float64 `gorm:"column:placement_amount"`
+		AccruedIncome   float64 `gorm:"column:accrued_income"`
+		Payables        float64 `gorm:"column:payables"`
 	}
 	if err := DB.Model(&models.Portfolio{}).
-		Select("id, currency, placement_amount").
+		Select("id, currency, placement_amount, accrued_income, payables").
 		Scan(&portfolios).Error; err != nil {
 		return nil, err
 	}
@@ -275,12 +281,18 @@ func computeBookAUM() (*bookAUM, error) {
 		Rates:           rates,
 	}
 	for _, portfolio := range portfolios {
-		aumUSD := toUSD(portfolio.PlacementAmount, portfolio.Currency, rates)
+		// Cash is what was placed less what is invested — accrued income and
+		// payables sit beside it, not inside it, so a cutover's accrued
+		// profit never inflates cash and its payables never shrink it. AUM
+		// is the whole of what the client owns net of what is owed.
+		placedUSD := toUSD(portfolio.PlacementAmount, portfolio.Currency, rates)
+		aumUSD := toUSD(portfolio.PlacementAmount+portfolio.AccruedIncome-portfolio.Payables, portfolio.Currency, rates)
 		investedUSD := invested[portfolio.ID]
-		cashUSD := aumUSD - investedUSD
+		cashUSD := placedUSD - investedUSD
 		book.ByPortfolio[portfolio.ID] = aumUSD
 		book.CashByPortfolio[portfolio.ID] = cashUSD
 		book.Invested += investedUSD
+		book.NetAccrued += toUSD(portfolio.AccruedIncome-portfolio.Payables, portfolio.Currency, rates)
 		book.Cash += cashUSD
 	}
 	return book, nil

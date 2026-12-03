@@ -373,6 +373,15 @@ func BuildCashAccountStatement(accountCode, from, to, portfolioID, clientID stri
 		return nil, err
 	}
 	for i, leg := range legs {
+		// A leg's own native amount comes first. The transaction's Amount is
+		// only right when the transaction has a single cash leg; a journal
+		// that posts many lines in one transaction (a client cutover, say)
+		// carries the whole journal's total there, which would otherwise
+		// replace this leg's own figure and inflate the account.
+		if leg.NativeAmount > 0 {
+			legs[i].Amount = leg.NativeAmount
+			continue
+		}
 		if amount, found := nativeAmounts[leg.TransactionID]; found {
 			legs[i].Amount = amount
 		}

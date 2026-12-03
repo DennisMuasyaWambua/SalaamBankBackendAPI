@@ -55,6 +55,10 @@ type DashboardSummary struct {
 	PlacementAmount  float64           `json:"placement_amount"`
 	CashBalance      float64           `json:"cash_balance"`
 	InvestedAmount   float64           `json:"invested_amount"`
+	// AccruedIncomeNet is profit earned but not yet received, less payables,
+	// from client cutovers — shown as its own line so it is not left in the
+	// "Unallocated" residual.
+	AccruedIncomeNet float64           `json:"accrued_income_net"`
 	ClientCount      int64             `json:"client_count"`
 	ActiveClients    int64             `json:"active_clients"`
 	PendingKYC       int64             `json:"pending_kyc"`
@@ -95,6 +99,7 @@ func BuildDashboardSummary() (*DashboardSummary, error) {
 	summary.TotalAUM = book.Total()
 	summary.PlacementAmount = summary.TotalAUM
 	summary.InvestedAmount = book.Invested
+	summary.AccruedIncomeNet = round2(book.NetAccrued)
 
 	// Not book.Cash — AUM less what has been invested, a derived running
 	// total with no line-by-line record of its own — but what the custody
