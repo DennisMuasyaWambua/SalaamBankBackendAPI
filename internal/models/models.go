@@ -401,6 +401,14 @@ type Order struct {
 	Counterparty string    `gorm:"size:255" json:"counterparty"`
 	Rationale    string    `gorm:"type:text" json:"rationale"`
 	CreatedAt    time.Time `json:"created_at"`
+	// An explicit choice of which ledger account the principal posts to,
+	// overriding the asset class's own automatic resolution (investmentAccount
+	// — see postOrderPrincipalMovement). Nil on every order that leaves this
+	// to resolve itself, which is still most of them; validated against the
+	// chart of accounts the same way a GENERIC opening-balance line is (see
+	// resolveOpeningBalanceLineAccount), and locked once anything has posted,
+	// alongside the order's other financial terms.
+	AccountCode *string `gorm:"size:20" json:"account_code,omitempty"`
 	// Set on a rollover's second leg, pointing back at the placement it
 	// replaced — nil on every order that is not itself one. The matured
 	// placement is never rewritten, only its status changes, so what it

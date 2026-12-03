@@ -243,6 +243,10 @@ type CreateOrderInput struct {
 	MaturityDate  string `json:"maturity_date"`
 	Counterparty  string `json:"counterparty"`
 	Rationale     string `json:"rationale"`
+	// An explicit ledger account to post the principal to, overriding the
+	// asset class's own automatic resolution. Blank — the ordinary case —
+	// leaves it to resolve itself exactly as it always has.
+	AccountCode string `json:"account_code"`
 	// The asset class's own terms, keyed as its capture spec names them.
 	// Anything the spec does not name is dropped; see order_capture.go.
 	Details map[string]string `json:"details"`
@@ -294,6 +298,11 @@ func buildOrder(actor *models.User, portfolioID string, input CreateOrderInput) 
 		return nil, err
 	}
 
+	accountCode, err := resolveOrderAccountCodeOverride(input.AccountCode)
+	if err != nil {
+		return nil, err
+	}
+
 	order := &models.Order{
 		ID:            uuid.NewString(),
 		PortfolioID:   portfolioID,
@@ -307,6 +316,7 @@ func buildOrder(actor *models.User, portfolioID string, input CreateOrderInput) 
 		MaturityDate:  maturityDate,
 		Counterparty:  strings.TrimSpace(input.Counterparty),
 		Rationale:     strings.TrimSpace(input.Rationale),
+		AccountCode:   accountCode,
 		Details:       details,
 		Status:        OrderApproved,
 		MakerID:       actor.ID,
@@ -314,6 +324,23 @@ func buildOrder(actor *models.User, portfolioID string, input CreateOrderInput) 
 	}
 	attachSukukCounterpartPrice(order)
 	return order, nil
+}
+
+// resolveOrderAccountCodeOverride validates a caller-named ledger account the
+// same way a GENERIC opening-balance line is validated — requireAccount
+// confirms it is real, active and postable — rather than trusting it on
+// faith just because a person typed a code that happens to parse. Blank
+// stays blank: an order left to resolve its own account automatically never
+// has to name one.
+func resolveOrderAccountCodeOverride(raw string) (*string, error) {
+	code := strings.ToUpper(strings.TrimSpace(raw))
+	if code == "" {
+		return nil, nil
+	}
+	if err := requireAccount(code); err != nil {
+		return nil, err
+	}
+	return &code, nil
 }
 
 // insertApprovedOrder writes the order and its already-decided approval
@@ -448,9 +475,11 @@ func recordOrderPrincipalReleasedJournal(tx *gorm.DB, actorID int64, order *mode
 // swaps which side each account takes; everything else about the two is the
 // same posting, which is the point.
 //
-// The asset side is investmentAccount's own answer, with the one override
+// The asset side is investmentAccount's own answer, with the BOA override
 // resolveAccounts applies for a manual capture: a BOA-custodied Fixed
-// Deposit capitalises onto its own account.
+// Deposit capitalises onto its own account — unless the order itself names
+// an explicit account (AccountCode), which wins over every automatic rule,
+// the BOA override included.
 func postOrderPrincipalMovement(tx *gorm.DB, actorID int64, order *models.Order,
 	portfolio *models.Portfolio, date, narration string, releasing bool) error {
 
@@ -461,6 +490,9 @@ func postOrderPrincipalMovement(tx *gorm.DB, actorID int64, order *models.Order,
 	asset := investmentAccount(order.AssetClass)
 	if isFixedDepositClass(order.AssetClass) && strings.Contains(strings.ToLower(portfolio.Custodian), "boa") {
 		asset = AccFixedDepositsBOA
+	}
+	if order.AccountCode != nil && strings.TrimSpace(*order.AccountCode) != "" {
+		asset = strings.TrimSpace(*order.AccountCode)
 	}
 	cash, err := cashAccountFor(portfolio.Custodian, order.Currency)
 	if err != nil {
@@ -560,7 +592,11 @@ type UpdateOrderInput struct {
 	MaturityDate  string            `json:"maturity_date"`
 	Counterparty  string            `json:"counterparty"`
 	Rationale     string            `json:"rationale"`
-	Details       map[string]string `json:"details"`
+	// An explicit ledger account to post the principal to; see
+	// CreateOrderInput.AccountCode. A financial term like the rest of this
+	// struct — locked once anything has posted, same as amount or currency.
+	AccountCode string            `json:"account_code"`
+	Details     map[string]string `json:"details"`
 }
 
 // orderFinancialTermsChanged reports whether an edit would move any of the
@@ -571,11 +607,16 @@ type UpdateOrderInput struct {
 // detail fields — describes the placement without being frozen into any
 // ledger row, and so can still be corrected once money has moved.
 func orderFinancialTermsChanged(before models.Order, after updatedOrderTerms) bool {
+	beforeAccount := ""
+	if before.AccountCode != nil {
+		beforeAccount = *before.AccountCode
+	}
 	return before.PortfolioID != after.PortfolioID ||
 		round2(before.Amount) != round2(after.Amount) ||
 		before.Currency != after.Currency ||
 		before.PriceRate != after.PriceRate ||
-		optionalDatePtr(before.PlacementDate) != after.PlacementDate
+		optionalDatePtr(before.PlacementDate) != after.PlacementDate ||
+		beforeAccount != after.AccountCode
 }
 
 // optionalDatePtr reads a nullable date field back the same way optionalDate
@@ -601,6 +642,7 @@ type updatedOrderTerms struct {
 	Currency      string
 	PriceRate     float64
 	PlacementDate string
+	AccountCode   string
 }
 
 // UpdateOrder corrects an order's own details — the same fields CreateOrder
@@ -685,17 +727,26 @@ func UpdateOrder(actor *models.User, orderID string, input UpdateOrderInput) (*m
 	if err != nil {
 		return nil, err
 	}
+	accountCode, err := resolveOrderAccountCodeOverride(input.AccountCode)
+	if err != nil {
+		return nil, err
+	}
+	accountCodeValue := ""
+	if accountCode != nil {
+		accountCodeValue = *accountCode
+	}
 
 	if locked {
 		requested := updatedOrderTerms{
 			PortfolioID: portfolioID, Amount: input.Amount, Currency: currency,
 			PriceRate: input.PriceRate, PlacementDate: optionalDatePtr(placementDate),
+			AccountCode: accountCodeValue,
 		}
 		if orderFinancialTermsChanged(*order, requested) {
 			return nil, Conflict("This order has money posted against it in the ledger, so its amount, " +
-				"currency, rate, placement date and portfolio can no longer move. The instrument label, " +
-				"counterparty, maturity date, rationale and the class's own detail fields can still be " +
-				"corrected — leave the rest as it stood, or use a dated rate or split change for the rate.")
+				"currency, rate, placement date, ledger account and portfolio can no longer move. The " +
+				"instrument label, counterparty, maturity date, rationale and the class's own detail fields " +
+				"can still be corrected — leave the rest as it stood, or use a dated rate or split change for the rate.")
 		}
 	}
 
@@ -711,6 +762,7 @@ func UpdateOrder(actor *models.User, orderID string, input UpdateOrderInput) (*m
 	updated.MaturityDate = maturityDate
 	updated.Counterparty = strings.TrimSpace(input.Counterparty)
 	updated.Rationale = strings.TrimSpace(input.Rationale)
+	updated.AccountCode = accountCode
 	updated.Details = details
 	// The one asset-class-derived figure a capture also sets, kept in step
 	// with whatever the edit just changed — see attachSukukCounterpartPrice.
@@ -726,6 +778,7 @@ func UpdateOrder(actor *models.User, orderID string, input UpdateOrderInput) (*m
 		"maturity_date":  updated.MaturityDate,
 		"counterparty":   updated.Counterparty,
 		"rationale":      updated.Rationale,
+		"account_code":   updated.AccountCode,
 		"details":        updated.Details,
 	}).Error; err != nil {
 		return nil, err

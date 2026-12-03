@@ -237,6 +237,9 @@ func registerAccountingRoutes(r chi.Router) {
 		// here, so the legacy-import grant alone is enough, the same as
 		// capturing a batch by hand.
 		r.With(legacyImport).Post("/opening-balance-batches/parse-excel", handlers.ParseOpeningBalanceWorkbookHandler)
+		// A downloadable example of the shape parse-excel above actually
+		// reads, for someone keying a batch in by hand for the first time.
+		r.With(legacyImport).Get("/opening-balance-batches/template.xlsx", handlers.OpeningBalanceTemplateHandler)
 		r.With(legacyImport).Get("/opening-balance-batches/{batchID}", handlers.GetOpeningBalanceBatchHandler)
 		r.With(legacyImport).Delete("/opening-balance-batches/{batchID}", handlers.DeleteOpeningBalanceBatchHandler)
 		r.With(post).Post("/opening-balance-batches/{batchID}/post", handlers.PostOpeningBalanceBatchHandler)
