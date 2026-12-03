@@ -824,3 +824,55 @@ func ListOnboardingBatches(clientID string) ([]models.ClientOnboardingBatch, err
 func GetOnboardingBatch(batchID string) (*models.ClientOnboardingBatch, error) {
 	return loadOnboardingBatch(batchID)
 }
+
+// DeleteOnboardingBatch discards a batch's own staging rows — never the
+// ledger. Refused while any journal it captured is still POSTED (reverse
+// it first, the same "never rewrite history" rule the rest of this ledger
+// follows) or while any holding has already been promoted to a live Order
+// or Property record (nothing here ever touches those once they exist).
+func DeleteOnboardingBatch(actor *models.User, batchID string) error {
+	batch, err := loadOnboardingBatch(batchID)
+	if err != nil {
+		return err
+	}
+	for _, journalID := range strings.Split(batch.JournalIDs, ",") {
+		journalID = strings.TrimSpace(journalID)
+		if journalID == "" {
+			continue
+		}
+		var journal models.Transaction
+		if err := DB.Where("id = ?", journalID).First(&journal).Error; err != nil {
+			if err == gorm.ErrRecordNotFound {
+				continue
+			}
+			return err
+		}
+		if journal.Status == models.TxnPosted {
+			return Conflict("This batch's journal has posted; reverse it before deleting the batch")
+		}
+	}
+	for _, holding := range batch.Holdings {
+		if holding.OrderID != nil || holding.PropertyID != nil {
+			return Conflict(fmt.Sprintf(
+				"holding %q has already been raised as a live position; this batch can no longer be deleted", holding.HoldingID))
+		}
+	}
+
+	err = DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("batch_id = ?", batch.ID).Delete(&models.ClientOnboardingLine{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("batch_id = ?", batch.ID).Delete(&models.ClientHolding{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("batch_id = ?", batch.ID).Delete(&models.ClientOnboardingAcknowledgement{}).Error; err != nil {
+			return err
+		}
+		return tx.Where("id = ?", batch.ID).Delete(&models.ClientOnboardingBatch{}).Error
+	})
+	if err != nil {
+		return err
+	}
+	RecordAudit(actor, AuditModuleOnboarding, "Deleted a client onboarding batch", batch.ID, "")
+	return nil
+}

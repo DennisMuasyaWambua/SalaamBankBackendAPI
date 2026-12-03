@@ -162,9 +162,26 @@ func GetOnboardingBatchHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, batch)
 }
 
+// DeleteOnboardingBatchHandler DELETE /api/onboarding/batches/{batchID} --
+// discards a batch's own staging rows, never the ledger. Refused while any
+// journal it captured is still posted, or any holding already raised as a
+// live position.
+func DeleteOnboardingBatchHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if err := services.DeleteOnboardingBatch(actor, chi.URLParam(r, "batchID")); err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusNoContent, nil)
+}
+
 // ApproveOnboardingBatchHandler POST /api/onboarding/batches/{batchID}/approve
 // -- posts the journal(s) and promotes every non-placeholder holding.
-// Refused if the caller is whoever submitted the batch.
+// Self-approval is allowed.
 func ApproveOnboardingBatchHandler(w http.ResponseWriter, r *http.Request) {
 	actor, err := currentUser(r)
 	if err != nil {

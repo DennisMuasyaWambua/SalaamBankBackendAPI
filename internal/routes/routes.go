@@ -270,6 +270,7 @@ func registerClientCutoverRoutes(r chi.Router) {
 		r.With(legacyImport).Post("/batches", handlers.SubmitOnboardingBatchHandler)
 		r.With(legacyImport).Get("/batches", handlers.ListOnboardingBatchesHandler)
 		r.With(legacyImport).Get("/batches/{batchID}", handlers.GetOnboardingBatchHandler)
+		r.With(legacyImport).Delete("/batches/{batchID}", handlers.DeleteOnboardingBatchHandler)
 		r.With(post).Post("/batches/{batchID}/approve", handlers.ApproveOnboardingBatchHandler)
 		r.With(post).Post("/batches/{batchID}/reject", handlers.RejectOnboardingBatchHandler)
 		// No permission beyond being signed in — a blank template carries
