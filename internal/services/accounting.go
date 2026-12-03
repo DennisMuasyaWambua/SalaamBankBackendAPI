@@ -429,14 +429,14 @@ var chartOfAccountsSeed = []models.LedgerAccount{
 	{Code: "1140", Name: "Absa Custody Account — USD (CR0012A)", Level: "ACCOUNT", ParentCode: "1100", Type: models.AccountAsset, NormalBalance: "DR", Statement: "BS", Notes: "Profit received (net of WHT at source) is credited here monthly"},
 	{Code: "1190", Name: "Cash — SIBK Office Account", Level: "ACCOUNT", ParentCode: "1100", Type: models.AccountAsset, NormalBalance: "DR", Statement: "BS", Notes: "Receives SIBK profit-share transferred out of custody"},
 	{Code: "1200", Name: "Investments", Level: "GROUP", ParentCode: "1000", Type: models.AccountAsset, NormalBalance: "DR", Statement: "BS", Notes: ""},
-	{Code: "1210", Name: "Wakala Fixed Deposit — BOA", Level: "ACCOUNT", ParentCode: "1200", Type: models.AccountAsset, NormalBalance: "DR", Statement: "BS", Notes: "One account per placement bank"},
-	{Code: "1220", Name: "Wakala Fixed Deposit — Absa", Level: "ACCOUNT", ParentCode: "1200", Type: models.AccountAsset, NormalBalance: "DR", Statement: "BS", Notes: "One account per placement bank"},
-	{Code: "1230", Name: "Sukuk Investments", Level: "ACCOUNT", ParentCode: "1200", Type: models.AccountAsset, NormalBalance: "DR", Statement: "BS", Notes: "One account per placement bank"},
+	{Code: "1210", Name: "Wakala Fixed Deposit — BOA", Level: "ACCOUNT", ParentCode: "1200", Type: models.AccountAsset, NormalBalance: "DR", Statement: "BS", Notes: "One account per placement bank", NeedsHolding: true},
+	{Code: "1220", Name: "Wakala Fixed Deposit — Absa", Level: "ACCOUNT", ParentCode: "1200", Type: models.AccountAsset, NormalBalance: "DR", Statement: "BS", Notes: "One account per placement bank", NeedsHolding: true},
+	{Code: "1230", Name: "Sukuk Investments", Level: "ACCOUNT", ParentCode: "1200", Type: models.AccountAsset, NormalBalance: "DR", Statement: "BS", Notes: "One account per placement bank", NeedsHolding: true},
 	{Code: "1240", Name: "Unit Trust (Special Fund) Investments", Level: "ACCOUNT", ParentCode: "1200", Type: models.AccountAsset, NormalBalance: "DR", Statement: "BS", Notes: "One account per placement bank"},
-	{Code: "1250", Name: "Private Financing Receivable", Level: "ACCOUNT", ParentCode: "1200", Type: models.AccountAsset, NormalBalance: "DR", Statement: "BS", Notes: "One account per placement bank"},
-	{Code: "1260", Name: "Investment Property", Level: "ACCOUNT", ParentCode: "1200", Type: models.AccountAsset, NormalBalance: "DR", Statement: "BS", Notes: "One account per placement bank"},
+	{Code: "1250", Name: "Private Financing Receivable", Level: "ACCOUNT", ParentCode: "1200", Type: models.AccountAsset, NormalBalance: "DR", Statement: "BS", Notes: "One account per placement bank", NeedsHolding: true},
+	{Code: "1260", Name: "Investment Property", Level: "ACCOUNT", ParentCode: "1200", Type: models.AccountAsset, NormalBalance: "DR", Statement: "BS", Notes: "One account per placement bank", NeedsHolding: true},
 	{Code: "1300", Name: "Receivables & Other Assets", Level: "GROUP", ParentCode: "1000", Type: models.AccountAsset, NormalBalance: "DR", Statement: "BS", Notes: ""},
-	{Code: "1310", Name: "Accrued Income", Level: "ACCOUNT", ParentCode: "1300", Type: models.AccountAsset, NormalBalance: "DR", Statement: "BS", Notes: "Profit accrued, net of WHT at source, not yet received"},
+	{Code: "1310", Name: "Accrued Income", Level: "ACCOUNT", ParentCode: "1300", Type: models.AccountAsset, NormalBalance: "DR", Statement: "BS", Notes: "Profit accrued, net of WHT at source, not yet received", NeedsHolding: true},
 	{Code: "1320", Name: "Accounts Receivable", Level: "ACCOUNT", ParentCode: "1300", Type: models.AccountAsset, NormalBalance: "DR", Statement: "BS", Notes: ""},
 	{Code: "1330", Name: "Rent Receivable", Level: "ACCOUNT", ParentCode: "1300", Type: models.AccountAsset, NormalBalance: "DR", Statement: "BS", Notes: "New"},
 	{Code: "1390", Name: "Suspense Account", Level: "ACCOUNT", ParentCode: "1300", Type: models.AccountAsset, NormalBalance: "DR", Statement: "BS", Notes: "Must clear to zero at month-end"},
@@ -534,6 +534,25 @@ func EnsureChartOfAccountsSeeded() {
 	}
 	if err := DB.Create(&missing).Error; err != nil {
 		slog.Error("Could not seed the chart of accounts", "error", err)
+	}
+}
+
+// EnsureNeedsHoldingBackfilled catches up a deployment whose sub-ledger
+// accounts (1210, 1220, 1230, 1250, 1260, 1310) were seeded before
+// NeedsHolding existed — EnsureChartOfAccountsSeeded never touches a code
+// that already exists, so a fresh column needs its own pass rather than
+// relying on the seed to carry it onto an already-seeded chart. A no-op once
+// every account already agrees with chartOfAccountsSeed's own flag.
+func EnsureNeedsHoldingBackfilled() {
+	for _, account := range chartOfAccountsSeed {
+		if !account.NeedsHolding {
+			continue
+		}
+		if err := DB.Model(&models.LedgerAccount{}).
+			Where("code = ? AND needs_holding = ?", account.Code, false).
+			Update("needs_holding", true).Error; err != nil {
+			slog.Error("Could not backfill needs_holding", "code", account.Code, "error", err)
+		}
 	}
 }
 

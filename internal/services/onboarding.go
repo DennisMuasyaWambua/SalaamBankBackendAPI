@@ -1,0 +1,747 @@
+package services
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"fundmanagementbackend/internal/models"
+
+	"github.com/google/uuid"
+	"gorm.io/gorm"
+)
+
+// Client onboarding: bringing a client's pre-existing investments onto the
+// books at a cutover date from four files — holdings.csv, lines.csv,
+// custodian_balances.csv, custodian_positions.csv — replacing the old
+// single-file Opening Balance import. See models/onboarding.go for the
+// shapes this stages, and docs/CLAUDE.md's "journal engine" section for the
+// v8 template this posts lines.csv through rather than inventing a second
+// posting path: lines.csv becomes one real journal per distinct currency it
+// carries (CaptureJournal), captured PENDING, and only a different person's
+// ApproveJournal call actually writes it to journal_entries — the same
+// maker!=checker control every other journal in this ledger already has.
+//
+// A holding becomes a live Order or Property record only once its batch is
+// approved, never at Submit: nothing is live while a second signature is
+// still outstanding.
+
+/* ---- Inputs, as parsed from the four CSVs ------------------------------ */
+
+type OnboardingHoldingInput struct {
+	HoldingID      string
+	AssetClass     string
+	CustodyAccount string
+	Currency       string
+	Counterparty   string
+	FaceAmount     float64
+	Nominal        float64
+	ProfitRate     float64
+	DayBasis       int
+	StartDate      string
+	MaturityDate   string
+	MonthlyRent    float64
+	ShariahCertRef string
+	ExternalRef    string
+	Description    string
+	IsPlaceholder  bool
+}
+
+type LineInput struct {
+	AccountCode string
+	HoldingID   string
+	Currency    string
+	Debit       float64
+	Credit      float64
+	Description string
+}
+
+type CustodianBalanceInput struct {
+	CustodyAccount string
+	AsOf           string
+	Balance        float64
+	StatementRef   string
+}
+
+type CustodianPositionInput struct {
+	HoldingID    string
+	AsOf         string
+	Amount       float64
+	StatementRef string
+}
+
+/* ---- Validation result -------------------------------------------------- */
+
+// ValidationIssue is one finding, blocking or not. Row is 1-based within
+// whichever file Code implies; Subject is whichever holding_id or
+// account_code it's about, for a reader scanning a long list.
+type ValidationIssue struct {
+	Code    string `json:"code"`
+	Row     int    `json:"row,omitempty"`
+	Subject string `json:"subject,omitempty"`
+	Message string `json:"message"`
+}
+
+// HoldingAssignment is a holding_id ValidateOnboardingBatch generated because
+// the uploaded row left it blank — returned so the preparer can copy it into
+// lines.csv before the next upload.
+type HoldingAssignment struct {
+	Row       int    `json:"row"`
+	HoldingID string `json:"holding_id"`
+}
+
+type ValidationResult struct {
+	Errors             []ValidationIssue   `json:"errors"`
+	Warnings           []ValidationIssue   `json:"warnings"`
+	AssignedHoldingIDs []HoldingAssignment `json:"assigned_holding_ids,omitempty"`
+	Balanced           bool                `json:"balanced"`
+	// Holdings and Lines are handed back with every holding_id resolved
+	// (assigned ones filled in) — Submit takes exactly this shape rather
+	// than re-deriving it, so a caller cannot submit against a different
+	// set of generated ids than the ones it was shown.
+	Holdings []OnboardingHoldingInput `json:"holdings"`
+	Lines    []LineInput              `json:"lines"`
+}
+
+func (r *ValidationResult) addError(code, subject string, row int, format string, args ...any) {
+	r.Errors = append(r.Errors, ValidationIssue{Code: code, Subject: subject, Row: row, Message: fmt.Sprintf(format, args...)})
+}
+
+func (r *ValidationResult) addWarning(code, subject string, row int, format string, args ...any) {
+	r.Warnings = append(r.Warnings, ValidationIssue{Code: code, Subject: subject, Row: row, Message: fmt.Sprintf(format, args...)})
+}
+
+/* ---- Validation ---------------------------------------------------------- */
+
+// ValidateOnboardingBatch is stateless: every rule the four files must pass
+// before a batch can be Submitted, run fresh against whatever is currently
+// uploaded — nothing here is persisted. Called as many times as the
+// preparer needs while fixing their CSVs.
+func ValidateOnboardingBatch(clientID, cutoverDate string, holdings []OnboardingHoldingInput, lines []LineInput,
+	custodianBalances []CustodianBalanceInput, custodianPositions []CustodianPositionInput) (*ValidationResult, error) {
+
+	result := &ValidationResult{}
+
+	profile, err := loadClient(DB, clientID)
+	if err != nil {
+		return nil, err
+	}
+	cutover, err := optionalDate(cutoverDate)
+	if err != nil {
+		return nil, err
+	}
+	if cutover == nil {
+		return nil, BadRequest("Give the cutover date")
+	}
+
+	accounts, err := journalAccounts(DB)
+	if err != nil {
+		return nil, err
+	}
+	existingHoldingIDs, err := knownHoldingIDs()
+	if err != nil {
+		return nil, err
+	}
+
+	holdingByID := validateHoldings(result, clientID, *cutover, holdings, accounts, existingHoldingIDs)
+	validateLines(result, clientID, *cutover, lines, accounts, holdingByID)
+	validateCustodianBalances(result, lines, custodianBalances)
+	validateCustodianPositions(result, holdingByID, custodianPositions)
+
+	result.Balanced = len(result.Errors) == 0
+	result.Holdings = holdings
+	result.Lines = lines
+	_ = profile
+	return result, nil
+}
+
+// knownHoldingIDs is every holding_id already on file, across both an
+// already-approved onboarding batch and a holding promoted off one — a
+// fresh batch must not reuse any of them.
+func knownHoldingIDs() (map[string]bool, error) {
+	known := map[string]bool{}
+	var ids []string
+	if err := DB.Model(&models.ClientHolding{}).Pluck("holding_id", &ids).Error; err != nil {
+		return nil, err
+	}
+	for _, id := range ids {
+		known[id] = true
+	}
+	ids = nil
+	if err := DB.Model(&models.Order{}).Where("external_ref <> ''").Pluck("external_ref", &ids).Error; err != nil {
+		return nil, err
+	}
+	for _, id := range ids {
+		known[id] = true
+	}
+	ids = nil
+	if err := DB.Model(&models.Property{}).Where("external_ref <> ''").Pluck("external_ref", &ids).Error; err != nil {
+		return nil, err
+	}
+	for _, id := range ids {
+		known[id] = true
+	}
+	return known, nil
+}
+
+// nextGeneratedHoldingID finds the next unused HLD-##### id, checked against
+// both what is already on file and whatever this same validation run has
+// already assigned — known is mutated to reserve it.
+func nextGeneratedHoldingID(known map[string]bool, nextSeq *int) string {
+	for {
+		*nextSeq++
+		id := fmt.Sprintf("HLD-%05d", *nextSeq)
+		if !known[id] {
+			known[id] = true
+			return id
+		}
+	}
+}
+
+func validateHoldings(result *ValidationResult, clientID, cutover string, holdings []OnboardingHoldingInput,
+	accounts map[string]models.LedgerAccount, known map[string]bool) map[string]OnboardingHoldingInput {
+
+	byID := make(map[string]OnboardingHoldingInput, len(holdings))
+	seq := 0
+	for i := range holdings {
+		row := i + 1
+		h := holdings[i]
+		id := strings.TrimSpace(h.HoldingID)
+		if id == "" {
+			id = nextGeneratedHoldingID(known, &seq)
+			result.AssignedHoldingIDs = append(result.AssignedHoldingIDs, HoldingAssignment{Row: row, HoldingID: id})
+		} else if known[id] {
+			result.addError("HOLDING_ID_DUPLICATE", id, row,
+				"holding_id %q already exists on the books or elsewhere in this file", id)
+			continue
+		} else {
+			known[id] = true
+		}
+		h.HoldingID = id
+
+		code := strings.ToUpper(strings.TrimSpace(h.CustodyAccount))
+		account, ok := accounts[code]
+		switch {
+		case !ok || !account.IsActive || !account.Postable():
+			result.addError("HOLDING_ACCOUNT_INVALID", id, row,
+				"custody_account %q is not a real, active, postable account", h.CustodyAccount)
+		case account.ClientID != nil && *account.ClientID != clientID:
+			result.addError("HOLDING_ACCOUNT_OTHER_CLIENT", id, row,
+				"custody_account %q belongs to a different client", h.CustodyAccount)
+		}
+
+		if h.FaceAmount <= 0 {
+			result.addError("HOLDING_FACE_AMOUNT", id, row, "face_amount must be greater than zero")
+		}
+		if strings.TrimSpace(h.MaturityDate) != "" && h.MaturityDate <= cutover {
+			result.addError("HOLDING_MATURED", id, row,
+				"maturity_date %s is not after the cutover date %s — a matured deal isn't a holding any more", h.MaturityDate, cutover)
+		}
+		if !h.IsPlaceholder && strings.TrimSpace(h.ShariahCertRef) == "" {
+			result.addError("HOLDING_SHARIAH_REF_REQUIRED", id, row,
+				"shariah_cert_ref is required unless is_placeholder=1")
+		}
+		if !h.IsPlaceholder && needsTerms(h.AssetClass) {
+			if h.ProfitRate <= 0 || strings.TrimSpace(h.StartDate) == "" || strings.TrimSpace(h.MaturityDate) == "" {
+				result.addError("HOLDING_TERMS_REQUIRED", id, row,
+					"profit_rate, start_date and maturity_date are all required unless is_placeholder=1")
+			}
+		}
+		byID[id] = h
+	}
+	return byID
+}
+
+// needsTerms reports whether an asset class is one the spec requires full
+// profit terms for (Wakala, Sukuk) absent a placeholder — private financing
+// and property carry their own schedules/leases instead, so this mirrors
+// isFixedDepositClass's own reasoning without extending it to classes the
+// spec does not name here.
+func needsTerms(assetClass string) bool {
+	normalised := strings.ToLower(assetClass)
+	return isFixedDepositClass(assetClass) || strings.Contains(normalised, "sukuk")
+}
+
+func validateLines(result *ValidationResult, clientID, cutover string, lines []LineInput,
+	accounts map[string]models.LedgerAccount, holdingByID map[string]OnboardingHoldingInput) {
+
+	type currencyTotal struct{ debit, credit float64 }
+	totals := map[string]*currencyTotal{}
+	investmentSums := map[string]float64{} // holding_id -> net debit against a NeedsHolding account
+	var baseDebit, baseCredit float64
+	var clientLiabilityBase, nonClientLiabilityBase, assetBase float64
+	suspenseDescriptions := map[string]bool{}
+
+	for i := range lines {
+		row := i + 1
+		l := lines[i]
+		debit, credit := round2(l.Debit), round2(l.Credit)
+		if debit > 0 && credit > 0 {
+			result.addError("LINE_BOTH_SIDES", l.AccountCode, row, "a line is either a debit or a credit, never both")
+			continue
+		}
+		if debit == 0 && credit == 0 {
+			continue
+		}
+		code := strings.ToUpper(strings.TrimSpace(l.AccountCode))
+		account, ok := accounts[code]
+		if !ok {
+			result.addError("LINE_ACCOUNT_UNKNOWN", code, row, "ledger account %s does not exist", code)
+			continue
+		}
+		if !account.IsActive || !account.Postable() {
+			result.addError("LINE_ACCOUNT_NOT_POSTABLE", code, row, "ledger account %s is not active and postable", code)
+			continue
+		}
+		if account.ClientID != nil && *account.ClientID != clientID {
+			result.addError("LINE_ACCOUNT_OTHER_CLIENT", code, row, "ledger account %s belongs to a different client", code)
+			continue
+		}
+		if account.Type == models.AccountEquity && code != AccOtherInvestments {
+			result.addError("LINE_ACCOUNT_FIRM_EQUITY", code, row,
+				"ledger account %s is firm equity and cannot be posted to directly", code)
+			continue
+		}
+
+		holdingID := strings.TrimSpace(l.HoldingID)
+		if account.NeedsHolding {
+			if holdingID == "" {
+				result.addError("LINE_HOLDING_REQUIRED", code, row,
+					"ledger account %s is a sub-ledger account; name the holding_id this line belongs to", code)
+			} else if _, exists := holdingByID[holdingID]; !exists {
+				result.addError("LINE_HOLDING_UNKNOWN", holdingID, row,
+					"holding_id %q is not in holdings.csv", holdingID)
+			} else {
+				investmentSums[holdingID] = round2(investmentSums[holdingID] + debit - credit)
+			}
+		}
+		if code == AccOtherInvestments && strings.TrimSpace(l.Description) != "" {
+			suspenseDescriptions[strings.TrimSpace(l.Description)] = true
+		}
+
+		currency := strings.ToUpper(strings.TrimSpace(l.Currency))
+		if currency == "" {
+			currency = baseCurrency
+		}
+		if totals[currency] == nil {
+			totals[currency] = &currencyTotal{}
+		}
+		totals[currency].debit = round2(totals[currency].debit + debit)
+		totals[currency].credit = round2(totals[currency].credit + credit)
+
+		rate, rateErr := holdingExchangeRate(currency, cutover)
+		if rateErr != nil {
+			result.addError("LINE_FX_RATE", code, row, "%s", rateErr.Error())
+			continue
+		}
+		baseDebit = round2(baseDebit + debit*rate)
+		baseCredit = round2(baseCredit + credit*rate)
+
+		switch {
+		case account.ClientID != nil && *account.ClientID == clientID && account.Type == models.AccountLiability:
+			clientLiabilityBase = round2(clientLiabilityBase + credit*rate - debit*rate)
+		case account.Type == models.AccountLiability:
+			nonClientLiabilityBase = round2(nonClientLiabilityBase + credit*rate - debit*rate)
+		case account.Type == models.AccountAsset:
+			assetBase = round2(assetBase + debit*rate - credit*rate)
+		}
+	}
+
+	for holdingID, net := range investmentSums {
+		holding, ok := holdingByID[holdingID]
+		if !ok {
+			continue
+		}
+		expected := holding.FaceAmount
+		if strings.Contains(strings.ToLower(holding.AssetClass), "sukuk") && holding.Nominal > 0 {
+			expected = holding.Nominal
+		}
+		if round2(net) != round2(expected) {
+			result.addError("LINE_HOLDING_AMOUNT_MISMATCH", holdingID, 0,
+				"the lines posted against holding %q come to %.2f, not its face amount of %.2f", holdingID, net, expected)
+		}
+	}
+
+	for currency, total := range totals {
+		if total.debit != total.credit {
+			result.addError("LINES_NOT_BALANCED", currency, 0,
+				"%s does not balance: debits %.2f against credits %.2f", currency, total.debit, total.credit)
+		}
+	}
+	if baseDebit != baseCredit {
+		result.addError("LINES_NOT_BALANCED_BASE", "", 0,
+			"converted to %s at the cutover-date rate, debits %.2f do not equal credits %.2f", baseCurrency, baseDebit, baseCredit)
+	}
+
+	netAssets := round2(assetBase - nonClientLiabilityBase)
+	if netAssets != clientLiabilityBase {
+		difference := round2(netAssets - clientLiabilityBase)
+		if !suspenseDescriptions[fmt.Sprintf("%.2f", difference)] && len(suspenseDescriptions) == 0 {
+			result.addError("A_NOT_EQUAL_B", "", 0,
+				"client capital and profit (%.2f) does not equal net assets (%.2f) — a difference of %.2f must be posted to account %s with a reason, or corrected",
+				clientLiabilityBase, netAssets, difference, AccOtherInvestments)
+		} else {
+			result.addWarning("A_NOT_EQUAL_B_SUSPENSE", "", 0,
+				"a difference of %.2f between net assets and client capital/profit was posted to %s and will stay flagged until cleared",
+				difference, AccOtherInvestments)
+		}
+	}
+}
+
+func validateCustodianBalances(result *ValidationResult, lines []LineInput, balances []CustodianBalanceInput) {
+	net := map[string]float64{}
+	for _, l := range lines {
+		code := strings.ToUpper(strings.TrimSpace(l.AccountCode))
+		net[code] = round2(net[code] + l.Debit - l.Credit)
+	}
+	for i, balance := range balances {
+		row := i + 1
+		code := strings.ToUpper(strings.TrimSpace(balance.CustodyAccount))
+		ours := net[code]
+		if ours != round2(balance.Balance) {
+			result.addError("CUSTODIAN_BALANCE_MISMATCH", code, row,
+				"our own lines.csv figure for %s is %.2f; the custodian's own statement says %.2f as of %s",
+				code, ours, balance.Balance, balance.AsOf)
+		}
+	}
+}
+
+func validateCustodianPositions(result *ValidationResult, holdingByID map[string]OnboardingHoldingInput, positions []CustodianPositionInput) {
+	for i, position := range positions {
+		row := i + 1
+		holding, ok := holdingByID[position.HoldingID]
+		if !ok {
+			result.addError("CUSTODIAN_POSITION_UNKNOWN_HOLDING", position.HoldingID, row,
+				"holding_id %q is not in holdings.csv", position.HoldingID)
+			continue
+		}
+		expected := holding.FaceAmount
+		if strings.Contains(strings.ToLower(holding.AssetClass), "sukuk") && holding.Nominal > 0 {
+			expected = holding.Nominal
+		}
+		if round2(position.Amount) != round2(expected) {
+			result.addError("CUSTODIAN_POSITION_MISMATCH", position.HoldingID, row,
+				"we hold %q at %.2f; the custodian's own report says %.2f as of %s",
+				position.HoldingID, expected, position.Amount, position.AsOf)
+		}
+	}
+}
+
+/* ---- Submit --------------------------------------------------------------- */
+
+// SubmitOnboardingBatch re-validates, persists the batch as PENDING_APPROVAL,
+// and captures lines.csv as one journal per currency — PENDING, not yet
+// posted. Nothing here is live: ApproveOnboardingBatch is the only thing
+// that posts the journal(s) and promotes a holding to a real Order/Property.
+func SubmitOnboardingBatch(actor *models.User, clientID, cutoverDate, portfolioID, note string,
+	holdings []OnboardingHoldingInput, lines []LineInput, custodianBalances []CustodianBalanceInput,
+	custodianPositions []CustodianPositionInput, acknowledgements map[string]string) (*models.ClientOnboardingBatch, error) {
+
+	result, err := ValidateOnboardingBatch(clientID, cutoverDate, holdings, lines, custodianBalances, custodianPositions)
+	if err != nil {
+		return nil, err
+	}
+	if len(result.Errors) > 0 {
+		return nil, BadRequest(fmt.Sprintf("This batch has %d unresolved error(s); fix them before submitting", len(result.Errors)))
+	}
+	for _, warning := range result.Warnings {
+		note := strings.TrimSpace(acknowledgements[warning.Code])
+		if note == "" {
+			return nil, BadRequest(fmt.Sprintf("Acknowledge warning %s with a written note before submitting", warning.Code))
+		}
+	}
+	holdings, lines = result.Holdings, result.Lines
+
+	var portfolio *string
+	if trimmed := strings.TrimSpace(portfolioID); trimmed != "" {
+		if _, err := GetPortfolio(trimmed); err != nil {
+			return nil, err
+		}
+		portfolio = &trimmed
+	}
+
+	batch := &models.ClientOnboardingBatch{
+		ID:          uuid.NewString(),
+		ClientID:    clientID,
+		PortfolioID: portfolio,
+		CutoverDate: cutoverDate,
+		Status:      models.OnboardingPendingApproval,
+		MakerID:     actor.ID,
+		Note:        strings.TrimSpace(note),
+		CreatedAt:   time.Now(),
+	}
+
+	holdingRows := make([]models.ClientHolding, 0, len(holdings))
+	for _, h := range holdings {
+		holdingRows = append(holdingRows, models.ClientHolding{
+			ID: uuid.NewString(), BatchID: batch.ID, HoldingID: h.HoldingID, ClientID: clientID,
+			AssetClass: strings.TrimSpace(h.AssetClass), CustodyAccount: strings.ToUpper(strings.TrimSpace(h.CustodyAccount)),
+			Currency: strings.ToUpper(strings.TrimSpace(h.Currency)), Counterparty: strings.TrimSpace(h.Counterparty),
+			FaceAmount: h.FaceAmount, Nominal: h.Nominal, ProfitRate: h.ProfitRate, DayBasis: h.DayBasis,
+			StartDate: blankToNil(h.StartDate), MaturityDate: blankToNil(h.MaturityDate), MonthlyRent: h.MonthlyRent,
+			ShariahCertRef: strings.TrimSpace(h.ShariahCertRef), ExternalRef: strings.TrimSpace(h.ExternalRef),
+			Description: strings.TrimSpace(h.Description), IsPlaceholder: h.IsPlaceholder,
+		})
+	}
+	lineRows := make([]models.ClientOnboardingLine, 0, len(lines))
+	byCurrency := map[string][]JournalLineInput{}
+	for _, l := range lines {
+		if l.Debit == 0 && l.Credit == 0 {
+			continue
+		}
+		currency := strings.ToUpper(strings.TrimSpace(l.Currency))
+		if currency == "" {
+			currency = baseCurrency
+		}
+		lineRows = append(lineRows, models.ClientOnboardingLine{
+			ID: uuid.NewString(), BatchID: batch.ID, AccountCode: strings.ToUpper(strings.TrimSpace(l.AccountCode)),
+			HoldingID: strings.TrimSpace(l.HoldingID), Currency: currency, Debit: round2(l.Debit), Credit: round2(l.Credit),
+			Description: strings.TrimSpace(l.Description),
+		})
+		byCurrency[currency] = append(byCurrency[currency], JournalLineInput{
+			Account: strings.ToUpper(strings.TrimSpace(l.AccountCode)), Debit: round2(l.Debit), Credit: round2(l.Credit),
+			ClientID: clientID, InvestmentRef: strings.TrimSpace(l.HoldingID), Category: "OPENING",
+			Narrative: strings.TrimSpace(l.Description),
+		})
+	}
+	ackRows := make([]models.ClientOnboardingAcknowledgement, 0, len(acknowledgements))
+	for code, note := range acknowledgements {
+		ackRows = append(ackRows, models.ClientOnboardingAcknowledgement{
+			ID: uuid.NewString(), BatchID: batch.ID, WarningCode: code, Note: strings.TrimSpace(note),
+			UserID: actor.ID, CreatedAt: time.Now(),
+		})
+	}
+
+	var journalIDs []string
+	err = DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Omit("Holdings", "Lines", "Acknowledgements").Create(batch).Error; err != nil {
+			return err
+		}
+		if len(holdingRows) > 0 {
+			if err := tx.Create(&holdingRows).Error; err != nil {
+				return err
+			}
+		}
+		if len(lineRows) > 0 {
+			if err := tx.Create(&lineRows).Error; err != nil {
+				return err
+			}
+		}
+		if len(ackRows) > 0 {
+			if err := tx.Create(&ackRows).Error; err != nil {
+				return err
+			}
+		}
+		for _, currency := range onboardingCurrencyKeys(byCurrency) {
+			journal, err := captureJournalTx(tx, actor.ID, JournalInput{
+				TxnType: models.TxnTypeOpeningBalance, Source: JournalSourceOpeningBalance,
+				Date: cutoverDate, Currency: currency, ClientID: clientID,
+				PortfolioID: stringValue(portfolio), Reference: batch.ID,
+				Narration: fmt.Sprintf("Client onboarding — cutover %s", cutoverDate),
+				Lines:     byCurrency[currency], IsOpening: true,
+			})
+			if err != nil {
+				return err
+			}
+			journalIDs = append(journalIDs, journal.ID)
+		}
+		return tx.Model(&models.ClientOnboardingBatch{}).Where("id = ?", batch.ID).
+			Update("journal_ids", strings.Join(journalIDs, ",")).Error
+	})
+	if err != nil {
+		return nil, err
+	}
+	batch.JournalIDs = strings.Join(journalIDs, ",")
+	batch.Holdings, batch.Lines, batch.Acknowledgements = holdingRows, lineRows, ackRows
+	RecordAudit(actor, AuditModuleOnboarding, "Submitted a client onboarding batch", batch.ID,
+		fmt.Sprintf("%d holdings, %d lines, cutover %s", len(holdingRows), len(lineRows), cutoverDate))
+	return batch, nil
+}
+
+func blankToNil(value string) *string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return nil
+	}
+	return &value
+}
+
+func onboardingCurrencyKeys(m map[string][]JournalLineInput) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	for i := 1; i < len(keys); i++ {
+		for j := i; j > 0 && keys[j-1] > keys[j]; j-- {
+			keys[j-1], keys[j] = keys[j], keys[j-1]
+		}
+	}
+	return keys
+}
+
+/* ---- Approve / Reject ------------------------------------------------------ */
+
+func loadOnboardingBatch(batchID string) (*models.ClientOnboardingBatch, error) {
+	var batch models.ClientOnboardingBatch
+	err := DB.Preload("Holdings").Preload("Lines").Where("id = ?", batchID).First(&batch).Error
+	if err != nil {
+		if err == gorm.ErrRecordNotFound {
+			return nil, NotFound("Onboarding batch not found")
+		}
+		return nil, err
+	}
+	return &batch, nil
+}
+
+// ApproveOnboardingBatch posts lines.csv's journal(s) and promotes every
+// non-placeholder holding to a live Order or Property record. A different
+// person from whoever submitted — ApproveJournal enforces this per journal
+// too, but checking it here first gives one clear error rather than one per
+// journal on a multi-currency batch.
+func ApproveOnboardingBatch(actor *models.User, batchID string) (*models.ClientOnboardingBatch, error) {
+	batch, err := loadOnboardingBatch(batchID)
+	if err != nil {
+		return nil, err
+	}
+	if batch.Status != models.OnboardingPendingApproval {
+		return nil, Conflict("This batch is not awaiting approval")
+	}
+	if batch.MakerID == actor.ID {
+		return nil, Forbidden("You submitted this batch, so a different person must approve it")
+	}
+
+	for _, journalID := range strings.Split(batch.JournalIDs, ",") {
+		journalID = strings.TrimSpace(journalID)
+		if journalID == "" {
+			continue
+		}
+		if _, err := ApproveJournal(actor, journalID); err != nil {
+			return nil, err
+		}
+	}
+
+	now := time.Now()
+	for i := range batch.Holdings {
+		holding := &batch.Holdings[i]
+		if holding.IsPlaceholder {
+			continue
+		}
+		if isPropertyAssetClass(holding.AssetClass) {
+			property, err := promoteHoldingToProperty(actor, *holding)
+			if err != nil {
+				return nil, err
+			}
+			holding.PropertyID = &property.ID
+		} else {
+			order, err := promoteHoldingToOrder(actor, batch, *holding)
+			if err != nil {
+				return nil, err
+			}
+			holding.OrderID = &order.ID
+		}
+		if err := DB.Model(&models.ClientHolding{}).Where("id = ?", holding.ID).
+			Updates(map[string]any{"order_id": holding.OrderID, "property_id": holding.PropertyID}).Error; err != nil {
+			return nil, err
+		}
+	}
+
+	if err := DB.Model(&models.ClientOnboardingBatch{}).Where("id = ?", batch.ID).Updates(map[string]any{
+		"status": models.OnboardingApproved, "checker_id": actor.ID, "approved_at": now,
+	}).Error; err != nil {
+		return nil, err
+	}
+	batch.Status, batch.CheckerID, batch.ApprovedAt = models.OnboardingApproved, &actor.ID, &now
+	RecordAudit(actor, AuditModuleOnboarding, "Approved a client onboarding batch", batch.ID, "")
+	return batch, nil
+}
+
+// promoteHoldingToOrder raises a live, already-approved order for a Wakala,
+// Sukuk or Private Financing holding — insertApprovedOrder's own
+// construction, not CreateOrder's: the principal already posted through
+// lines.csv's own journal, so this must not post a second time.
+func promoteHoldingToOrder(actor *models.User, batch *models.ClientOnboardingBatch, holding models.ClientHolding) (*models.Order, error) {
+	if batch.PortfolioID == nil {
+		return nil, BadRequest(fmt.Sprintf(
+			"holding %q needs a portfolio before it can be raised as a live position — set one on this onboarding batch", holding.HoldingID))
+	}
+	maturity, startDate := holding.MaturityDate, holding.StartDate
+	order := &models.Order{
+		ID: uuid.NewString(), PortfolioID: *batch.PortfolioID, InstrumentID: holding.HoldingID,
+		AssetClass: holding.AssetClass, Side: "PLACE", Amount: holding.FaceAmount, Currency: holding.Currency,
+		PriceRate: holding.ProfitRate, PlacementDate: startDate, MaturityDate: maturity,
+		Counterparty: holding.Counterparty, Rationale: "Raised from client onboarding at cutover",
+		Status: OrderApproved, MakerID: actor.ID, CreatedAt: time.Now(),
+		ExternalRef: holding.HoldingID, ShariahCertRef: holding.ShariahCertRef,
+	}
+	var created *models.Order
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		if err := insertApprovedOrder(tx, actor, order); err != nil {
+			return err
+		}
+		created = order
+		return nil
+	})
+	return created, err
+}
+
+func promoteHoldingToProperty(actor *models.User, holding models.ClientHolding) (*models.Property, error) {
+	property, err := CreateProperty(actor, CreatePropertyInput{
+		Name: holding.Description, Location: holding.Counterparty,
+		AcquisitionValue: holding.FaceAmount, Currency: holding.Currency,
+		AcquisitionDate: stringValue(holding.StartDate), HeldBy: models.HeldByClient,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if err := DB.Model(&models.Property{}).Where("id = ?", property.ID).Updates(map[string]any{
+		"external_ref": holding.HoldingID, "shariah_cert_ref": holding.ShariahCertRef,
+	}).Error; err != nil {
+		return nil, err
+	}
+	return property, nil
+}
+
+// RejectOnboardingBatch turns a pending batch down — rejecting its own
+// captured journal(s) too, so nothing is left PENDING once it's gone.
+func RejectOnboardingBatch(actor *models.User, batchID, reason string) (*models.ClientOnboardingBatch, error) {
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		return nil, BadRequest("Say why this batch is being rejected")
+	}
+	batch, err := loadOnboardingBatch(batchID)
+	if err != nil {
+		return nil, err
+	}
+	if batch.Status != models.OnboardingPendingApproval {
+		return nil, Conflict("Only a batch awaiting approval can be rejected")
+	}
+	for _, journalID := range strings.Split(batch.JournalIDs, ",") {
+		journalID = strings.TrimSpace(journalID)
+		if journalID == "" {
+			continue
+		}
+		if _, err := RejectJournal(actor, journalID, reason); err != nil {
+			return nil, err
+		}
+	}
+	if err := DB.Model(&models.ClientOnboardingBatch{}).Where("id = ?", batch.ID).
+		Update("status", models.OnboardingRejected).Error; err != nil {
+		return nil, err
+	}
+	batch.Status = models.OnboardingRejected
+	RecordAudit(actor, AuditModuleOnboarding, "Rejected a client onboarding batch", batch.ID, reason)
+	return batch, nil
+}
+
+// ListOnboardingBatches returns a client's own batches, newest first.
+func ListOnboardingBatches(clientID string) ([]models.ClientOnboardingBatch, error) {
+	var batches []models.ClientOnboardingBatch
+	err := DB.Preload("Holdings").Preload("Lines").Preload("Acknowledgements").
+		Where("client_id = ?", clientID).Order("created_at DESC").Find(&batches).Error
+	return batches, err
+}
+
+// GetOnboardingBatch returns one batch with its holdings and lines.
+func GetOnboardingBatch(batchID string) (*models.ClientOnboardingBatch, error) {
+	return loadOnboardingBatch(batchID)
+}

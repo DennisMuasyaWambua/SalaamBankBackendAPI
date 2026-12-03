@@ -19,6 +19,7 @@ const (
 	AuditModuleClients      = "Clients"
 	AuditModuleGovernance   = "Governance"
 	AuditModuleMarketData   = "Market data"
+	AuditModuleOnboarding   = "Client onboarding"
 	AuditModuleOrders       = "Orders"
 	AuditModulePortfolios   = "Portfolios"
 	AuditModuleProperty     = "Property"

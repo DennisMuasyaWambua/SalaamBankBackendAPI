@@ -454,6 +454,12 @@ type Order struct {
 	// only to have UpdateOrder refuse it at the end. See UpdateOrder.
 	TermsLocked bool `gorm:"-" json:"terms_locked,omitempty"`
 
+	// Carried through from a ClientHolding once onboarding promotes it to a
+	// live order — see services.ApproveOnboardingBatch. Blank on every order
+	// raised the ordinary way through CreateOrder.
+	ExternalRef    string `gorm:"size:120" json:"external_ref,omitempty"`
+	ShariahCertRef string `gorm:"size:120" json:"shariah_cert_ref,omitempty"`
+
 	// Relations
 	Approval ApprovalRequest `gorm:"foreignKey:ReferenceID" json:"approval,omitempty"`
 }
@@ -722,7 +728,12 @@ type LedgerAccount struct {
 	// "this client's own account" again without parsing the name.
 	ClientID  *string   `gorm:"type:char(36);index" json:"client_id,omitempty"`
 	IsActive  bool      `gorm:"default:true" json:"is_active"`
-	CreatedAt time.Time `json:"created_at"`
+	// A sub-ledger account — a deal is posted against it, not just a control
+	// balance (Wakala/Sukuk/Private Financing/Investment Property, Accrued
+	// Income) — so a line onboarding posts against it must name which
+	// holding it belongs to. See services.ValidateOnboardingBatch.
+	NeedsHolding bool      `gorm:"not null;default:false" json:"needs_holding"`
+	CreatedAt    time.Time `json:"created_at"`
 }
 
 // Postable reports whether a transaction or journal entry may address this
@@ -1126,6 +1137,12 @@ type Property struct {
 	CreatedBy int64     `json:"created_by"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
+
+	// Carried through from a ClientHolding once onboarding promotes it to a
+	// live property record — see services.ApproveOnboardingBatch. Blank on
+	// every property registered the ordinary way through CreateProperty.
+	ExternalRef    string `gorm:"size:120" json:"external_ref,omitempty"`
+	ShariahCertRef string `gorm:"size:120" json:"shariah_cert_ref,omitempty"`
 }
 
 // Tenant is a party that leases property from the fund. It is kept apart

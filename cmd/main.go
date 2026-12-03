@@ -146,6 +146,10 @@ func main() {
 	// The firm's own chart of accounts, laid down from its Chart of Accounts
 	// workbook and thereafter retuned through the Chart of Accounts screen.
 	services.EnsureChartOfAccountsSeeded()
+	// Marks the sub-ledger accounts client onboarding requires a holding
+	// reference against, on a deployment whose chart was seeded before
+	// NeedsHolding existed.
+	services.EnsureNeedsHoldingBackfilled()
 	// Relabels the two custody fee accounts on a deployment seeded before
 	// excise duty and VAT were dropped from the fixed deposit schedule — a
 	// no-op everywhere else. Has to run after the seed above, which is what

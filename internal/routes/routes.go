@@ -33,6 +33,7 @@ func RegisterRoutes(r *chi.Mux) {
 		registerPropertyRoutes(r)
 		registerOperationsRoutes(r)
 		registerAccountingRoutes(r)
+		registerClientCutoverRoutes(r)
 		registerNotificationRoutes(r)
 		registerFXRoutes(r)
 		registerSearchRoutes(r)
@@ -246,6 +247,35 @@ func registerAccountingRoutes(r chi.Router) {
 		// Draft or Posted — UpdateOpeningBalanceBatch itself requires the
 		// post permission additionally once the batch has actually posted.
 		r.With(legacyImport).Put("/opening-balance-batches/{batchID}", handlers.UpdateOpeningBalanceBatchHandler)
+	})
+}
+
+// registerClientCutoverRoutes exposes the four-CSV client onboarding
+// wizard — holdings.csv, lines.csv, custodian_balances.csv,
+// custodian_positions.csv — that replaces opening-balance-batches above.
+// Validating and submitting take the same legacy-import grant capturing an
+// opening balance always has; approving and rejecting take the posting
+// right instead, since that is the point a journal actually reaches the
+// ledger and a holding is raised as a live order or property record. Unlike
+// opening-balance-batches, self-approval is refused here — see
+// services.ApproveOnboardingBatch — so this alone is not enough for one
+// person to carry a batch start to finish.
+func registerClientCutoverRoutes(r chi.Router) {
+	r.Route("/onboarding", func(r chi.Router) {
+		r.Use(auth.Authenticate)
+
+		legacyImport := auth.RequirePermission(services.PermPortfoliosLegacyImport)
+		post := auth.RequirePermission(services.PermAccountingPost)
+
+		r.With(legacyImport).Post("/validate", handlers.ValidateOnboardingBatchHandler)
+		r.With(legacyImport).Post("/batches", handlers.SubmitOnboardingBatchHandler)
+		r.With(legacyImport).Get("/batches", handlers.ListOnboardingBatchesHandler)
+		r.With(legacyImport).Get("/batches/{batchID}", handlers.GetOnboardingBatchHandler)
+		r.With(post).Post("/batches/{batchID}/approve", handlers.ApproveOnboardingBatchHandler)
+		r.With(post).Post("/batches/{batchID}/reject", handlers.RejectOnboardingBatchHandler)
+		// No permission beyond being signed in — a blank template carries
+		// nothing of this firm's own data.
+		r.Get("/templates/{file}", handlers.OnboardingTemplateHandler)
 	})
 }
 

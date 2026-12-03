@@ -175,6 +175,12 @@ var migrationOrder = []any{
 	// each line through.
 	&models.OpeningBalanceBatch{},
 	&models.OpeningBalanceLine{},
+	// Client onboarding — after Transaction/JournalEntry/Order/Property,
+	// which ApproveOnboardingBatch posts through and promotes holdings into.
+	&models.ClientOnboardingBatch{},
+	&models.ClientHolding{},
+	&models.ClientOnboardingLine{},
+	&models.ClientOnboardingAcknowledgement{},
 	&models.Invoice{},
 	&models.Bill{},
 	&models.Notification{},
