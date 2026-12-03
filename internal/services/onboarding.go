@@ -318,10 +318,15 @@ func validateLines(result *ValidationResult, clientID, cutover string, lines []L
 			if holdingID == "" {
 				result.addError("LINE_HOLDING_REQUIRED", code, row,
 					"ledger account %s is a sub-ledger account; name the holding_id this line belongs to", code)
-			} else if _, exists := holdingByID[holdingID]; !exists {
+			} else if holding, exists := holdingByID[holdingID]; !exists {
 				result.addError("LINE_HOLDING_UNKNOWN", holdingID, row,
 					"holding_id %q is not in holdings.csv", holdingID)
-			} else {
+			} else if code == strings.ToUpper(strings.TrimSpace(holding.CustodyAccount)) {
+				// Only the holding's own investment/custody account counts
+				// toward "this holding's lines must equal its face amount" —
+				// a NeedsHolding account for something else (1310 accrued
+				// income against a Wakala deposit, say) is its own figure,
+				// not part of the principal.
 				investmentSums[holdingID] = round2(investmentSums[holdingID] + debit - credit)
 			}
 		}
