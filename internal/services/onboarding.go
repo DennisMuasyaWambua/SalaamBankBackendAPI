@@ -636,6 +636,14 @@ func loadOnboardingBatch(batchID string) (*models.ClientOnboardingBatch, error) 
 // ApproveJournal's own logic, minus its maker-checker guard: a cutover
 // batch allows self-approval by design (see ApproveOnboardingBatch), so
 // this never refuses on that basis the way ApproveJournal otherwise would.
+//
+// Already POSTED is treated as done, not an error: SubmitOnboardingBatch's
+// own CaptureJournal call posts at once rather than leaving PENDING
+// whenever maker-checker is off system-wide (captureJournalTx's own rule,
+// shared with every other journal), so by the time this runs there may be
+// nothing left for it to do — the batch's own status and holding
+// promotion must still go ahead, not be blocked by a journal that is
+// already exactly where it needs to be.
 func approveOnboardingJournal(actor *models.User, journalID string) (*models.Transaction, error) {
 	var journal *models.Transaction
 	err := DB.Transaction(func(tx *gorm.DB) error {
@@ -646,10 +654,12 @@ func approveOnboardingJournal(actor *models.User, journalID string) (*models.Tra
 		}
 		switch journal.Status {
 		case models.TxnPending:
+		case models.TxnPosted:
+			return nil
 		case models.TxnDraft:
 			return Conflict("This journal is still a draft; submit it for approval first")
-		case models.TxnPosted, models.TxnReversed:
-			return Conflict("This journal has already been posted")
+		case models.TxnReversed:
+			return Conflict("This journal has already been reversed")
 		default:
 			return Conflict("This journal is " + strings.ToLower(journal.Status) + ", not pending")
 		}
@@ -657,6 +667,9 @@ func approveOnboardingJournal(actor *models.User, journalID string) (*models.Tra
 	})
 	if err != nil {
 		return nil, err
+	}
+	if journal.Status == models.TxnPosted {
+		return journal, nil
 	}
 	auditJournal(actor, journal, "Approved and posted journal (client cutover, self-approval allowed)")
 	return journal, nil
