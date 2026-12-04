@@ -130,7 +130,7 @@ func BuildAccountingSummary() (*AccountingSummary, error) {
 		}
 		// A transfer nets to nil across the two portfolios, so it does not move
 		// the total client-funds figure.
-		if transaction.CreditAccount == "" && transaction.DebitAccount == "" {
+		if isUntypedClientFundsMovement(transaction.TxnType) {
 			summary.ClientFunds += clientFundsAmount(transaction)
 		} else {
 			summary.ClientFunds += transaction.BaseAmount * movementSign(transaction)
@@ -286,12 +286,16 @@ func fundsMovements(transaction models.Transaction) []fundsMovement {
 		return nil // a house journal touches no client money
 	}
 
-	// Posted through the journal engine — no single Debit/CreditAccount pair
-	// on its own header — so its lines, not its TxnType, say whether and by
-	// how much it moved client funds. An ordinary profit accrual's own
-	// client-share leg qualifies exactly as much as a cutover's opening
-	// entry does; see clientFundsAmount.
-	if transaction.CreditAccount == "" && transaction.DebitAccount == "" {
+	// A journal or an opening-balance posting has no one fixed meaning the
+	// way a receipt or an investment does — accrualLegsFor's own per-leg
+	// transactions, a cutover's opening entry, and an ordinary manual
+	// adjustment are all typed this way, and only some of them touch client
+	// funds at all. So these two are read off whichever accounts the
+	// posting actually touched — its own header pair where it has one
+	// (accrualLegsFor's own legs do), its journal_entries where it does not
+	// (the journal engine's own multi-line postings do not) — rather than
+	// a fixed per-type sign; see clientFundsAmount.
+	if isUntypedClientFundsMovement(transaction.TxnType) {
 		amount := clientFundsAmount(transaction)
 		if round2(amount) == 0 {
 			return nil

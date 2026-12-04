@@ -208,14 +208,36 @@ var fundsMovementSign = map[string]float64{
 }
 
 // movementSign is the client-funds control total's own sign for a posted
-// transaction carrying a single Debit/CreditAccount pair right on its own
-// header — fundsMovementSign's fixed per-type answer for every type that
-// always touches the same fixed pair of accounts. A transaction posted
-// through the journal engine carries no such pair and is never read
-// through this: see clientFundsAmount instead, which both of this
-// function's callers already special-case it to.
+// transaction of a type fundsMovementSign names — every type with one
+// fixed meaning, always touching the same kind of pair of accounts. A
+// JOURNAL or OPENING_BALANCE transaction has no such fixed meaning and is
+// never read through this: see isUntypedClientFundsMovement and
+// clientFundsAmount instead, which both of this function's callers
+// already special-case them to.
 func movementSign(transaction models.Transaction) float64 {
 	return fundsMovementSign[transaction.TxnType]
+}
+
+// isUntypedClientFundsMovement reports whether a transaction's effect on
+// client funds has to be read off the accounts it actually touched rather
+// than off a fixed answer for its type.
+//
+// Every type fundsMovementSign names has one fixed meaning: a Receipt
+// always raises client funds, an Investment always lowers them, and so on
+// — which accounts the posting happens to touch is beside the point. A
+// JOURNAL or an OPENING_BALANCE transaction carries no such fixed meaning:
+// accrualLegsFor posts most of a profit accrual's own legs as JOURNAL
+// transactions that touch income and payable accounts only, but its last
+// leg — crediting the client's own share straight onto their trust
+// account — is a JOURNAL too, and very much moves client funds. Likewise
+// most of an OpeningBalanceBatch's own lines post an asset account against
+// the Opening Balance Equity pivot and never touch client funds, while the
+// odd line opens the client-funds position itself — and the client-
+// cutover wizard carries that same type while posting through the journal
+// engine instead. Both types are answered by clientFundsAmount, not by a
+// fixed sign.
+func isUntypedClientFundsMovement(txnType string) bool {
+	return txnType == models.TxnTypeJournal || txnType == models.TxnTypeOpeningBalance
 }
 
 // clientFundsAmount is how much of a transaction's own posting moved a
