@@ -699,7 +699,18 @@ func ApproveOnboardingBatch(actor *models.User, batchID string) (*models.ClientO
 		}
 	}
 
+	// Promoted first, pushed second: applyCutoverToPortfolio below seeds the
+	// portfolio's placement amount from the cutover's own lines, but only
+	// while it still reads as zero — a guard against double-counting a
+	// portfolio funded some other way. Pushing elapsed profit before that
+	// seeding ran would credit onto a placement amount still sitting at
+	// zero, which that same guard then reads as "already funded" and skips
+	// seeding the real opening figure altogether — leaving the portfolio's
+	// AUM as whatever scraps of profit happened to be pushed first, not the
+	// principal actually placed. So every holding is promoted (and the
+	// portfolio seeded) in full before a single month of profit moves.
 	now := time.Now()
+	fixedDepositOrders := make([]*models.Order, 0, len(batch.Holdings))
 	for i := range batch.Holdings {
 		holding := &batch.Holdings[i]
 		if holding.IsPlaceholder {
@@ -717,17 +728,8 @@ func ApproveOnboardingBatch(actor *models.User, batchID string) (*models.ClientO
 				return nil, err
 			}
 			holding.OrderID = &order.ID
-			// A Wakala placement is rolled over from its own start date, with
-			// profit paid out one elapsed month at a time — the same monthly
-			// push StartFixedDepositProfitMonitor otherwise only reaches on
-			// its next 24h sweep. A cutover routinely raises a placement
-			// already months into its term (its start date is the real
-			// rollover date, not today), so catching every month already
-			// elapsed up here rather than waiting for the monitor.
 			if isFixedDepositClass(holding.AssetClass) {
-				if err := pushElapsedFixedDepositProfit(actor, order, now); err != nil {
-					return nil, err
-				}
+				fixedDepositOrders = append(fixedDepositOrders, order)
 			}
 		}
 		if err := DB.Model(&models.ClientHolding{}).Where("id = ?", holding.ID).
@@ -738,6 +740,20 @@ func ApproveOnboardingBatch(actor *models.User, batchID string) (*models.ClientO
 
 	if err := applyCutoverToPortfolio(batch); err != nil {
 		return nil, err
+	}
+
+	// A Wakala placement is rolled over from its own start date, with profit
+	// paid out one elapsed month at a time — the same monthly push
+	// StartFixedDepositProfitMonitor otherwise only reaches on its next 24h
+	// sweep. A cutover routinely raises a placement already months into its
+	// term (its start date is the real rollover date, not today), so
+	// catching every month already elapsed here rather than waiting for the
+	// monitor — but only now that the portfolio's own opening figure is
+	// correctly seeded, so each push lands on top of it rather than before it.
+	for _, order := range fixedDepositOrders {
+		if err := pushElapsedFixedDepositProfit(actor, order, now); err != nil {
+			return nil, err
+		}
 	}
 
 	if err := DB.Model(&models.ClientOnboardingBatch{}).Where("id = ?", batch.ID).Updates(map[string]any{
