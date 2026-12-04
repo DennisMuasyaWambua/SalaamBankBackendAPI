@@ -241,9 +241,13 @@ func isUntypedClientFundsMovement(txnType string) bool {
 }
 
 // clientFundsAmount is how much of a transaction's own posting moved a
-// client's trust-funds position by — positive where it raised the
-// client's balance, negative where it reduced it, zero where this
-// posting never touched client funds at all.
+// client's own *uninvested* trust-funds residual by — positive where it
+// raised the client's uninvested balance, negative where it reduced it,
+// zero where this posting never touched client funds at all. This is the
+// same residual fundsMovementSign's own fixed signs build up over time
+// for every other type — a Receipt raises it (+1) when money arrives,
+// an Investment lowers it (−1) once that money is placed — just read
+// from a single combined posting instead of two separate ones.
 //
 // Never read off the transaction header's own Debit/CreditAccount pair:
 // fillJournalHeader sets that to only the first debited line and the
@@ -255,10 +259,18 @@ func isUntypedClientFundsMovement(txnType string) bool {
 // posted transaction's actual lines are in journal_entries regardless of
 // how many it has (writeJournalPair writes them for every transaction
 // type, not just a multi-line journal's), so that is the only place this
-// ever reads from: summed over every line that touched a client-funds
-// account, net of any that touched one on both sides (a transfer between
-// two of the client's own trust accounts, say, which is no movement in
-// client funds at all).
+// ever reads from.
+//
+// A cutover's own opening entry raises the client's full funds position
+// and places some of it in the same single posting — a Wakala deposit's
+// own line debiting its sub-ledger account, say — rather than as a
+// second, later transaction the way a placement ordinarily would. Left
+// unnetted, the funds ledger would carry the client's whole position,
+// invested principal included, forever — so any line here that debits an
+// account the chart itself marks as a holding (NeedsHolding: a Wakala,
+// Sukuk, Private Financing or Investment Property sub-ledger, or Accrued
+// Income) nets back out exactly as a separate Investment transaction's
+// own −1 sign would, leaving only what is still genuinely uninvested.
 func clientFundsAmount(transaction models.Transaction) float64 {
 	var entries []models.JournalEntry
 	if err := DB.Where("transaction_id = ?", transaction.ID).Find(&entries).Error; err != nil {
@@ -266,13 +278,19 @@ func clientFundsAmount(transaction models.Transaction) float64 {
 	}
 	var amount float64
 	for _, entry := range entries {
-		if !isClientFundsAccount(entry.AccountCode) {
-			continue
-		}
-		if entry.Side == models.SideCredit {
-			amount += entry.Amount
-		} else {
-			amount -= entry.Amount
+		switch {
+		case isClientFundsAccount(entry.AccountCode):
+			if entry.Side == models.SideCredit {
+				amount += entry.Amount
+			} else {
+				amount -= entry.Amount
+			}
+		case isHeldInvestmentAccount(entry.AccountCode):
+			if entry.Side == models.SideDebit {
+				amount -= entry.Amount
+			} else {
+				amount += entry.Amount
+			}
 		}
 	}
 	return round2(amount)
@@ -290,6 +308,23 @@ func isClientFundsAccount(code string) bool {
 		Where("code = ? AND parent_code = ?", code, AccClientTrustFundsGroup).
 		Count(&count)
 	return count > 0
+}
+
+// isHeldInvestmentAccount reports whether code is one of the chart's own
+// investment-principal accounts — exactly investmentAccounts, the same
+// list "Investments at cost" sums as the general ledger's own side of
+// that reconciliation control, deliberately not NeedsHolding's broader
+// set: Accrued Income is a holding a cutover's lines.csv must name too,
+// but it is recognised profit, not principal once placed, so it must
+// not net out of the client's own uninvested residual the way actually
+// placing their money does.
+func isHeldInvestmentAccount(code string) bool {
+	for _, account := range investmentAccounts {
+		if account == code {
+			return true
+		}
+	}
+	return false
 }
 
 // isFixedDepositClass reports whether an asset class is a Wakala Fixed
