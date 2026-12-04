@@ -130,7 +130,11 @@ func BuildAccountingSummary() (*AccountingSummary, error) {
 		}
 		// A transfer nets to nil across the two portfolios, so it does not move
 		// the total client-funds figure.
-		summary.ClientFunds += transaction.BaseAmount * movementSign(transaction)
+		if transaction.TxnType == models.TxnTypeOpeningBalance {
+			summary.ClientFunds += openingBalanceClientFundsAmount(transaction)
+		} else {
+			summary.ClientFunds += transaction.BaseAmount * movementSign(transaction)
+		}
 		if transaction.TxnType == models.TxnTypeTransfer {
 			summary.ClientFunds += transaction.BaseAmount
 		}
@@ -280,6 +284,17 @@ type fundsMovement struct {
 func fundsMovements(transaction models.Transaction) []fundsMovement {
 	if transaction.PortfolioID == nil {
 		return nil // a house journal touches no client money
+	}
+
+	// An OpeningBalanceBatch line and a client-cutover journal both carry
+	// TxnTypeOpeningBalance, but only the former's own posting fits a fixed
+	// sign times the whole of BaseAmount — see openingBalanceClientFundsAmount.
+	if transaction.TxnType == models.TxnTypeOpeningBalance {
+		amount := openingBalanceClientFundsAmount(transaction)
+		if round2(amount) == 0 {
+			return nil
+		}
+		return []fundsMovement{{portfolioID: *transaction.PortfolioID, signedAmount: round2(amount)}}
 	}
 
 	sign := movementSign(transaction)
