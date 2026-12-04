@@ -119,6 +119,8 @@ func BuildDashboardDrilldown(metric, value string) (*DashboardDrilldown, error) 
 		return dashboardInvestedDrilldown(book, meta, "")
 	case "cash":
 		return dashboardCashDrilldown(book, meta)
+	case "accrued":
+		return dashboardAccruedDrilldown(book, meta)
 	case "allocation":
 		if value == "" {
 			return nil, BadRequest("allocation drilldown needs an asset class")
@@ -321,6 +323,68 @@ func dashboardCashDrilldown(book *bookAUM, meta map[string]dashboardPortfolioMet
 		Metric: "cash",
 		Label:  "Every portfolio's placement less what it has invested via approved orders — what is left uninvested.",
 		Total:  round2(book.Cash),
+		Lines:  lines,
+	}, nil
+}
+
+// dashboardAccruedDrilldown: the two raw figures behind each portfolio's own
+// net-accrued contribution — accrued income receivable and payables,
+// brought forward by a client cutover rather than itemised on the ledger
+// (there is no per-holding breakdown to list, only these two portfolio-level
+// numbers) — shown as their own signed lines rather than only the net, so a
+// reader can see which half of the figure is pulling it which way.
+// AssetClass is repurposed as a line label here (receivable vs payable),
+// the same way dashboardPropertyLines repurposes OrderNumber for a
+// property's own reference — neither drilldown is really about an asset
+// class or an order, but reusing the existing columns needs no schema change.
+func dashboardAccruedDrilldown(book *bookAUM, meta map[string]dashboardPortfolioMeta) (*DashboardDrilldown, error) {
+	var portfolios []struct {
+		ID            string  `gorm:"column:id"`
+		Currency      string  `gorm:"column:currency"`
+		AccruedIncome float64 `gorm:"column:accrued_income"`
+		Payables      float64 `gorm:"column:payables"`
+	}
+	if err := DB.Model(&models.Portfolio{}).
+		Select("id, currency, accrued_income, payables").
+		Scan(&portfolios).Error; err != nil {
+		return nil, err
+	}
+
+	lines := make([]DashboardDrilldownLine, 0, len(portfolios)*2)
+	for _, portfolio := range portfolios {
+		if round2(portfolio.AccruedIncome) == 0 && round2(portfolio.Payables) == 0 {
+			continue
+		}
+		info := meta[portfolio.ID]
+		currency := strings.ToUpper(strings.TrimSpace(portfolio.Currency))
+		if currency == "" {
+			currency = baseCurrency
+		}
+		if round2(portfolio.AccruedIncome) != 0 {
+			amount := round2(portfolio.AccruedIncome)
+			lines = append(lines, DashboardDrilldownLine{
+				PortfolioID: portfolio.ID, PortfolioName: info.Name,
+				ClientID: info.ClientID, ClientName: info.ClientName, Custodian: info.Custodian,
+				AssetClass: "Accrued income receivable", Currency: currency,
+				Amount: amount, AmountUSD: round2(toUSD(amount, currency, book.Rates)),
+			})
+		}
+		if round2(portfolio.Payables) != 0 {
+			amount := round2(-portfolio.Payables)
+			lines = append(lines, DashboardDrilldownLine{
+				PortfolioID: portfolio.ID, PortfolioName: info.Name,
+				ClientID: info.ClientID, ClientName: info.ClientName, Custodian: info.Custodian,
+				AssetClass: "Payables (custody fee, tax, management fee)", Currency: currency,
+				Amount: amount, AmountUSD: round2(toUSD(amount, currency, book.Rates)),
+			})
+		}
+	}
+	sortDashboardLines(lines)
+
+	return &DashboardDrilldown{
+		Metric: "accrued",
+		Label:  "Each portfolio's accrued income receivable, less payables (custody fee, tax, management fee) brought forward at client cutover — the two figures behind the net shown above.",
+		Total:  round2(book.NetAccrued),
 		Lines:  lines,
 	}, nil
 }
