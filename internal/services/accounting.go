@@ -245,37 +245,21 @@ func isUntypedClientFundsMovement(txnType string) bool {
 // client's balance, negative where it reduced it, zero where this
 // posting never touched client funds at all.
 //
-// A transaction posted the old, two-leg way — every type in
-// fundsMovementSign, including an OpeningBalanceBatch line
-// (opening_balance.go) — carries a single Debit/CreditAccount pair right
-// on its own header, which is sign enough: most never touch a
-// client-funds account and read zero, while the odd line (an Opening
-// Balance Batch opening the client-funds position itself, say) is worth
-// exactly that transaction's own BaseAmount.
-//
-// A transaction posted through the journal engine instead — the
-// client-cutover wizard's own opening entry, but just as much an ordinary
-// monthly profit accrual's own client-share leg (accrualLegsFor's last
-// leg, Dr income / Cr the client's own trust account) — carries no such
-// pair; its lines live in journal_entries. There the movement is read off
-// whichever of those lines actually posted against a client-funds
+// Never read off the transaction header's own Debit/CreditAccount pair:
+// fillJournalHeader sets that to only the first debited line and the
+// first credited line, as a plain-English summary for a one- or two-line
+// posting — for a journal with many lines (a profit accrual's half-dozen
+// legs, a cutover's own opening entry with a line per holding) it can
+// land on two accounts that have nothing to do with client funds at all
+// while the real client-funds line sits further down, unread. Every
+// posted transaction's actual lines are in journal_entries regardless of
+// how many it has (writeJournalPair writes them for every transaction
+// type, not just a multi-line journal's), so that is the only place this
+// ever reads from: summed over every line that touched a client-funds
 // account, net of any that touched one on both sides (a transfer between
 // two of the client's own trust accounts, say, which is no movement in
-// client funds at all) — regardless of the transaction's own TxnType,
-// since what a journal's lines actually did is a better answer than a
-// blanket "a journal never touches client money", which is only usually
-// true.
+// client funds at all).
 func clientFundsAmount(transaction models.Transaction) float64 {
-	if transaction.CreditAccount != "" || transaction.DebitAccount != "" {
-		if isClientFundsAccount(transaction.CreditAccount) {
-			return round2(transaction.BaseAmount)
-		}
-		if isClientFundsAccount(transaction.DebitAccount) {
-			return round2(-transaction.BaseAmount)
-		}
-		return 0
-	}
-
 	var entries []models.JournalEntry
 	if err := DB.Where("transaction_id = ?", transaction.ID).Find(&entries).Error; err != nil {
 		return 0
