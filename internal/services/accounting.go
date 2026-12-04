@@ -208,33 +208,42 @@ var fundsMovementSign = map[string]float64{
 }
 
 // movementSign is the client-funds control total's own sign for a posted
-// transaction — fundsMovementSign's fixed per-type answer for every type
-// that always touches the same fixed pair of accounts. An OpeningBalance
-// transaction has no fixed pair and is never read through this: see
-// openingBalanceClientFundsAmount instead, which both of this function's
-// callers already special-case it to.
+// transaction carrying a single Debit/CreditAccount pair right on its own
+// header — fundsMovementSign's fixed per-type answer for every type that
+// always touches the same fixed pair of accounts. A transaction posted
+// through the journal engine carries no such pair and is never read
+// through this: see clientFundsAmount instead, which both of this
+// function's callers already special-case it to.
 func movementSign(transaction models.Transaction) float64 {
 	return fundsMovementSign[transaction.TxnType]
 }
 
-// openingBalanceClientFundsAmount is how much of an OpeningBalance
-// transaction's own posting moved a client's trust-funds position by —
-// positive where it raised the client's balance, negative where it
-// reduced it, zero where this posting never touched client funds at all.
+// clientFundsAmount is how much of a transaction's own posting moved a
+// client's trust-funds position by — positive where it raised the
+// client's balance, negative where it reduced it, zero where this
+// posting never touched client funds at all.
 //
-// The old, two-leg OpeningBalanceBatch feature (opening_balance.go) posts
-// each of its lines as its own transaction, with a single Debit/CreditAccount
-// pair sitting right on the header — most of them post an asset account
-// against the Opening Balance Equity pivot and never touch client funds,
-// while the odd line opens the client-funds position itself, worth exactly
-// that transaction's own BaseAmount. The client-cutover wizard carries the
-// same TxnTypeOpeningBalance but posts through the journal engine instead —
-// a single transaction whose own lines live in journal_entries, not on the
-// header — so there the movement is read off whichever of those lines
-// actually posted against a client-funds account, net of any that touched
-// one on both sides (a transfer between two of the client's own trust
-// accounts, say, which is no movement in client funds at all).
-func openingBalanceClientFundsAmount(transaction models.Transaction) float64 {
+// A transaction posted the old, two-leg way — every type in
+// fundsMovementSign, including an OpeningBalanceBatch line
+// (opening_balance.go) — carries a single Debit/CreditAccount pair right
+// on its own header, which is sign enough: most never touch a
+// client-funds account and read zero, while the odd line (an Opening
+// Balance Batch opening the client-funds position itself, say) is worth
+// exactly that transaction's own BaseAmount.
+//
+// A transaction posted through the journal engine instead — the
+// client-cutover wizard's own opening entry, but just as much an ordinary
+// monthly profit accrual's own client-share leg (accrualLegsFor's last
+// leg, Dr income / Cr the client's own trust account) — carries no such
+// pair; its lines live in journal_entries. There the movement is read off
+// whichever of those lines actually posted against a client-funds
+// account, net of any that touched one on both sides (a transfer between
+// two of the client's own trust accounts, say, which is no movement in
+// client funds at all) — regardless of the transaction's own TxnType,
+// since what a journal's lines actually did is a better answer than a
+// blanket "a journal never touches client money", which is only usually
+// true.
+func clientFundsAmount(transaction models.Transaction) float64 {
 	if transaction.CreditAccount != "" || transaction.DebitAccount != "" {
 		if isClientFundsAccount(transaction.CreditAccount) {
 			return round2(transaction.BaseAmount)

@@ -130,8 +130,8 @@ func BuildAccountingSummary() (*AccountingSummary, error) {
 		}
 		// A transfer nets to nil across the two portfolios, so it does not move
 		// the total client-funds figure.
-		if transaction.TxnType == models.TxnTypeOpeningBalance {
-			summary.ClientFunds += openingBalanceClientFundsAmount(transaction)
+		if transaction.CreditAccount == "" && transaction.DebitAccount == "" {
+			summary.ClientFunds += clientFundsAmount(transaction)
 		} else {
 			summary.ClientFunds += transaction.BaseAmount * movementSign(transaction)
 		}
@@ -286,11 +286,13 @@ func fundsMovements(transaction models.Transaction) []fundsMovement {
 		return nil // a house journal touches no client money
 	}
 
-	// An OpeningBalanceBatch line and a client-cutover journal both carry
-	// TxnTypeOpeningBalance, but only the former's own posting fits a fixed
-	// sign times the whole of BaseAmount — see openingBalanceClientFundsAmount.
-	if transaction.TxnType == models.TxnTypeOpeningBalance {
-		amount := openingBalanceClientFundsAmount(transaction)
+	// Posted through the journal engine — no single Debit/CreditAccount pair
+	// on its own header — so its lines, not its TxnType, say whether and by
+	// how much it moved client funds. An ordinary profit accrual's own
+	// client-share leg qualifies exactly as much as a cutover's opening
+	// entry does; see clientFundsAmount.
+	if transaction.CreditAccount == "" && transaction.DebitAccount == "" {
+		amount := clientFundsAmount(transaction)
 		if round2(amount) == 0 {
 			return nil
 		}
