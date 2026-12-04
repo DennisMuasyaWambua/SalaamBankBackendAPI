@@ -717,6 +717,18 @@ func ApproveOnboardingBatch(actor *models.User, batchID string) (*models.ClientO
 				return nil, err
 			}
 			holding.OrderID = &order.ID
+			// A Wakala placement is rolled over from its own start date, with
+			// profit paid out one elapsed month at a time — the same monthly
+			// push StartFixedDepositProfitMonitor otherwise only reaches on
+			// its next 24h sweep. A cutover routinely raises a placement
+			// already months into its term (its start date is the real
+			// rollover date, not today), so catching every month already
+			// elapsed up here rather than waiting for the monitor.
+			if isFixedDepositClass(holding.AssetClass) {
+				if err := pushElapsedFixedDepositProfit(actor, order, now); err != nil {
+					return nil, err
+				}
+			}
 		}
 		if err := DB.Model(&models.ClientHolding{}).Where("id = ?", holding.ID).
 			Updates(map[string]any{"order_id": holding.OrderID, "property_id": holding.PropertyID}).Error; err != nil {
@@ -736,6 +748,35 @@ func ApproveOnboardingBatch(actor *models.User, batchID string) (*models.ClientO
 	batch.Status, batch.CheckerID, batch.ApprovedAt = models.OnboardingApproved, &actor.ID, &now
 	RecordAudit(actor, AuditModuleOnboarding, "Approved a client onboarding batch", batch.ID, "")
 	return batch, nil
+}
+
+// pushElapsedFixedDepositProfit credits every month of profit a Wakala
+// placement has already earned as of asOf — the same per-month loop
+// AutoPushFixedDepositProfit runs on its own 24h sweep, reused here so a
+// cutover's own placements (routinely raised months into their real term,
+// since their start date is the actual rollover date, not today) don't sit
+// waiting for the next sweep to catch up. Each month posts in its own
+// transaction, same as the sweep; order.ProfitReceivedToDate is advanced
+// in memory between iterations rather than reread, matching how the sweep
+// itself carries it forward.
+func pushElapsedFixedDepositProfit(actor *models.User, order *models.Order, asOf time.Time) error {
+	for {
+		var amount float64
+		if err := DB.Transaction(func(tx *gorm.DB) error {
+			var pushErr error
+			amount, pushErr = pushOneMonthFixedDepositProfit(tx, actor, *order, asOf)
+			return pushErr
+		}); err != nil {
+			return err
+		}
+		if amount <= 0 {
+			return nil
+		}
+		order.ProfitReceivedToDate += amount
+		RecordOrderAudit(actor, "Pushed profit to cash", order.ID, placementLabel(*order),
+			fmt.Sprintf("%.2f %s credited to the portfolio's cash balance (client cutover — catching up elapsed months)",
+				amount, order.Currency))
+	}
 }
 
 // promoteHoldingToOrder raises a live, already-approved order for a Wakala,
@@ -880,7 +921,6 @@ func DeleteOnboardingBatch(actor *models.User, batchID string) error {
 	RecordAudit(actor, AuditModuleOnboarding, "Deleted a client onboarding batch", batch.ID, "")
 	return nil
 }
-
 
 // applyCutoverToPortfolio gives the batch's portfolio the opening position
 // the cutover just posted, so the portfolio's AUM and cash read right
