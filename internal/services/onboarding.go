@@ -920,9 +920,25 @@ func DeleteOnboardingBatch(actor *models.User, batchID string) error {
 		}
 	}
 	for _, holding := range batch.Holdings {
-		if holding.OrderID != nil || holding.PropertyID != nil {
-			return Conflict(fmt.Sprintf(
-				"holding %q has already been raised as a live position; this batch can no longer be deleted", holding.HoldingID))
+		if holding.OrderID != nil {
+			var count int64
+			if err := DB.Model(&models.Order{}).Where("id = ?", *holding.OrderID).Count(&count).Error; err != nil {
+				return err
+			}
+			if count > 0 {
+				return Conflict(fmt.Sprintf(
+					"holding %q has already been raised as a live position; this batch can no longer be deleted", holding.HoldingID))
+			}
+		}
+		if holding.PropertyID != nil {
+			var count int64
+			if err := DB.Model(&models.Property{}).Where("id = ?", *holding.PropertyID).Count(&count).Error; err != nil {
+				return err
+			}
+			if count > 0 {
+				return Conflict(fmt.Sprintf(
+					"holding %q has already been raised as a live position; this batch can no longer be deleted", holding.HoldingID))
+			}
 		}
 	}
 
