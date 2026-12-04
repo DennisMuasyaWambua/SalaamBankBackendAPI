@@ -1483,6 +1483,8 @@ func registerOrderRoutes(r chi.Router) {
 			Post("/{orderID}/rate-changes", handlers.AddFixedDepositRateChangeHandler)
 		r.With(auth.RequirePermission(services.PermOrdersCreate)).
 			Delete("/{orderID}/rate-changes/{month}", handlers.RemoveFixedDepositRateChangeHandler)
+		r.With(auth.RequirePermission(services.PermOrdersCreate)).
+			Patch("/{orderID}/fixed-deposit-rate", handlers.CorrectFixedDepositRateHandler)
 		// A deposit's own client/bank split, renegotiated from the month
 		// named onward — the same dated-change pattern as the rate changes
 		// just above and a facility's own profit split (profit-split). Months

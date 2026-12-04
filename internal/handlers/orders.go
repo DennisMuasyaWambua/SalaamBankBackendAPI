@@ -459,6 +459,35 @@ func RemoveFixedDepositRateChangeHandler(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, order)
 }
 
+// CorrectFixedDepositRateHandler PATCH /api/orders/{orderID}/fixed-deposit-rate
+func CorrectFixedDepositRateHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	var input struct {
+		RatePct *float64 `json:"rate_pct"`
+		Reason  string   `json:"reason"`
+	}
+	if err := decode(r, &input); err != nil {
+		writeError(w, err)
+		return
+	}
+	if input.RatePct == nil {
+		writeError(w, services.BadRequest("rate_pct is required"))
+		return
+	}
+
+	order, err := services.CorrectFixedDepositRate(actor, chi.URLParam(r, "orderID"), *input.RatePct, input.Reason)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, order)
+}
+
 // AddFixedDepositShareChangeHandler POST /api/orders/{orderID}/share-changes
 func AddFixedDepositShareChangeHandler(w http.ResponseWriter, r *http.Request) {
 	actor, err := currentUser(r)

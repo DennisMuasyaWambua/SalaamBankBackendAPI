@@ -1287,6 +1287,58 @@ func AddFixedDepositRateChange(actor *models.User, orderID, effectiveFrom string
 	return order, nil
 }
 
+// CorrectFixedDepositRate fixes the rate the placement was raised at in the
+// first place — not a renegotiation from some month onward, but the figure
+// being wrong from day one, the way a unit mismatch at cutover (a fraction
+// typed where the field wants a percentage, say) leaves every month since
+// under-accrued. UpdateOrder refuses this once anything has posted, on
+// purpose — see orderFinancialTermsChanged — because an ordinary edit has no
+// way to tell "this was always wrong" from "renegotiate from here on", and
+// silently moving a rate that real cash has already been pushed against is
+// exactly the history-rewriting this system otherwise never allows. This is
+// the deliberate, audited exception: it requires a reason, and it never
+// touches a ledger row already posted — FixedDepositProfitScheduleFor
+// recomputes every month, past and future, at the corrected rate, so the
+// next push (see nextUnpushedMonth) simply finds the gap between what was
+// actually credited so far and what the whole elapsed term now comes to
+// under the right rate, and posts exactly that catch-up. Refused outright
+// once a dated rate change is already on file — the two would fight over
+// which rate a given month runs at, and a placement needing both is not
+// what this is for.
+func CorrectFixedDepositRate(actor *models.User, orderID string, newRatePct float64, reason string) (*models.Order, error) {
+	order, err := requireFixedDeposit(orderID)
+	if err != nil {
+		return nil, err
+	}
+	if order.Status != OrderApproved {
+		return nil, Conflict("This placement is not open, so its rate no longer decides anything")
+	}
+	if newRatePct < 0 {
+		return nil, BadRequest("The rate cannot be negative")
+	}
+	if strings.TrimSpace(reason) == "" {
+		return nil, BadRequest("State why the original rate was wrong — recorded on the audit trail")
+	}
+	if len(parseFixedDepositRateChanges(order.Details[detailRateChanges])) > 0 {
+		return nil, Conflict("This placement already carries a dated rate change — remove it first, " +
+			"or use a dated rate change instead of correcting the placement's own rate")
+	}
+
+	previous := round2(order.PriceRate)
+	corrected := round2(newRatePct)
+	if err := DB.Model(&models.Order{}).Where("id = ?", order.ID).
+		Update("price_rate", corrected).Error; err != nil {
+		return nil, err
+	}
+	order.PriceRate = corrected
+
+	RecordOrderAudit(actor, "Corrected deposit profit rate (data-entry fix)", order.ID, placementLabel(*order),
+		fmt.Sprintf("%.4f%% → %.4f%% for the whole term, not just going forward — %s. "+
+			"%.2f %s already credited stands; the next profit push will catch up the difference.",
+			previous, corrected, strings.TrimSpace(reason), order.ProfitReceivedToDate, order.Currency))
+	return order, nil
+}
+
 // RemoveFixedDepositRateChange drops one dated rate change, reverting that
 // month onward to whatever rate was in force immediately before it.
 func RemoveFixedDepositRateChange(actor *models.User, orderID, month string) (*models.Order, error) {
