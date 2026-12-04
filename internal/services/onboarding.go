@@ -779,6 +779,29 @@ func pushElapsedFixedDepositProfit(actor *models.User, order *models.Order, asOf
 	}
 }
 
+// canonicalAssetClassName resolves a holding's own label (e.g. "WAKALA",
+// however the preparer's source system spelled it) to the firm's actually
+// registered asset-class name (e.g. "Fixed Deposit") — reusing the same
+// heuristic matchAssetClass already applies to a guessed opening-balance
+// row. An order carrying the registered name, not a free-text label, is
+// what every other class-keyed lookup in the system expects: the desk's
+// own "push profit" action matches an order's AssetClass against the
+// registered class by exact name, and a raw CSV label that merely
+// contains the right keyword (isFixedDepositClass's own test) fails that
+// exact match even though it is unambiguously the same class. Falls back
+// to the raw label, unresolved, only if nothing in the universe matches —
+// never blocks promotion over a naming mismatch.
+func canonicalAssetClassName(raw string) string {
+	classes, err := ListAssetClasses(false)
+	if err != nil {
+		return raw
+	}
+	if class, ok := matchAssetClass(strings.ToLower(raw), classes); ok {
+		return class.Name
+	}
+	return raw
+}
+
 // promoteHoldingToOrder raises a live, already-approved order for a Wakala,
 // Sukuk or Private Financing holding — insertApprovedOrder's own
 // construction, not CreateOrder's: the principal already posted through
@@ -791,7 +814,7 @@ func promoteHoldingToOrder(actor *models.User, batch *models.ClientOnboardingBat
 	maturity, startDate := holding.MaturityDate, holding.StartDate
 	order := &models.Order{
 		ID: uuid.NewString(), PortfolioID: *batch.PortfolioID, InstrumentID: holding.HoldingID,
-		AssetClass: holding.AssetClass, Side: "PLACE", Amount: holding.FaceAmount, Currency: holding.Currency,
+		AssetClass: canonicalAssetClassName(holding.AssetClass), Side: "PLACE", Amount: holding.FaceAmount, Currency: holding.Currency,
 		PriceRate: holding.ProfitRate, PlacementDate: startDate, MaturityDate: maturity,
 		Counterparty: holding.Counterparty, Rationale: "Raised from client onboarding at cutover",
 		Status: OrderApproved, MakerID: actor.ID, CreatedAt: time.Now(),
