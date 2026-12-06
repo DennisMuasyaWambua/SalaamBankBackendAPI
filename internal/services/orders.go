@@ -1144,7 +1144,7 @@ func LiquidateOrder(actor *models.User, orderID string, effectiveDate string) (*
 //
 // Returns the amount actually pushed, in the order's own currency — zero,
 // not an error, when the selector finds nothing new to push.
-func pushFixedDepositProfit(tx *gorm.DB, actor *models.User, order models.Order, asOf time.Time,
+func pushFixedDepositProfit(tx *gorm.DB, actor *models.User, order models.Order, asOf time.Time, strict bool,
 	narrate func(period string) string,
 	selectMonths func(months []ProfitScheduleMonth, pushedToDate float64) profitSelection) (float64, error) {
 
@@ -1160,7 +1160,10 @@ func pushFixedDepositProfit(tx *gorm.DB, actor *models.User, order models.Order,
 
 	narration := narrate(selection.Period)
 
-	if err := accrueScheduledProfit(tx, actor.ID, order, schedule.ClientID, selection.Months); err != nil {
+	if err := receiptAccrual(tx, actor.ID, order, schedule.ClientID, selection.Months, asOf, strict); err != nil {
+		return 0, err
+	}
+	if err := settleCustodyFeesForMonths(tx, actor, order, schedule.ClientID, selection.Months); err != nil {
 		return 0, err
 	}
 	if err := recordProfitReceivedJournal(tx, actor.ID, order.PortfolioID, schedule.ClientID, order.ID,
@@ -1182,7 +1185,7 @@ func pushFixedDepositProfit(tx *gorm.DB, actor *models.User, order models.Order,
 // liquidation or the matured leg of a rollover, where nothing may be left
 // stranded once there is no order left open to push it from.
 func postFixedDepositProfitReceived(tx *gorm.DB, actor *models.User, order models.Order, asOf time.Time) (float64, error) {
-	return pushFixedDepositProfit(tx, actor, order, asOf,
+	return pushFixedDepositProfit(tx, actor, order, asOf, false,
 		func(string) string {
 			return fmt.Sprintf("Profit received on %s, net of withholding tax deducted at source",
 				placementLabel(order))
@@ -1193,8 +1196,8 @@ func postFixedDepositProfitReceived(tx *gorm.DB, actor *models.User, order model
 // pushOneMonthFixedDepositProfit pushes exactly the next unpushed month's
 // profit and no more — the desk's own "push profit" button, over a
 // placement still open. See PushFixedDepositProfit.
-func pushOneMonthFixedDepositProfit(tx *gorm.DB, actor *models.User, order models.Order, asOf time.Time) (float64, error) {
-	return pushFixedDepositProfit(tx, actor, order, asOf,
+func pushOneMonthFixedDepositProfit(tx *gorm.DB, actor *models.User, order models.Order, asOf time.Time, strict bool) (float64, error) {
+	return pushFixedDepositProfit(tx, actor, order, asOf, strict,
 		func(period string) string {
 			return fmt.Sprintf("Profit received on %s for %s, net of withholding tax deducted at source",
 				placementLabel(order), period)
@@ -1230,7 +1233,7 @@ func PushFixedDepositProfit(actor *models.User, orderID string) (*FixedDepositPu
 	now := time.Now()
 	if err := DB.Transaction(func(tx *gorm.DB) error {
 		var err error
-		pushed, err = pushOneMonthFixedDepositProfit(tx, actor, *order, now)
+		pushed, err = pushOneMonthFixedDepositProfit(tx, actor, *order, now, true)
 		return err
 	}); err != nil {
 		return nil, err
@@ -1339,6 +1342,7 @@ func systemActor() *models.User {
 // anyone likes: a placement with nothing newly elapsed costs nothing.
 func AutoPushFixedDepositProfit(actor *models.User) (pushed int, byCurrency map[string]float64, err error) {
 	byCurrency = map[string]float64{}
+	receive := ProfitAutoReceiveEnabled()
 	var orders []models.Order
 	if err = DB.Where("status = ? AND lower(asset_class) = lower(?)", OrderApproved, fixedDepositAssetClass).
 		Find(&orders).Error; err != nil {
@@ -1351,7 +1355,11 @@ func AutoPushFixedDepositProfit(actor *models.User) (pushed int, byCurrency map[
 			var amount float64
 			txErr := DB.Transaction(func(tx *gorm.DB) error {
 				var pushErr error
-				amount, pushErr = pushOneMonthFixedDepositProfit(tx, actor, order, now)
+				if !receive {
+					amount, pushErr = accrueOneMonthFixedDepositProfit(tx, actor, order, now)
+				} else {
+					amount, pushErr = pushOneMonthFixedDepositProfit(tx, actor, order, now, false)
+				}
 				return pushErr
 			})
 			if txErr != nil {
@@ -1362,12 +1370,18 @@ func AutoPushFixedDepositProfit(actor *models.User) (pushed int, byCurrency map[
 			if amount <= 0 {
 				break
 			}
-			order.ProfitReceivedToDate += amount
 			byCurrency[order.Currency] += amount
 			pushed++
-			RecordOrderAudit(actor, "Pushed profit to cash", order.ID, placementLabel(order),
-				fmt.Sprintf("%.2f %s credited to the portfolio's cash balance (automatic monthly push)",
-					amount, order.Currency))
+			if receive {
+				order.ProfitReceivedToDate += amount
+				RecordOrderAudit(actor, "Pushed profit to cash", order.ID, placementLabel(order),
+					fmt.Sprintf("%.2f %s credited to the portfolio's cash balance (automatic monthly push)",
+						amount, order.Currency))
+			} else {
+				order.ProfitAccruedToDate = effectiveAccrued(order.ProfitAccruedToDate, order.ProfitReceivedToDate) + amount
+				RecordOrderAudit(actor, "Accrued profit", order.ID, placementLabel(order),
+					fmt.Sprintf("%.2f %s accrued, awaiting receipt (automatic monthly accrual)", amount, order.Currency))
+			}
 		}
 	}
 	return pushed, byCurrency, nil

@@ -444,6 +444,23 @@ type Order struct {
 	// RecordPrivateFinancingRepayment.
 	PrincipalRepaidToDate float64 `gorm:"type:decimal(18,2);not null;default:0" json:"principal_repaid_to_date"`
 
+	// How far a position's profit has been *recognised* — accrued into income,
+	// the fees and taxes carved off it and the client's share — as against
+	// ProfitReceivedToDate, how much of it has landed in custody cash. The
+	// two are one running total of amount receivable each, and accrual always
+	// runs at or ahead of receipt: a month cannot be received before it has
+	// been raised. Zero on a position that predates the split, which reads as
+	// "accrued as far as received". See accruePendingProfit.
+	ProfitAccruedToDate float64 `gorm:"type:decimal(18,2);not null;default:0" json:"profit_accrued_to_date"`
+
+	// The client-cutover date this position was brought onto the books at,
+	// where it came from one rather than a live order. Profit earned up to
+	// and including this date is already inside the cutover's own opening
+	// journal (Accrued Income, payables, client funds), so ProfitReceivedToDate
+	// and PrincipalRepaidToDate are seeded past it and the accrual engine
+	// only ever recognises what falls after. Nil for a position raised live.
+	CutoverDate *string `gorm:"type:date" json:"cutover_date,omitempty"`
+
 	// True once anything has posted against this order in the ledger — the
 	// point past which its own terms (amount, currency, placement date, the
 	// portfolio it belongs to, its rate) can no longer move, because moving

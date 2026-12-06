@@ -59,6 +59,8 @@ type SukukCouponSchedule struct {
 	// fixed deposit's own ProfitReceivedToDate carries. See
 	// CollectSukukCoupon, the one place that advances it for this class.
 	ProfitReceivedToDate float64 `json:"profit_received_to_date"`
+	// How far the coupons have been accrued; at or ahead of ProfitReceivedToDate.
+	ProfitAccruedToDate float64 `json:"profit_accrued_to_date"`
 }
 
 // SukukCouponScheduleFor is one sukuk's coupon calendar, read as of a date.
@@ -124,6 +126,7 @@ func SukukCouponScheduleFor(orderID, asOf string) (*SukukCouponSchedule, error) 
 	coupons := sukukCouponMonths(row, placement, maturity, ppy, terms, at)
 	total, earned := summariseMonths(coupons, 1)
 	coupons = markPushedMonths(coupons, row.ProfitReceivedToDate)
+	coupons = markAccruedMonths(coupons, effectiveAccrued(row.ProfitAccruedToDate, row.ProfitReceivedToDate))
 
 	return &SukukCouponSchedule{
 		OrderID: row.OrderID, InstrumentID: row.InstrumentID, Issuer: details["issuer"],
@@ -134,6 +137,7 @@ func SukukCouponScheduleFor(orderID, asOf string) (*SukukCouponSchedule, error) 
 		Status: row.Status, AsOf: at.Format(dateLayout),
 		Terms: terms, Coupons: coupons, Total: total, EarnedToDate: earned,
 		ProfitReceivedToDate: row.ProfitReceivedToDate,
+		ProfitAccruedToDate:  effectiveAccrued(row.ProfitAccruedToDate, row.ProfitReceivedToDate),
 	}, nil
 }
 
@@ -342,10 +346,10 @@ type SukukCouponPushResult struct {
 }
 
 // pushSukukCoupon is pushFixedDepositProfit's exact shape, applied to a
-// coupon calendar instead of a day-prorated monthly one: the accrual and
-// the cash leg are posted together, so the receivable they meet on can
-// never be cleared without having been raised.
-func pushSukukCoupon(tx *gorm.DB, actor *models.User, order models.Order, clientID string, asOf time.Time,
+// coupon calendar instead of a day-prorated monthly one. The receivable the
+// cash meets on can never be cleared without having been raised: strict
+// refuses a coupon that has not been accrued, otherwise it is accrued here.
+func pushSukukCoupon(tx *gorm.DB, actor *models.User, order models.Order, clientID string, asOf time.Time, strict bool,
 	narrate func(period string) string,
 	selectMonths func(months []ProfitScheduleMonth, pushedToDate float64) profitSelection) (float64, error) {
 
@@ -360,7 +364,10 @@ func pushSukukCoupon(tx *gorm.DB, actor *models.User, order models.Order, client
 	}
 
 	narration := narrate(selection.Period)
-	if err := accrueScheduledProfit(tx, actor.ID, order, clientID, selection.Months); err != nil {
+	if err := receiptAccrual(tx, actor.ID, order, clientID, selection.Months, asOf, strict); err != nil {
+		return 0, err
+	}
+	if err := settleCustodyFeesForMonths(tx, actor, order, clientID, selection.Months); err != nil {
 		return 0, err
 	}
 	if err := recordProfitReceivedJournal(tx, actor.ID, order.PortfolioID, clientID, order.ID,
@@ -402,7 +409,7 @@ func CollectSukukCoupon(actor *models.User, orderID string) (*SukukCouponPushRes
 	now := time.Now()
 	if err := DB.Transaction(func(tx *gorm.DB) error {
 		var err error
-		collected, err = pushSukukCoupon(tx, actor, *order, portfolio.ClientID, now,
+		collected, err = pushSukukCoupon(tx, actor, *order, portfolio.ClientID, now, true,
 			func(period string) string {
 				return fmt.Sprintf("Coupon received on %s for %s", placementLabel(*order), period)
 			},
@@ -444,7 +451,7 @@ func CollectAllSukukCoupons(actor *models.User, orderID string) (*SukukCouponPus
 	now := time.Now()
 	if err := DB.Transaction(func(tx *gorm.DB) error {
 		var err error
-		collected, err = pushSukukCoupon(tx, actor, *order, portfolio.ClientID, now,
+		collected, err = pushSukukCoupon(tx, actor, *order, portfolio.ClientID, now, true,
 			func(string) string {
 				return fmt.Sprintf("Coupon received on %s", placementLabel(*order))
 			},

@@ -1446,6 +1446,10 @@ func registerOrderRoutes(r chi.Router) {
 		// it out — the same authority as the two above.
 		r.With(auth.RequirePermission(services.PermOrdersCreate)).
 			Post("/{orderID}/push-profit", handlers.PushFixedDepositProfitHandler)
+		// Accruing without receiving: the income and its fee and tax payables
+		// are raised when the period ends, the cash is recorded when it lands.
+		r.With(auth.RequirePermission(services.PermOrdersCreate)).
+			Post("/{orderID}/accrue-profit", handlers.AccrueProfitHandler)
 		// Seeding a historical placement's already-accrued profit at
 		// cutover — a one-time figure, so the same authority that can place
 		// and correct an order in the first place.

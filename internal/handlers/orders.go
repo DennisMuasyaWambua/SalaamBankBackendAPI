@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
 
@@ -221,6 +222,35 @@ func PushFixedDepositProfitHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	result, err := services.PushFixedDepositProfit(actor, chi.URLParam(r, "orderID"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+// AccrueProfitHandler raises the income for every period of a position that
+// has ended and not yet been accrued — any scheduled asset class — without
+// moving cash. Receiving it is a separate step (push-profit, collect-coupon,
+// record-repayment). Body: {"through": "2026-04"} to stop at a period; blank
+// accrues everything ended.
+// POST /api/orders/{orderID}/accrue-profit
+func AccrueProfitHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	var body struct {
+		Through string `json:"through"`
+	}
+	if r.ContentLength > 0 {
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeError(w, services.BadRequest("Request body is not valid JSON"))
+			return
+		}
+	}
+	result, err := services.AccrueProfit(actor, chi.URLParam(r, "orderID"), body.Through)
 	if err != nil {
 		writeError(w, err)
 		return

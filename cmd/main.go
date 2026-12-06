@@ -150,6 +150,9 @@ func main() {
 	// reference against, on a deployment whose chart was seeded before
 	// NeedsHolding existed.
 	services.EnsureNeedsHoldingBackfilled()
+	// Before the profit monitor starts below: a cutover order must have its
+	// cursor seeded first, or its pre-cutover months would be accrued again.
+	services.BackfillCutoverOrders()
 	// Relabels the two custody fee accounts on a deployment seeded before
 	// excise duty and VAT were dropped from the fixed deposit schedule — a
 	// no-op everywhere else. Has to run after the seed above, which is what

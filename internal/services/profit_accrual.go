@@ -72,6 +72,47 @@ type accrualLeg struct {
 func postAccrualLegs(tx *gorm.DB, actorID int64, portfolioID, clientID, orderID, date, currency string,
 	legs []accrualLeg) ([]string, error) {
 
+	posted, err := postAccrualLegsOnly(tx, actorID, portfolioID, clientID, orderID, date, currency, legs)
+	if err != nil {
+		return nil, err
+	}
+	fxRate := 1.0
+	if c := strings.ToUpper(strings.TrimSpace(currency)); c != "" && c != baseCurrency {
+		rate, err := holdingExchangeRate(c, date)
+		if err != nil {
+			return nil, err
+		}
+		fxRate = rate
+	}
+	if currency = strings.ToUpper(strings.TrimSpace(currency)); currency == "" {
+		currency = baseCurrency
+	}
+	if err := settleCustodyFeeFromCash(tx, actorID, portfolioID, clientID, orderID, date,
+		currency, fxRate, custodyFeeAmongLegs(legsWithAmount(legs))); err != nil {
+		return nil, err
+	}
+	return posted, nil
+}
+
+// legsWithAmount drops the legs that come to nothing, the way posting does.
+func legsWithAmount(legs []accrualLeg) []accrualLeg {
+	out := make([]accrualLeg, 0, len(legs))
+	for _, leg := range legs {
+		if round2(leg.Amount) > 0 {
+			out = append(out, leg)
+		}
+	}
+	return out
+}
+
+// postAccrualLegsOnly books the legs and nothing else: it recognises income,
+// raises the fee and tax payables and credits the client's share, and moves no
+// cash. The custodian's fee is taken from custody cash when the profit is
+// received (settleCustodyFeesForMonths), not when it is accrued, so an accrual
+// is purely a statement of what is owed.
+func postAccrualLegsOnly(tx *gorm.DB, actorID int64, portfolioID, clientID, orderID, date, currency string,
+	legs []accrualLeg) ([]string, error) {
+
 	currency = strings.ToUpper(strings.TrimSpace(currency))
 	if currency == "" {
 		currency = baseCurrency
@@ -133,10 +174,6 @@ func postAccrualLegs(tx *gorm.DB, actorID int64, portfolioID, clientID, orderID,
 		posted = append(posted, txn.ID)
 	}
 
-	if err := settleCustodyFeeFromCash(tx, actorID, portfolioID, clientID, orderID, date,
-		currency, fxRate, custodyFeeAmongLegs(posting)); err != nil {
-		return nil, err
-	}
 	return posted, nil
 }
 
@@ -360,7 +397,7 @@ func accrueScheduledProfit(tx *gorm.DB, actorID int64, order models.Order, clien
 					"profit again once a later period is open", date, locked))
 		}
 		legs := accrualLegsFor(order.AssetClass, month.ProfitScheduleFigures, label, month.Period, clientFundsCode)
-		if _, err := postAccrualLegs(tx, actorID, order.PortfolioID, clientID, order.ID,
+		if _, err := postAccrualLegsOnly(tx, actorID, order.PortfolioID, clientID, order.ID,
 			date, order.Currency, legs); err != nil {
 			return err
 		}

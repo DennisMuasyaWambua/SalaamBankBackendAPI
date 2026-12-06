@@ -545,6 +545,10 @@ type PrivateFinancingRepayment struct {
 	Due bool `json:"due"`
 	// True once this repayment has actually been collected.
 	Collected bool `json:"collected"`
+	// True once this repayment's profit has been accrued — raised as income —
+	// whether or not the cash has been collected. A collected repayment is
+	// always accrued.
+	Accrued bool `json:"accrued"`
 }
 
 // PrivateFinancingSchedule is one facility's whole term.
@@ -597,6 +601,8 @@ type PrivateFinancingSchedule struct {
 
 	PrincipalRepaidToDate float64 `json:"principal_repaid_to_date"`
 	ProfitReceivedToDate  float64 `json:"profit_received_to_date"`
+	// How far the profit has been accrued; at or ahead of ProfitReceivedToDate.
+	ProfitAccruedToDate float64 `json:"profit_accrued_to_date"`
 
 	// What the facility has earned so far this calendar year, and what the
 	// whole year will earn — the reading a desk wants part way through a
@@ -920,6 +926,7 @@ func PrivateFinancingScheduleFor(orderID, asOf string) (*PrivateFinancingSchedul
 
 	repayments := buildFacilityRepayments(order.Amount, order.PriceRate, firstDue, at, terms)
 	markCollectedRepayments(repayments, order.PrincipalRepaidToDate)
+	markAccruedRepayments(repayments, effectiveAccrued(order.ProfitAccruedToDate, order.ProfitReceivedToDate))
 
 	portfolio, err := GetPortfolio(order.PortfolioID)
 	if err != nil {
@@ -946,6 +953,7 @@ func PrivateFinancingScheduleFor(orderID, asOf string) (*PrivateFinancingSchedul
 		Repayments:            repayments,
 		PrincipalRepaidToDate: round2(order.PrincipalRepaidToDate),
 		ProfitReceivedToDate:  round2(order.ProfitReceivedToDate),
+		ProfitAccruedToDate:   round2(effectiveAccrued(order.ProfitAccruedToDate, order.ProfitReceivedToDate)),
 		Outstanding:           round2(order.Amount - terms.Advance - order.PrincipalRepaidToDate),
 	}
 	schedule.Months = groupRepayments(repayments,
@@ -1017,6 +1025,17 @@ func markCollectedRepayments(repayments []PrivateFinancingRepayment, repaidToDat
 	for i := range repayments {
 		cumulative = round2(cumulative + repayments[i].Principal)
 		repayments[i].Collected = cumulative <= repaidToDate+pushTolerance
+	}
+}
+
+// markAccruedRepayments flags each repayment whose profit the accrual cursor
+// already covers, on the same cumulative walk the accrual itself takes (amount
+// receivable, which for a facility is the repayment's profit).
+func markAccruedRepayments(repayments []PrivateFinancingRepayment, accruedToDate float64) {
+	cumulative := 0.0
+	for i := range repayments {
+		cumulative = round2(cumulative + repayments[i].Profit)
+		repayments[i].Accrued = accruedToDate > 0 && cumulative <= accruedToDate+pushTolerance
 	}
 }
 
@@ -1103,7 +1122,7 @@ type PrivateFinancingRepaymentResult struct {
 // Run inside the caller's own transaction, so a collection is never left
 // half done. Returns what was collected, in the facility's own currency.
 func collectRepayments(tx *gorm.DB, actor *models.User, order models.Order, clientID string,
-	repayments []PrivateFinancingRepayment, asOf time.Time) (principal, profit float64, err error) {
+	repayments []PrivateFinancingRepayment, asOf time.Time, strict bool) (principal, profit float64, err error) {
 
 	if len(repayments) == 0 {
 		return 0, 0, nil
@@ -1119,13 +1138,16 @@ func collectRepayments(tx *gorm.DB, actor *models.User, order models.Order, clie
 
 	// The profit half: recognise it, carve the manager's share off it, then
 	// collect the cash against the receivable that raised.
-	if err := accrueScheduledProfit(tx, actor.ID, order, clientID, months); err != nil {
+	if err := receiptAccrual(tx, actor.ID, order, clientID, months, asOf, strict); err != nil {
 		return 0, 0, err
 	}
 	if profit > 0 {
 		narration := fmt.Sprintf("Profit collected on %s", label)
 		if len(repayments) == 1 {
 			narration = fmt.Sprintf("Profit collected on %s for %s", label, repayments[0].Period)
+		}
+		if err := settleCustodyFeesForMonths(tx, actor, order, clientID, months); err != nil {
+			return 0, 0, err
 		}
 		if err := recordProfitReceivedJournal(tx, actor.ID, order.PortfolioID, clientID, order.ID,
 			asOf.Format(dateLayout), profit, order.Currency, narration); err != nil {
@@ -1224,7 +1246,7 @@ func RecordPrivateFinancingRepayment(actor *models.User, orderID, collectedOn st
 	if err := DB.Transaction(func(tx *gorm.DB) error {
 		var err error
 		principal, profit, err = collectRepayments(tx, actor, *order, schedule.ClientID,
-			[]PrivateFinancingRepayment{*next}, at)
+			[]PrivateFinancingRepayment{*next}, at, true)
 		return err
 	}); err != nil {
 		return nil, err
@@ -1298,7 +1320,7 @@ func LiquidatePrivateFinancing(actor *models.User, orderID, outcome, effectiveDa
 		case FacilityPaidOff:
 			var err error
 			collected, profit, err = collectRepayments(tx, actor, *order, schedule.ClientID,
-				remainingRepayments(schedule.Repayments, order.PrincipalRepaidToDate), asOf)
+				remainingRepayments(schedule.Repayments, order.PrincipalRepaidToDate), asOf, false)
 			if err != nil {
 				return err
 			}

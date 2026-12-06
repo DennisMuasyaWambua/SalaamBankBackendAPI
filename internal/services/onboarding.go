@@ -231,6 +231,7 @@ func validateHoldings(result *ValidationResult, clientID, cutover string, holdin
 	accounts map[string]models.LedgerAccount, known map[string]bool) map[string]OnboardingHoldingInput {
 
 	addError := result.issueAdder("holdings.csv", false)
+	addWarning := result.issueAdder("holdings.csv", true)
 	byID := make(map[string]OnboardingHoldingInput, len(holdings))
 	seq := 0
 	for i := range holdings {
@@ -248,6 +249,7 @@ func validateHoldings(result *ValidationResult, clientID, cutover string, holdin
 			known[id] = true
 		}
 		h.HoldingID = id
+		holdings[i].HoldingID = id // handed back resolved, as ValidationResult promises
 
 		code := strings.ToUpper(strings.TrimSpace(h.CustodyAccount))
 		account, ok := accounts[code]
@@ -276,6 +278,16 @@ func validateHoldings(result *ValidationResult, clientID, cutover string, holdin
 				addError("HOLDING_TERMS_REQUIRED", id, row,
 					"profit_rate, start_date and maturity_date are all required unless is_placeholder=1")
 			}
+		}
+		// A Wakala deposit accrues month by month, and a month already part
+		// earned on the cutover date is not split: the profit before it is
+		// carried by the opening journal, the whole of that month would be
+		// accrued again on top. Cut over on a month end and nothing doubles.
+		if !h.IsPlaceholder && isFixedDepositClass(h.AssetClass) && strings.TrimSpace(h.StartDate) != "" &&
+			h.StartDate < cutover && !isMonthEnd(cutover) {
+			addWarning("HOLDING_CUTOVER_MID_MONTH", id, row,
+				"the cutover date %s is not a month end — this deposit's profit for the part-month before it is "+
+					"in the opening journal and will be accrued again with the rest of that month. Cut over on a month end", cutover)
 		}
 		byID[id] = h
 	}
@@ -717,6 +729,9 @@ func ApproveOnboardingBatch(actor *models.User, batchID string) (*models.ClientO
 				return nil, err
 			}
 			holding.OrderID = &order.ID
+			if err := seedOrderFromCutover(actor, order, batch.CutoverDate); err != nil {
+				return nil, err
+			}
 		}
 		if err := DB.Model(&models.ClientHolding{}).Where("id = ?", holding.ID).
 			Updates(map[string]any{"order_id": holding.OrderID, "property_id": holding.PropertyID}).Error; err != nil {
@@ -750,7 +765,7 @@ func promoteHoldingToOrder(actor *models.User, batch *models.ClientOnboardingBat
 	maturity, startDate := holding.MaturityDate, holding.StartDate
 	order := &models.Order{
 		ID: uuid.NewString(), PortfolioID: *batch.PortfolioID, InstrumentID: holding.HoldingID,
-		AssetClass: holding.AssetClass, Side: "PLACE", Amount: holding.FaceAmount, Currency: holding.Currency,
+		AssetClass: orderAssetClassFor(holding.AssetClass), Side: "PLACE", Amount: holding.FaceAmount, Currency: holding.Currency,
 		PriceRate: holding.ProfitRate, PlacementDate: startDate, MaturityDate: maturity,
 		Counterparty: holding.Counterparty, Rationale: "Raised from client onboarding at cutover",
 		Status: OrderApproved, MakerID: actor.ID, CreatedAt: time.Now(),
@@ -968,4 +983,13 @@ func applyCutoverToPortfolio(batch *models.ClientOnboardingBatch) error {
 	return DB.Model(&models.Portfolio{}).Where("id = ?", portfolio.ID).Updates(map[string]any{
 		"placement_amount": placement, "accrued_income": accruedIncome, "payables": owed,
 	}).Error
+}
+
+// isMonthEnd reports whether an ISO date is the last day of its month.
+func isMonthEnd(date string) bool {
+	parsed, err := time.Parse(dateLayout, normaliseDate(date))
+	if err != nil {
+		return true
+	}
+	return parsed.AddDate(0, 0, 1).Day() == 1
 }
