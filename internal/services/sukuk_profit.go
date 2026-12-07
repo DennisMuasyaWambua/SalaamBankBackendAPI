@@ -231,6 +231,18 @@ func requireSukuk(orderID string) (*models.Order, error) {
 	return order, nil
 }
 
+// CorrectSukukRate fixes the coupon rate a sukuk holding was raised at in
+// the first place — not a renegotiation from some coupon onward, but the
+// figure being wrong from day one. Shares CorrectFixedDepositRate's own
+// correct-then-accrue mechanics; see correctPlacementRateAndAccrue.
+func CorrectSukukRate(actor *models.User, orderID string, newRatePct float64, reason string) (*models.Order, error) {
+	order, err := requireSukuk(orderID)
+	if err != nil {
+		return nil, err
+	}
+	return correctPlacementRateAndAccrue(actor, order, newRatePct, reason, "Corrected sukuk coupon rate (data-entry fix)")
+}
+
 // AddSukukShareChange renegotiates a sukuk holding's own client/bank split
 // from the month named onward — the same dated-change pattern a fixed
 // deposit's own split and a facility's profit split use. Coupons already
@@ -388,7 +400,11 @@ func pushSukukCoupon(tx *gorm.DB, actor *models.User, order models.Order, client
 // unpushed — the desk's own button, the same shape PushFixedDepositProfit
 // offers a deposit. Reserved to the same authority as raising the sukuk in
 // the first place, since it moves real money the same way.
-func CollectSukukCoupon(actor *models.User, orderID string) (*SukukCouponPushResult, error) {
+//
+// collectedOn is the day the cash actually landed, which the caller states —
+// see PushFixedDepositProfit's own receivedOn. Blank is today; a future date
+// is refused.
+func CollectSukukCoupon(actor *models.User, orderID, collectedOn string) (*SukukCouponPushResult, error) {
 	order, err := getOrder(orderID)
 	if err != nil {
 		return nil, err
@@ -400,16 +416,23 @@ func CollectSukukCoupon(actor *models.User, orderID string) (*SukukCouponPushRes
 		return nil, Conflict("This sukuk is not open, so there is nothing to collect")
 	}
 
+	at, err := resolveAsOf(collectedOn)
+	if err != nil {
+		return nil, BadRequest("The collection date must be a date formatted YYYY-MM-DD")
+	}
+	if err := refuseFutureDate(at); err != nil {
+		return nil, err
+	}
+
 	var portfolio models.Portfolio
 	if err := DB.Select("client_id").Where("id = ?", order.PortfolioID).First(&portfolio).Error; err != nil {
 		return nil, err
 	}
 
 	var collected float64
-	now := time.Now()
 	if err := DB.Transaction(func(tx *gorm.DB) error {
 		var err error
-		collected, err = pushSukukCoupon(tx, actor, *order, portfolio.ClientID, now, true,
+		collected, err = pushSukukCoupon(tx, actor, *order, portfolio.ClientID, at, true,
 			func(period string) string {
 				return fmt.Sprintf("Coupon received on %s for %s", placementLabel(*order), period)
 			},
@@ -423,14 +446,16 @@ func CollectSukukCoupon(actor *models.User, orderID string) (*SukukCouponPushRes
 	}
 
 	RecordAudit(actor, AuditModuleOrders, "Collected sukuk coupon", placementLabel(*order),
-		fmt.Sprintf("%.2f %s", collected, order.Currency))
+		fmt.Sprintf("%.2f %s, dated %s", collected, order.Currency, at.Format(dateLayout)))
 	return &SukukCouponPushResult{OrderID: order.ID, Collected: round2(collected)}, nil
 }
 
 // CollectAllSukukCoupons pushes everything a sukuk has left unpushed in one
 // go — the same use a fixed deposit's postFixedDepositProfitReceived
 // serves, for a holding closing out or catching up a backlog.
-func CollectAllSukukCoupons(actor *models.User, orderID string) (*SukukCouponPushResult, error) {
+//
+// collectedOn is the day the cash actually landed; see CollectSukukCoupon.
+func CollectAllSukukCoupons(actor *models.User, orderID, collectedOn string) (*SukukCouponPushResult, error) {
 	order, err := getOrder(orderID)
 	if err != nil {
 		return nil, err
@@ -442,16 +467,23 @@ func CollectAllSukukCoupons(actor *models.User, orderID string) (*SukukCouponPus
 		return nil, Conflict("This sukuk is not open, so there is nothing to collect")
 	}
 
+	at, err := resolveAsOf(collectedOn)
+	if err != nil {
+		return nil, BadRequest("The collection date must be a date formatted YYYY-MM-DD")
+	}
+	if err := refuseFutureDate(at); err != nil {
+		return nil, err
+	}
+
 	var portfolio models.Portfolio
 	if err := DB.Select("client_id").Where("id = ?", order.PortfolioID).First(&portfolio).Error; err != nil {
 		return nil, err
 	}
 
 	var collected float64
-	now := time.Now()
 	if err := DB.Transaction(func(tx *gorm.DB) error {
 		var err error
-		collected, err = pushSukukCoupon(tx, actor, *order, portfolio.ClientID, now, true,
+		collected, err = pushSukukCoupon(tx, actor, *order, portfolio.ClientID, at, true,
 			func(string) string {
 				return fmt.Sprintf("Coupon received on %s", placementLabel(*order))
 			},
@@ -463,7 +495,7 @@ func CollectAllSukukCoupons(actor *models.User, orderID string) (*SukukCouponPus
 
 	if collected > 0 {
 		RecordAudit(actor, AuditModuleOrders, "Collected sukuk coupons", placementLabel(*order),
-			fmt.Sprintf("%.2f %s", collected, order.Currency))
+			fmt.Sprintf("%.2f %s, dated %s", collected, order.Currency, at.Format(dateLayout)))
 	}
 	return &SukukCouponPushResult{OrderID: order.ID, Collected: round2(collected)}, nil
 }

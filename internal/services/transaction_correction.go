@@ -300,3 +300,69 @@ func CorrectTransaction(actor *models.User, transactionID string, input Transact
 			result.Replacement.Currency, plainAmount(result.Replacement.Amount)))
 	return &result, nil
 }
+
+// CorrectProfitReceivedDate fixes only the date a profit receipt was posted
+// under — when the custodian's or the borrower's money is said to have
+// landed, never its amount or accounts. Unlike CorrectTransaction, this
+// carries no permission gate of its own: any signed-in user may call it, by
+// deliberate choice, not only whoever holds Finance's own posting
+// permission (see CorrectProfitReceivedDateHandler). Restricted to
+// PROFIT_RECEIVED postings alone, so this open door can never be used to
+// redate anything else in the ledger.
+//
+// Still reuses CorrectTransaction's own reverse-then-replace machinery —
+// nothing here edits a posted row in place — and while maker-checker is off
+// (the default) that replacement posts immediately, in the same call.
+func CorrectProfitReceivedDate(actor *models.User, transactionID, newDate, reason string) (*CorrectedTransactionResult, error) {
+	original, err := loadTransaction(transactionID)
+	if err != nil {
+		return nil, err
+	}
+	if original.TxnType != models.TxnTypeProfitReceived {
+		return nil, BadRequest("Only a profit-received posting's own date can be corrected here")
+	}
+	return CorrectTransaction(actor, transactionID, TransactionCorrectionInput{
+		TxnDate: newDate,
+		Reason:  reason,
+	})
+}
+
+// ProfitReceivedTransaction is the slim, order-scoped view a date-only
+// correction is offered against — just enough to show which receipt is
+// which and let one be picked, never the whole ledger row.
+type ProfitReceivedTransaction struct {
+	ID        string  `json:"id"`
+	TxnDate   string  `json:"txn_date"`
+	Amount    float64 `json:"amount"`
+	Currency  string  `json:"currency"`
+	Narration string  `json:"narration"`
+}
+
+// ListProfitReceivedTransactions is every still-posted profit receipt
+// against one order, newest first — what CorrectProfitReceivedDate's own
+// picker is built from. Deliberately narrow: only PROFIT_RECEIVED rows for
+// this one order come back, nothing else in the ledger, which is what lets
+// the handler built on this skip a permission check entirely.
+func ListProfitReceivedTransactions(orderID string) ([]ProfitReceivedTransaction, error) {
+	var rows []models.Transaction
+	// A correction's own reversal is a contra entry, not a receipt in its
+	// own right — carries the same order, type and POSTED status as any
+	// other, but reversal_of_id marks it as bookkeeping to leave out here.
+	if err := DB.Where("order_id = ? AND txn_type = ? AND status = ? AND reversal_of_id IS NULL",
+		orderID, models.TxnTypeProfitReceived, models.TxnPosted).
+		Order("txn_date DESC, created_at DESC").
+		Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	out := make([]ProfitReceivedTransaction, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, ProfitReceivedTransaction{
+			ID:        row.ID,
+			TxnDate:   row.TxnDate,
+			Amount:    row.Amount,
+			Currency:  row.Currency,
+			Narration: row.Narration,
+		})
+	}
+	return out, nil
+}

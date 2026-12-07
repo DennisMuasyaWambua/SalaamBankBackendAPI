@@ -214,7 +214,7 @@ func TestAccrueThenReceiveDB(t *testing.T) {
 	}
 
 	// Cash cannot clear a receivable that was never raised.
-	if _, err := PushFixedDepositProfit(maker, orderID); err == nil {
+	if _, err := PushFixedDepositProfit(maker, orderID, ""); err == nil {
 		t.Fatal("receiving an unaccrued month should be refused")
 	} else if !strings.Contains(err.Error(), "Accrue") {
 		t.Fatalf("receive error = %q, want it to say to accrue first", err.Error())
@@ -278,7 +278,7 @@ func TestAccrueThenReceiveDB(t *testing.T) {
 
 	// Receiving April now must not raise it a second time.
 	legsBefore := count(models.TxnTypeJournal)
-	if _, err := PushFixedDepositProfit(maker, orderID); err != nil {
+	if _, err := PushFixedDepositProfit(maker, orderID, ""); err != nil {
 		t.Fatalf("receive: %v", err)
 	}
 	if n := count(models.TxnTypeProfitReceived); n != 1 {

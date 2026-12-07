@@ -1215,9 +1215,16 @@ func pushOneMonthFixedDepositProfit(tx *gorm.DB, actor *models.User, order model
 // raising the placement in the first place, since it moves real money the
 // same way rolling one over or liquidating it does.
 //
+// receivedOn is the day the cash actually landed, which the caller states —
+// the same convention RecordPrivateFinancingRepayment's own collectedOn
+// uses, and for the same reason: cash is banked on a date, routinely
+// recorded a day or two later, and that date both dates the posting and is
+// the as-of date the schedule is read at. Blank is today. A future date is
+// refused, the same as a repayment collected before it falls due.
+//
 // Pushing again before another month has elapsed is harmless: it finds
 // nothing newly earned and credits nothing.
-func PushFixedDepositProfit(actor *models.User, orderID string) (*FixedDepositPushResult, error) {
+func PushFixedDepositProfit(actor *models.User, orderID, receivedOn string) (*FixedDepositPushResult, error) {
 	order, err := getOrder(orderID)
 	if err != nil {
 		return nil, err
@@ -1229,11 +1236,18 @@ func PushFixedDepositProfit(actor *models.User, orderID string) (*FixedDepositPu
 		return nil, Conflict("This placement is not open, so there is nothing to push")
 	}
 
+	at, err := resolveAsOf(receivedOn)
+	if err != nil {
+		return nil, BadRequest("The receipt date must be a date formatted YYYY-MM-DD")
+	}
+	if err := refuseFutureDate(at); err != nil {
+		return nil, err
+	}
+
 	var pushed float64
-	now := time.Now()
 	if err := DB.Transaction(func(tx *gorm.DB) error {
 		var err error
-		pushed, err = pushOneMonthFixedDepositProfit(tx, actor, *order, now, true)
+		pushed, err = pushOneMonthFixedDepositProfit(tx, actor, *order, at, true)
 		return err
 	}); err != nil {
 		return nil, err
@@ -1242,7 +1256,8 @@ func PushFixedDepositProfit(actor *models.User, orderID string) (*FixedDepositPu
 
 	if pushed > 0 {
 		RecordOrderAudit(actor, "Pushed profit to cash", order.ID, placementLabel(*order),
-			fmt.Sprintf("%.2f %s credited to the portfolio's cash balance", pushed, order.Currency))
+			fmt.Sprintf("%.2f %s credited to the portfolio's cash balance, dated %s",
+				pushed, order.Currency, at.Format(dateLayout)))
 	}
 	return &FixedDepositPushResult{Order: *order, Pushed: pushed}, nil
 }

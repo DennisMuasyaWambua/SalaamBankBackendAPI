@@ -174,6 +174,10 @@ func registerAccountingRoutes(r chi.Router) {
 		r.With(read).Get("/journals/{journalID}", handlers.GetJournalHandler)
 		r.With(write).Put("/journals/{journalID}", handlers.UpdateJournalHandler)
 		r.With(post).Post("/transactions/{transactionID}/correct", handlers.CorrectTransactionHandler)
+		// Redating a profit receipt alone, deliberately open to any signed-in
+		// user — no permission check, unlike the general correction above.
+		// See CorrectProfitReceivedDate.
+		r.Post("/transactions/{transactionID}/correct-date", handlers.CorrectProfitReceivedDateHandler)
 
 		// Accounts receivable, accounts payable and the banking feed. Raising an
 		// invoice or bill and applying a payment post straight to the ledger, so
@@ -1442,6 +1446,9 @@ func registerOrderRoutes(r chi.Router) {
 			Post("/{orderID}/reverse-rollover", handlers.ReverseRolloverHandler)
 		r.With(auth.RequirePermission(services.PermOrdersCreate)).
 			Post("/{orderID}/liquidate", handlers.LiquidateOrderHandler)
+		// Every still-posted profit receipt against this one order — see
+		// ListProfitReceivedHandler for why this carries no permission check.
+		r.Get("/{orderID}/profit-received", handlers.ListProfitReceivedHandler)
 		// Crediting what a fixed deposit has earned so far, without closing
 		// it out — the same authority as the two above.
 		r.With(auth.RequirePermission(services.PermOrdersCreate)).
@@ -1479,6 +1486,11 @@ func registerOrderRoutes(r chi.Router) {
 			Post("/{orderID}/close-facility", handlers.LiquidatePrivateFinancingHandler)
 		r.With(auth.RequirePermission(services.PermOrdersCreate)).
 			Patch("/{orderID}/profit-split", handlers.UpdatePrivateFinancingSplitHandler)
+		// The same day-one correction a fixed deposit's rate gets (below),
+		// for a facility's own rate — wrong from the start, not renegotiated
+		// from some repayment onward.
+		r.With(auth.RequirePermission(services.PermOrdersCreate)).
+			Patch("/{orderID}/private-financing-rate", handlers.CorrectPrivateFinancingRateHandler)
 		// A Wakala deposit rolling over monthly to an annual maturity can be
 		// repriced between legs without being closed out and raised afresh
 		// each time — the same dated-change pattern a facility's own split
@@ -1509,6 +1521,10 @@ func registerOrderRoutes(r chi.Router) {
 			Post("/{orderID}/sukuk-share-changes", handlers.AddSukukShareChangeHandler)
 		r.With(auth.RequirePermission(services.PermOrdersCreate)).
 			Delete("/{orderID}/sukuk-share-changes/{month}", handlers.RemoveSukukShareChangeHandler)
+		// A sukuk's own day-one rate correction — the same mechanics as a
+		// fixed deposit's own fixed-deposit-rate above.
+		r.With(auth.RequirePermission(services.PermOrdersCreate)).
+			Patch("/{orderID}/sukuk-rate", handlers.CorrectSukukRateHandler)
 		// Stricter than reject: removes the record entirely rather than
 		// leaving it on file with a decision against it.
 		r.With(auth.RequirePermission(services.PermOrdersApprove)).

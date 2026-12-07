@@ -232,6 +232,37 @@ func CorrectTransactionHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, result)
 }
 
+// CorrectProfitReceivedDateHandler POST /api/accounting/transactions/{transactionID}/correct-date
+//
+// Deliberately open to any signed-in user — not gated by accounting:post
+// the way CorrectTransactionHandler is. Redating when a profit receipt
+// landed carries no RBAC check by design; see CorrectProfitReceivedDate.
+// Anything beyond the date — amount, accounts, a breakdown — still goes
+// through the Finance-gated /correct endpoint above.
+func CorrectProfitReceivedDateHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	var input struct {
+		TxnDate string `json:"txn_date"`
+		Reason  string `json:"reason"`
+	}
+	if err := decode(r, &input); err != nil {
+		writeError(w, err)
+		return
+	}
+
+	result, err := services.CorrectProfitReceivedDate(actor, chi.URLParam(r, "transactionID"), input.TxnDate, input.Reason)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, result)
+}
+
 // FundsLedgerHandler GET /api/accounting/client-funds
 func FundsLedgerHandler(w http.ResponseWriter, r *http.Request) {
 	ledger, err := services.BuildFundsLedger(transactionFilters(r))

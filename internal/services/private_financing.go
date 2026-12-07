@@ -869,6 +869,19 @@ func requireFacility(orderID string) (*models.Order, error) {
 	return order, nil
 }
 
+// CorrectPrivateFinancingRate fixes the profit rate a financing facility
+// was raised at in the first place — not a renegotiation from some
+// repayment onward, but the figure being wrong from day one. Shares
+// CorrectFixedDepositRate's own correct-then-accrue mechanics; see
+// correctPlacementRateAndAccrue.
+func CorrectPrivateFinancingRate(actor *models.User, orderID string, newRatePct float64, reason string) (*models.Order, error) {
+	order, err := requireFacility(orderID)
+	if err != nil {
+		return nil, err
+	}
+	return correctPlacementRateAndAccrue(actor, order, newRatePct, reason, "Corrected private financing rate (data-entry fix)")
+}
+
 // facilityFirstDue is the day the first repayment falls, as captured, or one
 // period after the money went out where the facility states none.
 func facilityFirstDue(order models.Order, terms PrivateFinancingTerms) (time.Time, error) {
@@ -1221,9 +1234,8 @@ func RecordPrivateFinancingRepayment(actor *models.User, orderID, collectedOn st
 	if err != nil {
 		return nil, BadRequest("The collection date must be a date formatted YYYY-MM-DD")
 	}
-	today := time.Now().UTC()
-	if at.After(time.Date(today.Year(), today.Month(), today.Day(), 0, 0, 0, 0, time.UTC)) {
-		return nil, BadRequest("A repayment cannot be collected on a future date")
+	if err := refuseFutureDate(at); err != nil {
+		return nil, err
 	}
 
 	schedule, err := PrivateFinancingScheduleFor(order.ID, at.Format(dateLayout))

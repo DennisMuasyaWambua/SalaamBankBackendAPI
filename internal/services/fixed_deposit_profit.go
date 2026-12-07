@@ -949,6 +949,20 @@ func resolveAsOf(asOf string) (time.Time, error) {
 	return parsed, nil
 }
 
+// refuseFutureDate is the guard every manual cash-receipt date shares —
+// PushFixedDepositProfit's own receivedOn, CollectSukukCoupon's and
+// CollectAllSukukCoupons' collectedOn, RecordPrivateFinancingRepayment's own
+// collectedOn. A date after today would let profit be received before it has
+// actually fallen due, and post cash into a period that has not happened yet.
+func refuseFutureDate(at time.Time) error {
+	today := time.Now().UTC()
+	todayMidnight := time.Date(today.Year(), today.Month(), today.Day(), 0, 0, 0, 0, time.UTC)
+	if at.After(todayMidnight) {
+		return BadRequest("Profit cannot be received on a future date")
+	}
+	return nil
+}
+
 // scheduleFor works one loaded placement up into its schedule. Returns a
 // service error the caller can pass straight back when the placement carries
 // nothing to compute from.
@@ -1310,46 +1324,22 @@ func AddFixedDepositRateChange(actor *models.User, orderID, effectiveFrom string
 // silently moving a rate that real cash has already been pushed against is
 // exactly the history-rewriting this system otherwise never allows. This is
 // the deliberate, audited exception: it requires a reason, and it never
-// touches a ledger row already posted — FixedDepositProfitScheduleFor
-// recomputes every month, past and future, at the corrected rate, so the
-// next push (see nextUnpushedMonth) simply finds the gap between what was
-// actually credited so far and what the whole elapsed term now comes to
-// under the right rate, and posts exactly that catch-up. Refused outright
-// once a dated rate change is already on file — the two would fight over
-// which rate a given month runs at, and a placement needing both is not
+// touches a ledger row already posted — see correctPlacementRateAndAccrue,
+// which recomputes the schedule at the corrected rate and accrues the catch-up
+// immediately (no cash moves; that still waits for the next push). Refused
+// outright once a dated rate change is already on file — the two would fight
+// over which rate a given month runs at, and a placement needing both is not
 // what this is for.
 func CorrectFixedDepositRate(actor *models.User, orderID string, newRatePct float64, reason string) (*models.Order, error) {
 	order, err := requireFixedDeposit(orderID)
 	if err != nil {
 		return nil, err
 	}
-	if order.Status != OrderApproved {
-		return nil, Conflict("This placement is not open, so its rate no longer decides anything")
-	}
-	if newRatePct < 0 {
-		return nil, BadRequest("The rate cannot be negative")
-	}
-	if strings.TrimSpace(reason) == "" {
-		return nil, BadRequest("State why the original rate was wrong — recorded on the audit trail")
-	}
 	if len(parseFixedDepositRateChanges(order.Details[detailRateChanges])) > 0 {
 		return nil, Conflict("This placement already carries a dated rate change — remove it first, " +
 			"or use a dated rate change instead of correcting the placement's own rate")
 	}
-
-	previous := round2(order.PriceRate)
-	corrected := round2(newRatePct)
-	if err := DB.Model(&models.Order{}).Where("id = ?", order.ID).
-		Update("price_rate", corrected).Error; err != nil {
-		return nil, err
-	}
-	order.PriceRate = corrected
-
-	RecordOrderAudit(actor, "Corrected deposit profit rate (data-entry fix)", order.ID, placementLabel(*order),
-		fmt.Sprintf("%.4f%% → %.4f%% for the whole term, not just going forward — %s. "+
-			"%.2f %s already credited stands; the next profit push will catch up the difference.",
-			previous, corrected, strings.TrimSpace(reason), order.ProfitReceivedToDate, order.Currency))
-	return order, nil
+	return correctPlacementRateAndAccrue(actor, order, newRatePct, reason, "Corrected deposit profit rate (data-entry fix)")
 }
 
 // RemoveFixedDepositRateChange drops one dated rate change, reverting that

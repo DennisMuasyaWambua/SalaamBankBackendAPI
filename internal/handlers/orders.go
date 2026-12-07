@@ -209,11 +209,33 @@ func LiquidateOrderHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, order)
 }
 
+// ListProfitReceivedHandler GET /api/orders/{orderID}/profit-received
+//
+// Every still-posted profit receipt against this one order, newest first —
+// deliberately open to any signed-in user, not gated by any order or
+// accounting permission: it only ever returns this one order's own receipts,
+// never the ledger at large, which is what makes that safe. See
+// services.ListProfitReceivedTransactions and CorrectProfitReceivedDate.
+func ListProfitReceivedHandler(w http.ResponseWriter, r *http.Request) {
+	if _, err := currentUser(r); err != nil {
+		writeError(w, err)
+		return
+	}
+	rows, err := services.ListProfitReceivedTransactions(chi.URLParam(r, "orderID"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, rows)
+}
+
 // PushFixedDepositProfitHandler credits a fixed deposit's profit, earned so
 // far, into its portfolio's cash balance and the ledger — without closing
 // the placement out. The desk's own move over an open term, not something
 // that waits for maturity.
 // POST /api/orders/{orderID}/push-profit
+// Body: {"received_on": "2026-04-12"} to date the receipt; an empty body
+// or a blank received_on means "received today".
 func PushFixedDepositProfitHandler(w http.ResponseWriter, r *http.Request) {
 	actor, err := currentUser(r)
 	if err != nil {
@@ -221,7 +243,17 @@ func PushFixedDepositProfitHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	result, err := services.PushFixedDepositProfit(actor, chi.URLParam(r, "orderID"))
+	var input struct {
+		ReceivedOn string `json:"received_on"`
+	}
+	if r.ContentLength > 0 {
+		if err := decode(r, &input); err != nil {
+			writeError(w, err)
+			return
+		}
+	}
+
+	result, err := services.PushFixedDepositProfit(actor, chi.URLParam(r, "orderID"), input.ReceivedOn)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -299,6 +331,8 @@ func SukukCouponScheduleHandler(w http.ResponseWriter, r *http.Request) {
 // elapsed unpushed — the desk's own move over an open sukuk, the same
 // shape as a fixed deposit's push-profit.
 // POST /api/orders/{orderID}/collect-coupon
+// Body: {"collected_on": "2026-04-12"} to date the receipt; an empty body
+// or a blank collected_on means "received today".
 func CollectSukukCouponHandler(w http.ResponseWriter, r *http.Request) {
 	actor, err := currentUser(r)
 	if err != nil {
@@ -306,7 +340,17 @@ func CollectSukukCouponHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	result, err := services.CollectSukukCoupon(actor, chi.URLParam(r, "orderID"))
+	var input struct {
+		CollectedOn string `json:"collected_on"`
+	}
+	if r.ContentLength > 0 {
+		if err := decode(r, &input); err != nil {
+			writeError(w, err)
+			return
+		}
+	}
+
+	result, err := services.CollectSukukCoupon(actor, chi.URLParam(r, "orderID"), input.CollectedOn)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -318,6 +362,8 @@ func CollectSukukCouponHandler(w http.ResponseWriter, r *http.Request) {
 // unpushed in one go — used when a holding is closing out or catching up a
 // backlog, the same use a fixed deposit's own liquidation push serves.
 // POST /api/orders/{orderID}/collect-all-coupons
+// Body: {"collected_on": "2026-04-12"} to date the receipt; an empty body
+// or a blank collected_on means "received today".
 func CollectAllSukukCouponsHandler(w http.ResponseWriter, r *http.Request) {
 	actor, err := currentUser(r)
 	if err != nil {
@@ -325,7 +371,17 @@ func CollectAllSukukCouponsHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	result, err := services.CollectAllSukukCoupons(actor, chi.URLParam(r, "orderID"))
+	var input struct {
+		CollectedOn string `json:"collected_on"`
+	}
+	if r.ContentLength > 0 {
+		if err := decode(r, &input); err != nil {
+			writeError(w, err)
+			return
+		}
+	}
+
+	result, err := services.CollectAllSukukCoupons(actor, chi.URLParam(r, "orderID"), input.CollectedOn)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -511,6 +567,64 @@ func CorrectFixedDepositRateHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	order, err := services.CorrectFixedDepositRate(actor, chi.URLParam(r, "orderID"), *input.RatePct, input.Reason)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, order)
+}
+
+// CorrectSukukRateHandler PATCH /api/orders/{orderID}/sukuk-rate
+func CorrectSukukRateHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	var input struct {
+		RatePct *float64 `json:"rate_pct"`
+		Reason  string   `json:"reason"`
+	}
+	if err := decode(r, &input); err != nil {
+		writeError(w, err)
+		return
+	}
+	if input.RatePct == nil {
+		writeError(w, services.BadRequest("rate_pct is required"))
+		return
+	}
+
+	order, err := services.CorrectSukukRate(actor, chi.URLParam(r, "orderID"), *input.RatePct, input.Reason)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, order)
+}
+
+// CorrectPrivateFinancingRateHandler PATCH /api/orders/{orderID}/private-financing-rate
+func CorrectPrivateFinancingRateHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	var input struct {
+		RatePct *float64 `json:"rate_pct"`
+		Reason  string   `json:"reason"`
+	}
+	if err := decode(r, &input); err != nil {
+		writeError(w, err)
+		return
+	}
+	if input.RatePct == nil {
+		writeError(w, services.BadRequest("rate_pct is required"))
+		return
+	}
+
+	order, err := services.CorrectPrivateFinancingRate(actor, chi.URLParam(r, "orderID"), *input.RatePct, input.Reason)
 	if err != nil {
 		writeError(w, err)
 		return

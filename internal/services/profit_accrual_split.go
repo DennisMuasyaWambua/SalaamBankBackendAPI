@@ -243,6 +243,53 @@ func AccrueProfit(actor *models.User, orderID, through string) (*AccrueResult, e
 	return result, nil
 }
 
+// correctPlacementRateAndAccrue is the shared machinery behind every
+// rate-bearing asset class's day-one correction — CorrectFixedDepositRate,
+// CorrectSukukRate and CorrectPrivateFinancingRate. The rate moves for the
+// whole term, not just going forward, and this never touches a ledger row
+// already posted: it only updates the rate and immediately runs AccrueProfit,
+// which recomputes the schedule at the corrected rate and accrues whatever
+// that now owes beyond what was already accrued. No cash moves here — the
+// portfolio's cash still only changes when the desk explicitly pushes or
+// receives profit, exactly as it does for an ordinary month's accrual. This
+// is what makes the balance sheet and P&L read right the moment the fix is
+// saved, rather than waiting for the next scheduled push to catch up.
+func correctPlacementRateAndAccrue(actor *models.User, order *models.Order, newRatePct float64,
+	reason, auditLabel string) (*models.Order, error) {
+
+	if order.Status != OrderApproved {
+		return nil, Conflict("This placement is not open, so its rate no longer decides anything")
+	}
+	if newRatePct < 0 {
+		return nil, BadRequest("The rate cannot be negative")
+	}
+	if strings.TrimSpace(reason) == "" {
+		return nil, BadRequest("State why the original rate was wrong — recorded on the audit trail")
+	}
+
+	previous := round2(order.PriceRate)
+	corrected := round2(newRatePct)
+	alreadyReceived := order.ProfitReceivedToDate
+	if err := DB.Model(&models.Order{}).Where("id = ?", order.ID).
+		Update("price_rate", corrected).Error; err != nil {
+		return nil, err
+	}
+	order.PriceRate = corrected
+
+	accrued, err := AccrueProfit(actor, order.ID, "")
+	if err != nil {
+		return nil, err
+	}
+
+	RecordOrderAudit(actor, auditLabel, order.ID, placementLabel(*order),
+		fmt.Sprintf("%.4f%% → %.4f%% for the whole term, not just going forward — %s. "+
+			"%.2f %s accrued immediately to correct recognised income; %.2f %s already credited stands and cash "+
+			"still catches up on the next push.",
+			previous, corrected, strings.TrimSpace(reason), accrued.Accrued, order.Currency,
+			alreadyReceived, order.Currency))
+	return &accrued.Order, nil
+}
+
 // accrueOneMonthFixedDepositProfit accrues exactly the next unaccrued month of
 // a deposit and moves no cash — the monitor's step when profit is left to be
 // received when it lands. Returns the amount accrued, zero when nothing new

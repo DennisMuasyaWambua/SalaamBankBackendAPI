@@ -140,9 +140,14 @@ func BuildAccountingSummary() (*AccountingSummary, error) {
 		}
 	}
 
-	// A cutover's opening position and the profit accruals credit to clients
-	// are not typed receipts or profit transactions, so the loop above has not
-	// seen them. Add them from their own sources, as the reconciliation does.
+	// A cutover's opening position is not a typed receipt or profit
+	// transaction, so the loop above has not seen it (cutoverClientFundsPosition
+	// nets out whatever of its own journals the loop above did see, so this
+	// never double-counts). A profit accrual's own client-share leg IS a
+	// JOURNAL transaction the loop above has already read correctly, through
+	// clientFundsAmount — see isUntypedClientFundsMovement — so it must not be
+	// added again here; accrualProfitCreditedToClients still feeds
+	// ProfitAllocated, which the loop above never touches for a JOURNAL.
 	cutover, err := cutoverClientFundsPosition()
 	if err != nil {
 		return nil, err
@@ -151,7 +156,7 @@ func BuildAccountingSummary() (*AccountingSummary, error) {
 	if err != nil {
 		return nil, err
 	}
-	summary.ClientFunds += cutover + accrued
+	summary.ClientFunds += cutover
 	summary.ProfitAllocated += accrued
 
 	counts := []struct {
@@ -1466,12 +1471,17 @@ func BuildAccountingReconciliation() (*AccountingReconciliation, error) {
 	//
 	//	uninvested client funds = trust funds + client profits − investments at cost
 	//
-	// The funds ledger is built from typed transactions, and two things reach
-	// the client's claim without being one: a cutover's opening position
-	// (posted from its own lines) and the profit an accrual credits to the
-	// client (a journal). Both are added to the funds ledger's side from their
-	// own sources, so the comparison is the same claim measured twice rather
-	// than the ledger against a sub-ledger that has never heard of them.
+	// The funds ledger is built from typed transactions, and one thing reaches
+	// the client's claim without being one: a cutover's opening position,
+	// posted from its own lines rather than a typed transaction the ledger's
+	// own loop reads. That is added to the funds ledger's side from its own
+	// source, so the comparison is the same claim measured twice rather than
+	// the ledger against a sub-ledger that has never heard of it. A profit
+	// accrual's own client-share leg is NOT added here a second time: it is a
+	// JOURNAL transaction, and the funds ledger already reads it correctly off
+	// its own journal_entries — see isUntypedClientFundsMovement and
+	// clientFundsAmount — so adding accrualProfitCreditedToClients here as
+	// well would double it.
 	// A break here means something reached a client account with no source
 	// behind it — a hand-written journal against it, most likely.
 	trustNet, err := sumNetByParent(netByCode, AccClientTrustFundsGroup)
@@ -1486,16 +1496,12 @@ func BuildAccountingReconciliation() (*AccountingReconciliation, error) {
 	if err != nil {
 		return nil, err
 	}
-	accruedToClients, err := accrualProfitCreditedToClients()
-	if err != nil {
-		return nil, err
-	}
 	result.add(AccountingControl{
 		Control: "Client funds control",
 		SourceA: "General ledger 2100 + 2200 groups less investments",
-		SourceB: "Client funds ledger + cutover opening position + profit accrued to clients",
+		SourceB: "Client funds ledger + cutover opening position",
 		AmountA: round2(-trustNet - profitsNet - glInvestments),
-		AmountB: round2(ledger.Totals.Closing + cutoverPosition + accruedToClients),
+		AmountB: round2(ledger.Totals.Closing + cutoverPosition),
 		Owner:   "Finance",
 	})
 
