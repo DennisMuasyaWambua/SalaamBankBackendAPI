@@ -140,6 +140,20 @@ func BuildAccountingSummary() (*AccountingSummary, error) {
 		}
 	}
 
+	// A cutover's opening position and the profit accruals credit to clients
+	// are not typed receipts or profit transactions, so the loop above has not
+	// seen them. Add them from their own sources, as the reconciliation does.
+	cutover, err := cutoverClientFundsPosition()
+	if err != nil {
+		return nil, err
+	}
+	accrued, err := accrualProfitCreditedToClients()
+	if err != nil {
+		return nil, err
+	}
+	summary.ClientFunds += cutover + accrued
+	summary.ProfitAllocated += accrued
+
 	counts := []struct {
 		status string
 		target *int64
@@ -1423,15 +1437,15 @@ func BuildAccountingReconciliation() (*AccountingReconciliation, error) {
 		return nil, err
 	}
 
-	portfolios, err := ListPortfolios("")
+	// The placement book's own cash and invested cost. Invested is what the
+	// approved orders hold, not AUM less cash: AUM also carries the accrued
+	// income and payables a cutover brings in, which sit beside the
+	// investments rather than inside them.
+	book, err := computeBookAUM()
 	if err != nil {
 		return nil, err
 	}
-	var portfolioCash, portfolioInvested float64
-	for _, portfolio := range portfolios {
-		portfolioCash += portfolio.CashBalance
-		portfolioInvested += portfolio.AUM - portfolio.CashBalance
-	}
+	portfolioCash, portfolioInvested := book.Cash, book.Invested
 
 	var glInvestments float64
 	for _, code := range investmentAccounts {
@@ -1443,26 +1457,45 @@ func BuildAccountingReconciliation() (*AccountingReconciliation, error) {
 	}
 
 	// Client funds. The two sides measure different things and have to be put
-	// on the same footing first: the Client Trust Funds group (2100) — every
-	// client's own account, summed — is the whole client-money liability,
-	// while the funds ledger tracks what is left uninvested. The posting
+	// on the same footing first. The client-money liability is the Client
+	// Trust Funds group (2100) plus the Client Profits group (2200, where a
+	// cutover carries profit brought forward), every client's own account
+	// summed; the funds ledger tracks what is left uninvested. The posting
 	// rules make the difference exactly the cost of what has been invested,
 	// so
 	//
-	//	funds ledger closing = client trust funds − investments at cost
+	//	uninvested client funds = trust funds + client profits − investments at cost
 	//
-	// A break here means something reached a trust funds account without a
-	// matching movement — a hand-written journal against it, most likely.
-	clientFundsNet, err := sumNetByParent(netByCode, AccClientTrustFundsGroup)
+	// The funds ledger is built from typed transactions, and two things reach
+	// the client's claim without being one: a cutover's opening position
+	// (posted from its own lines) and the profit an accrual credits to the
+	// client (a journal). Both are added to the funds ledger's side from their
+	// own sources, so the comparison is the same claim measured twice rather
+	// than the ledger against a sub-ledger that has never heard of them.
+	// A break here means something reached a client account with no source
+	// behind it — a hand-written journal against it, most likely.
+	trustNet, err := sumNetByParent(netByCode, AccClientTrustFundsGroup)
+	if err != nil {
+		return nil, err
+	}
+	profitsNet, err := sumNetByParent(netByCode, AccClientProfitsGroup)
+	if err != nil {
+		return nil, err
+	}
+	cutoverPosition, err := cutoverClientFundsPosition()
+	if err != nil {
+		return nil, err
+	}
+	accruedToClients, err := accrualProfitCreditedToClients()
 	if err != nil {
 		return nil, err
 	}
 	result.add(AccountingControl{
 		Control: "Client funds control",
-		SourceA: "General ledger 2100 group less investments",
-		SourceB: "Client funds ledger",
-		AmountA: round2(-clientFundsNet - glInvestments),
-		AmountB: ledger.Totals.Closing,
+		SourceA: "General ledger 2100 + 2200 groups less investments",
+		SourceB: "Client funds ledger + cutover opening position + profit accrued to clients",
+		AmountA: round2(-trustNet - profitsNet - glInvestments),
+		AmountB: round2(ledger.Totals.Closing + cutoverPosition + accruedToClients),
 		Owner:   "Finance",
 	})
 
@@ -1503,4 +1536,147 @@ func (r *AccountingReconciliation) add(control AccountingControl) {
 		}
 	}
 	r.Controls = append(r.Controls, control)
+}
+
+// clientMoneyGroups are the two groups a client's claim lives in.
+var clientMoneyGroups = []string{AccClientTrustFundsGroup, AccClientProfitsGroup}
+
+// clientMoneyCodes is every account under the client-money groups.
+func clientMoneyCodes() (map[string]bool, error) {
+	codes := map[string]bool{}
+	for _, group := range clientMoneyGroups {
+		children, err := childAccountCodes(group)
+		if err != nil {
+			return nil, err
+		}
+		for _, code := range children {
+			codes[code] = true
+		}
+	}
+	return codes, nil
+}
+
+// cutoverClientFundsPosition is the uninvested client money the approved
+// client cutovers opened, worked out from the cutovers' own lines rather than
+// the ledger: the claim they put on client accounts (credits less debits on
+// 2100 and 2200 accounts) less the cost of the investments they brought on
+// (debits on 12xx accounts). In USD at each cutover's own date.
+//
+// The funds ledger itself is left out of this on purpose: a cutover's journal
+// is typed OPENING_BALANCE, so the funds ledger may already count part of it,
+// and that part is taken back out so nothing is counted twice.
+func cutoverClientFundsPosition() (float64, error) {
+	var batches []models.ClientOnboardingBatch
+	if err := DB.Preload("Lines").
+		Where("status = ?", models.OnboardingApproved).Find(&batches).Error; err != nil {
+		return 0, err
+	}
+	if len(batches) == 0 {
+		return 0, nil
+	}
+	client, err := clientMoneyCodes()
+	if err != nil {
+		return 0, err
+	}
+	invest := map[string]bool{}
+	for _, code := range investmentAccounts {
+		invest[code] = true
+	}
+
+	var position float64
+	journalIDs := map[string]bool{}
+	for _, batch := range batches {
+		date := batch.CutoverDate
+		if len(date) > 10 {
+			date = date[:10]
+		}
+		for _, line := range batch.Lines {
+			code := strings.ToUpper(strings.TrimSpace(line.AccountCode))
+			currency := strings.ToUpper(strings.TrimSpace(line.Currency))
+			if currency == "" {
+				currency = baseCurrency
+			}
+			rate, err := holdingExchangeRate(currency, date)
+			if err != nil {
+				return 0, err
+			}
+			switch {
+			case client[code]:
+				position += (line.Credit - line.Debit) * rate
+			case invest[code]:
+				position -= (line.Debit - line.Credit) * rate
+			}
+		}
+		for _, id := range strings.Split(batch.JournalIDs, ",") {
+			if id = strings.TrimSpace(id); id != "" {
+				journalIDs[id] = true
+			}
+		}
+	}
+
+	// Whatever of those journals the funds ledger already counted.
+	if len(journalIDs) > 0 {
+		transactions, err := postedTransactions(TransactionFilters{})
+		if err != nil {
+			return 0, err
+		}
+		for _, transaction := range transactions {
+			if !journalIDs[transaction.ID] {
+				continue
+			}
+			for _, movement := range fundsMovements(transaction) {
+				position -= movement.signedAmount
+			}
+		}
+	}
+	return round2(position), nil
+}
+
+// accrualProfitCreditedToClients is the profit accruals have credited to
+// client accounts: journals that take income to a client-money account (the
+// client's share of what an investment earned), net of any reversed. Accruals
+// are journals, which the funds ledger does not count, so they are added from
+// here — the transactions themselves, not the ledger lines the control's other
+// side reads.
+func accrualProfitCreditedToClients() (float64, error) {
+	client, err := clientMoneyCodes()
+	if err != nil {
+		return 0, err
+	}
+	if len(client) == 0 {
+		return 0, nil
+	}
+	income, err := incomeAccountCodes()
+	if err != nil {
+		return 0, err
+	}
+	var rows []models.Transaction
+	if err := DB.Where("txn_type = ? AND status = ?", models.TxnTypeJournal, models.TxnPosted).
+		Find(&rows).Error; err != nil {
+		return 0, err
+	}
+	var total float64
+	for _, row := range rows {
+		switch {
+		case income[row.DebitAccount] && client[row.CreditAccount]:
+			total += row.BaseAmount
+		case client[row.DebitAccount] && income[row.CreditAccount]:
+			total -= row.BaseAmount
+		}
+	}
+	return round2(total), nil
+}
+
+// incomeAccountCodes is every account the chart types as income.
+func incomeAccountCodes() (map[string]bool, error) {
+	var codes []string
+	if err := DB.Model(&models.LedgerAccount{}).Where("type = ?", models.AccountIncome).
+		Pluck("code", &codes).Error; err != nil {
+		return nil, err
+	}
+	out := make(map[string]bool, len(codes))
+	for _, code := range codes {
+		out[code] = true
+	}
+	return out, nil
 }

@@ -71,6 +71,9 @@ const (
 	// Client Trust Funds (2100 group) — one account per client;
 	// clientFundsAccount provisions and resolves them.
 	AccClientTrustFundsGroup = "2100"
+	// AccClientProfitsGroup holds client profit that is not in a trust funds
+	// account: what a cutover carries forward, per client.
+	AccClientProfitsGroup = "2200"
 
 	// Payables & Accruals (2300 group). The three below are what a month's
 	// profit accrual carves off the gross before anything is left for the
@@ -479,16 +482,40 @@ func nextAccountCode(parentCode string) (string, error) {
 	if err := DB.Where("parent_code = ?", parentCode).Find(&children).Error; err != nil {
 		return "", err
 	}
-	highest, err := strconv.Atoi(parentCode)
+	parent, err := strconv.Atoi(parentCode)
 	if err != nil {
 		return "", fmt.Errorf("parent code %q is not numeric: %w", parentCode, err)
 	}
+	highest := parent
+	taken := map[int]bool{}
 	for _, child := range children {
-		if n, err := strconv.Atoi(child.Code); err == nil && n > highest {
-			highest = n
+		if n, err := strconv.Atoi(child.Code); err == nil {
+			taken[n] = true
+			if n > highest {
+				highest = n
+			}
 		}
 	}
-	return strconv.Itoa(highest + 10), nil
+	// The next step of ten, as the chart lays siblings out — but only while
+	// it stays inside the group's own hundred. A group's tenth child would
+	// otherwise land on the next group's code (the ninth client trust
+	// account on 2200, Client Profits) and fail to post. Past that, fall back
+	// to the first free code between the group and the next one.
+	if next := highest + 10; next < parent+100 && !codeInUse(next) {
+		return strconv.Itoa(next), nil
+	}
+	for next := parent + 1; next < parent+100; next++ {
+		if !taken[next] && !codeInUse(next) {
+			return strconv.Itoa(next), nil
+		}
+	}
+	return "", fmt.Errorf("group %s has no free account codes left", parentCode)
+}
+
+func codeInUse(code int) bool {
+	var count int64
+	DB.Model(&models.LedgerAccount{}).Where("code = ?", strconv.Itoa(code)).Count(&count)
+	return count > 0
 }
 
 /* ---- Chart of accounts ---- */
@@ -1913,7 +1940,7 @@ func writeOffFacility(tx *gorm.DB, actor *models.User, order models.Order, clien
 		Amount: round2(outstanding),
 		Detail: narration,
 	}}
-	_, err := postAccrualLegs(tx, actor.ID, order.PortfolioID, clientID, order.ID,
+	_, err := postAccrualLegsOnly(tx, actor.ID, order.PortfolioID, clientID, order.ID,
 		date, order.Currency, legs)
 	return err
 }

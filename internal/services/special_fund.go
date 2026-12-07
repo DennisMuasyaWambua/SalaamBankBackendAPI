@@ -770,7 +770,7 @@ func CloseSpecialFundMonth(actor *models.User, portfolioID, fundName, month stri
 
 	if err := DB.Transaction(func(tx *gorm.DB) error {
 		legs := accrualLegsFor(specialFundAssetClass, figures, fund.FundName, month, clientFundsCode)
-		posted, err := postAccrualLegs(tx, actor.ID, portfolioID, portfolio.ClientID, anchor,
+		posted, err := postAccrualLegsOnly(tx, actor.ID, portfolioID, portfolio.ClientID, anchor,
 			closingDate, baseCurrency, legs)
 		if err != nil {
 			return err

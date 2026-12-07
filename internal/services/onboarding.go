@@ -231,6 +231,7 @@ func validateHoldings(result *ValidationResult, clientID, cutover string, holdin
 	accounts map[string]models.LedgerAccount, known map[string]bool) map[string]OnboardingHoldingInput {
 
 	addError := result.issueAdder("holdings.csv", false)
+	addWarning := result.issueAdder("holdings.csv", true)
 	byID := make(map[string]OnboardingHoldingInput, len(holdings))
 	seq := 0
 	for i := range holdings {
@@ -248,6 +249,7 @@ func validateHoldings(result *ValidationResult, clientID, cutover string, holdin
 			known[id] = true
 		}
 		h.HoldingID = id
+		holdings[i].HoldingID = id // handed back resolved, as ValidationResult promises
 
 		code := strings.ToUpper(strings.TrimSpace(h.CustodyAccount))
 		account, ok := accounts[code]
@@ -276,6 +278,16 @@ func validateHoldings(result *ValidationResult, clientID, cutover string, holdin
 				addError("HOLDING_TERMS_REQUIRED", id, row,
 					"profit_rate, start_date and maturity_date are all required unless is_placeholder=1")
 			}
+		}
+		// A Wakala deposit accrues month by month, and a month already part
+		// earned on the cutover date is not split: the profit before it is
+		// carried by the opening journal, the whole of that month would be
+		// accrued again on top. Cut over on a month end and nothing doubles.
+		if !h.IsPlaceholder && isFixedDepositClass(h.AssetClass) && strings.TrimSpace(h.StartDate) != "" &&
+			h.StartDate < cutover && !isMonthEnd(cutover) {
+			addWarning("HOLDING_CUTOVER_MID_MONTH", id, row,
+				"the cutover date %s is not a month end — this deposit's profit for the part-month before it is "+
+					"in the opening journal and will be accrued again with the rest of that month. Cut over on a month end", cutover)
 		}
 		byID[id] = h
 	}
@@ -699,18 +711,7 @@ func ApproveOnboardingBatch(actor *models.User, batchID string) (*models.ClientO
 		}
 	}
 
-	// Promoted first, pushed second: applyCutoverToPortfolio below seeds the
-	// portfolio's placement amount from the cutover's own lines, but only
-	// while it still reads as zero — a guard against double-counting a
-	// portfolio funded some other way. Pushing elapsed profit before that
-	// seeding ran would credit onto a placement amount still sitting at
-	// zero, which that same guard then reads as "already funded" and skips
-	// seeding the real opening figure altogether — leaving the portfolio's
-	// AUM as whatever scraps of profit happened to be pushed first, not the
-	// principal actually placed. So every holding is promoted (and the
-	// portfolio seeded) in full before a single month of profit moves.
 	now := time.Now()
-	fixedDepositOrders := make([]*models.Order, 0, len(batch.Holdings))
 	for i := range batch.Holdings {
 		holding := &batch.Holdings[i]
 		if holding.IsPlaceholder {
@@ -728,8 +729,8 @@ func ApproveOnboardingBatch(actor *models.User, batchID string) (*models.ClientO
 				return nil, err
 			}
 			holding.OrderID = &order.ID
-			if isFixedDepositClass(holding.AssetClass) {
-				fixedDepositOrders = append(fixedDepositOrders, order)
+			if err := seedOrderFromCutover(actor, order, batch.CutoverDate); err != nil {
+				return nil, err
 			}
 		}
 		if err := DB.Model(&models.ClientHolding{}).Where("id = ?", holding.ID).
@@ -742,20 +743,6 @@ func ApproveOnboardingBatch(actor *models.User, batchID string) (*models.ClientO
 		return nil, err
 	}
 
-	// A Wakala placement is rolled over from its own start date, with profit
-	// paid out one elapsed month at a time — the same monthly push
-	// StartFixedDepositProfitMonitor otherwise only reaches on its next 24h
-	// sweep. A cutover routinely raises a placement already months into its
-	// term (its start date is the real rollover date, not today), so
-	// catching every month already elapsed here rather than waiting for the
-	// monitor — but only now that the portfolio's own opening figure is
-	// correctly seeded, so each push lands on top of it rather than before it.
-	for _, order := range fixedDepositOrders {
-		if err := pushElapsedFixedDepositProfit(actor, order, now); err != nil {
-			return nil, err
-		}
-	}
-
 	if err := DB.Model(&models.ClientOnboardingBatch{}).Where("id = ?", batch.ID).Updates(map[string]any{
 		"status": models.OnboardingApproved, "checker_id": actor.ID, "approved_at": now,
 	}).Error; err != nil {
@@ -764,58 +751,6 @@ func ApproveOnboardingBatch(actor *models.User, batchID string) (*models.ClientO
 	batch.Status, batch.CheckerID, batch.ApprovedAt = models.OnboardingApproved, &actor.ID, &now
 	RecordAudit(actor, AuditModuleOnboarding, "Approved a client onboarding batch", batch.ID, "")
 	return batch, nil
-}
-
-// pushElapsedFixedDepositProfit credits every month of profit a Wakala
-// placement has already earned as of asOf — the same per-month loop
-// AutoPushFixedDepositProfit runs on its own 24h sweep, reused here so a
-// cutover's own placements (routinely raised months into their real term,
-// since their start date is the actual rollover date, not today) don't sit
-// waiting for the next sweep to catch up. Each month posts in its own
-// transaction, same as the sweep; order.ProfitReceivedToDate is advanced
-// in memory between iterations rather than reread, matching how the sweep
-// itself carries it forward.
-func pushElapsedFixedDepositProfit(actor *models.User, order *models.Order, asOf time.Time) error {
-	for {
-		var amount float64
-		if err := DB.Transaction(func(tx *gorm.DB) error {
-			var pushErr error
-			amount, pushErr = pushOneMonthFixedDepositProfit(tx, actor, *order, asOf)
-			return pushErr
-		}); err != nil {
-			return err
-		}
-		if amount <= 0 {
-			return nil
-		}
-		order.ProfitReceivedToDate += amount
-		RecordOrderAudit(actor, "Pushed profit to cash", order.ID, placementLabel(*order),
-			fmt.Sprintf("%.2f %s credited to the portfolio's cash balance (client cutover — catching up elapsed months)",
-				amount, order.Currency))
-	}
-}
-
-// canonicalAssetClassName resolves a holding's own label (e.g. "WAKALA",
-// however the preparer's source system spelled it) to the firm's actually
-// registered asset-class name (e.g. "Fixed Deposit") — reusing the same
-// heuristic matchAssetClass already applies to a guessed opening-balance
-// row. An order carrying the registered name, not a free-text label, is
-// what every other class-keyed lookup in the system expects: the desk's
-// own "push profit" action matches an order's AssetClass against the
-// registered class by exact name, and a raw CSV label that merely
-// contains the right keyword (isFixedDepositClass's own test) fails that
-// exact match even though it is unambiguously the same class. Falls back
-// to the raw label, unresolved, only if nothing in the universe matches —
-// never blocks promotion over a naming mismatch.
-func canonicalAssetClassName(raw string) string {
-	classes, err := ListAssetClasses(false)
-	if err != nil {
-		return raw
-	}
-	if class, ok := matchAssetClass(strings.ToLower(raw), classes); ok {
-		return class.Name
-	}
-	return raw
 }
 
 // promoteHoldingToOrder raises a live, already-approved order for a Wakala,
@@ -830,7 +765,7 @@ func promoteHoldingToOrder(actor *models.User, batch *models.ClientOnboardingBat
 	maturity, startDate := holding.MaturityDate, holding.StartDate
 	order := &models.Order{
 		ID: uuid.NewString(), PortfolioID: *batch.PortfolioID, InstrumentID: holding.HoldingID,
-		AssetClass: canonicalAssetClassName(holding.AssetClass), Side: "PLACE", Amount: holding.FaceAmount, Currency: holding.Currency,
+		AssetClass: orderAssetClassFor(holding.AssetClass), Side: "PLACE", Amount: holding.FaceAmount, Currency: holding.Currency,
 		PriceRate: holding.ProfitRate, PlacementDate: startDate, MaturityDate: maturity,
 		Counterparty: holding.Counterparty, Rationale: "Raised from client onboarding at cutover",
 		Status: OrderApproved, MakerID: actor.ID, CreatedAt: time.Now(),
@@ -936,25 +871,9 @@ func DeleteOnboardingBatch(actor *models.User, batchID string) error {
 		}
 	}
 	for _, holding := range batch.Holdings {
-		if holding.OrderID != nil {
-			var count int64
-			if err := DB.Model(&models.Order{}).Where("id = ?", *holding.OrderID).Count(&count).Error; err != nil {
-				return err
-			}
-			if count > 0 {
-				return Conflict(fmt.Sprintf(
-					"holding %q has already been raised as a live position; this batch can no longer be deleted", holding.HoldingID))
-			}
-		}
-		if holding.PropertyID != nil {
-			var count int64
-			if err := DB.Model(&models.Property{}).Where("id = ?", *holding.PropertyID).Count(&count).Error; err != nil {
-				return err
-			}
-			if count > 0 {
-				return Conflict(fmt.Sprintf(
-					"holding %q has already been raised as a live position; this batch can no longer be deleted", holding.HoldingID))
-			}
+		if holding.OrderID != nil || holding.PropertyID != nil {
+			return Conflict(fmt.Sprintf(
+				"holding %q has already been raised as a live position; this batch can no longer be deleted", holding.HoldingID))
 		}
 	}
 
@@ -976,6 +895,7 @@ func DeleteOnboardingBatch(actor *models.User, batchID string) error {
 	RecordAudit(actor, AuditModuleOnboarding, "Deleted a client onboarding batch", batch.ID, "")
 	return nil
 }
+
 
 // applyCutoverToPortfolio gives the batch's portfolio the opening position
 // the cutover just posted, so the portfolio's AUM and cash read right
@@ -1063,4 +983,13 @@ func applyCutoverToPortfolio(batch *models.ClientOnboardingBatch) error {
 	return DB.Model(&models.Portfolio{}).Where("id = ?", portfolio.ID).Updates(map[string]any{
 		"placement_amount": placement, "accrued_income": accruedIncome, "payables": owed,
 	}).Error
+}
+
+// isMonthEnd reports whether an ISO date is the last day of its month.
+func isMonthEnd(date string) bool {
+	parsed, err := time.Parse(dateLayout, normaliseDate(date))
+	if err != nil {
+		return true
+	}
+	return parsed.AddDate(0, 0, 1).Day() == 1
 }

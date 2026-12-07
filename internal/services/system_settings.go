@@ -31,6 +31,12 @@ import (
 const (
 	SettingMakerChecker  = "maker_checker_enabled"
 	SettingFiguresSource = "figures_source"
+	// SettingProfitAutoReceive decides whether the daily profit monitor also
+	// moves the cash in (accrue and receive, as it always has) or only
+	// accrues, leaving the receipt to be recorded when the custodian's money
+	// actually lands. Defaults to on, which is the behaviour before the two
+	// were separable.
+	SettingProfitAutoReceive = "profit_auto_receive"
 
 	FiguresSourceLegacy = "legacy"
 	FiguresSourceLedger = "ledger"
@@ -38,14 +44,16 @@ const (
 
 // settingDefaults is what a setting reads as before anyone has changed it.
 var settingDefaults = map[string]string{
-	SettingMakerChecker:  "false",
-	SettingFiguresSource: FiguresSourceLegacy,
+	SettingMakerChecker:      "false",
+	SettingFiguresSource:     FiguresSourceLegacy,
+	SettingProfitAutoReceive: "true",
 }
 
 // SystemSettings is the settings as the Administration page shows them.
 type SystemSettings struct {
 	MakerCheckerEnabled bool   `json:"maker_checker_enabled"`
 	FiguresSource       string `json:"figures_source"`
+	ProfitAutoReceive   bool   `json:"profit_auto_receive"`
 }
 
 // UpdateSystemSettingsInput changes whichever settings are given; a nil
@@ -53,6 +61,7 @@ type SystemSettings struct {
 type UpdateSystemSettingsInput struct {
 	MakerCheckerEnabled *bool   `json:"maker_checker_enabled"`
 	FiguresSource       *string `json:"figures_source"`
+	ProfitAutoReceive   *bool   `json:"profit_auto_receive"`
 }
 
 func settingValue(db *gorm.DB, key string) string {
@@ -79,6 +88,13 @@ func makerCheckerEnabledTx(db *gorm.DB) bool {
 	return err == nil && enabled
 }
 
+// ProfitAutoReceiveEnabled reports whether the monitor receives profit into
+// cash as well as accruing it.
+func ProfitAutoReceiveEnabled() bool {
+	enabled, err := strconv.ParseBool(settingValue(DB, SettingProfitAutoReceive))
+	return err != nil || enabled
+}
+
 // LedgerIsBookOfRecord reports whether AUM and cash are read from the ledger.
 func LedgerIsBookOfRecord() bool {
 	return settingValue(DB, SettingFiguresSource) == FiguresSourceLedger
@@ -89,6 +105,7 @@ func GetSystemSettings() SystemSettings {
 	return SystemSettings{
 		MakerCheckerEnabled: MakerCheckerEnabled(),
 		FiguresSource:       settingValue(DB, SettingFiguresSource),
+		ProfitAutoReceive:   ProfitAutoReceiveEnabled(),
 	}
 }
 
@@ -98,6 +115,9 @@ func UpdateSystemSettings(actor *models.User, input UpdateSystemSettingsInput) (
 	changes := map[string]string{}
 	if input.MakerCheckerEnabled != nil {
 		changes[SettingMakerChecker] = strconv.FormatBool(*input.MakerCheckerEnabled)
+	}
+	if input.ProfitAutoReceive != nil {
+		changes[SettingProfitAutoReceive] = strconv.FormatBool(*input.ProfitAutoReceive)
 	}
 	if input.FiguresSource != nil {
 		source := strings.ToLower(strings.TrimSpace(*input.FiguresSource))

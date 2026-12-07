@@ -217,6 +217,11 @@ type ProfitScheduleMonth struct {
 	// can never disagree about which month is next. Always false on a month
 	// that has not elapsed: nothing pushes ahead of what has actually run.
 	Pushed bool `json:"pushed"`
+	// True once this month's profit has been accrued — raised as income with
+	// its fees and tax payables — whether or not the cash has been received
+	// yet. A month is Pushed only if it is Accrued; the converse is the
+	// "accrued, awaiting receipt" state.
+	Accrued bool `json:"accrued"`
 }
 
 // FixedDepositProfitSchedule is one placement's whole term.
@@ -252,6 +257,9 @@ type FixedDepositProfitSchedule struct {
 	// this already; it is repeated here for a screen that wants the running
 	// figure without summing the months itself.
 	ProfitReceivedToDate float64 `json:"profit_received_to_date"`
+	// How far the profit has been accrued into the ledger — at or ahead of
+	// ProfitReceivedToDate.
+	ProfitAccruedToDate float64 `json:"profit_accrued_to_date"`
 }
 
 // ClientFixedDepositSchedule is every placement one client holds, each with
@@ -894,6 +902,8 @@ type scheduleOrderRow struct {
 	// cash, in its own currency — see postFixedDepositProfitReceived in
 	// orders.go, the one place that advances it.
 	ProfitReceivedToDate float64 `gorm:"column:profit_received_to_date"`
+	// How far the same profit has been accrued; see Order.ProfitAccruedToDate.
+	ProfitAccruedToDate float64 `gorm:"column:profit_accrued_to_date"`
 	// The mandate's own client-share override, where the portfolio carries
 	// one — see scheduleFor, which prefers this over the asset class's
 	// approved default.
@@ -918,7 +928,7 @@ func (row scheduleOrderRow) orderDetails() models.OrderDetails {
 
 const scheduleOrderSelect = "orders.id AS order_id, orders.instrument_id, orders.counterparty, " +
 	"orders.asset_class, orders.currency, orders.amount, orders.price_rate, orders.status, " +
-	"orders.placement_date, orders.maturity_date, orders.details, orders.profit_received_to_date, " +
+	"orders.placement_date, orders.maturity_date, orders.details, orders.profit_received_to_date, orders.profit_accrued_to_date, " +
 	"portfolios.id AS portfolio_id, portfolios.name AS portfolio_name, portfolios.client_id, " +
 	"COALESCE(NULLIF(portfolios.custodian, ''), 'Unassigned') AS custodian, " +
 	"portfolios.management_fee_client_share_pct"
@@ -978,6 +988,7 @@ func scheduleFor(row scheduleOrderRow, names map[string]string, rates map[string
 	rate := round2(row.PriceRate)
 	months := buildProfitMonths(row.Amount, rate, start, maturity, asOf, terms)
 	months = markPushedMonths(months, row.ProfitReceivedToDate)
+	months = markAccruedMonths(months, effectiveAccrued(row.ProfitAccruedToDate, row.ProfitReceivedToDate))
 	total, earned := summariseMonths(months, 1)
 
 	kesRate := 1.0
@@ -1011,6 +1022,7 @@ func scheduleFor(row scheduleOrderRow, names map[string]string, rates map[string
 		Total:                total,
 		EarnedToDate:         earned,
 		ProfitReceivedToDate: row.ProfitReceivedToDate,
+		ProfitAccruedToDate:  effectiveAccrued(row.ProfitAccruedToDate, row.ProfitReceivedToDate),
 	}, nil
 }
 
@@ -1147,7 +1159,7 @@ func fixedDepositProfitSchedule(scope scheduleScope, asOf string) (*ClientFixedD
 				entry = &ProfitScheduleMonth{
 					Period: month.Period, Label: month.Label,
 					Start: month.Start, End: month.End, Elapsed: month.Elapsed,
-					Pushed: true,
+					Pushed: true, Accrued: true,
 				}
 				combined[month.Period] = entry
 			}
@@ -1164,6 +1176,7 @@ func fixedDepositProfitSchedule(scope scheduleScope, asOf string) (*ClientFixedD
 			}
 			entry.Elapsed = entry.Elapsed && month.Elapsed
 			entry.Pushed = entry.Pushed && month.Pushed
+			entry.Accrued = entry.Accrued && month.Accrued
 			// Days on a combined row is the longest any one placement was
 			// held that month, not the sum: a client holding three deposits
 			// through January held them for January, not for ninety days.

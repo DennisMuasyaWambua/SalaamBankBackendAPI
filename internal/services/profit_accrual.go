@@ -57,9 +57,9 @@ type accrualLeg struct {
 	Detail string
 }
 
-// postAccrualLegs writes each leg as its own posted transaction, dated the
-// day the profit was earned rather than the day the desk got to it, so the
-// income lands in the period that actually earned it. Run inside the
+// postAccrualLegsOnly writes each leg as its own posted transaction, dated
+// the day the profit was earned rather than the day the desk got to it, so
+// the income lands in the period that actually earned it. Run inside the
 // caller's own transaction, so an accrual is never left half made.
 //
 // Every account is checked before anything posts: a chart missing one of the
@@ -69,7 +69,13 @@ type accrualLeg struct {
 // posted them, so a caller that has to be able to show where a figure came
 // from can record the link rather than leave the two to be matched up by
 // date and narration later.
-func postAccrualLegs(tx *gorm.DB, actorID int64, portfolioID, clientID, orderID, date, currency string,
+//
+// It books the legs and nothing else: it recognises income, raises the fee
+// and tax payables and credits the client's share, and moves no cash. The
+// custodian's fee is taken from custody cash when the profit is received
+// (settleCustodyFeesForMonths), not when it is accrued, so an accrual is
+// purely a statement of what is owed.
+func postAccrualLegsOnly(tx *gorm.DB, actorID int64, portfolioID, clientID, orderID, date, currency string,
 	legs []accrualLeg) ([]string, error) {
 
 	currency = strings.ToUpper(strings.TrimSpace(currency))
@@ -134,6 +140,75 @@ func postAccrualLegs(tx *gorm.DB, actorID int64, portfolioID, clientID, orderID,
 	}
 
 	return posted, nil
+}
+
+// settleCustodyFeeFromCash takes the custody fee out of the custody account
+// it is charged against, clearing the payable the accrual just raised.
+//
+// Accruing the fee alone only ever recognised it — debit the expense,
+// credit a payable — and left it sitting there, so the payable grew every
+// month and the cash account never showed a fee at all. The custodian does
+// not wait: it debits the account it holds, which is exactly how its own
+// statement reads it (see the fixture cash_statement_test.go is pinned
+// against, where every custody fee is money out). This is the "settled
+// separately" half the accrual's own comment always pointed at.
+//
+// It is posted as a journal rather than a FEE. TxnTypeFee means the
+// management fee charged to a client: it carries a −1 in fundsMovementSign
+// and reports sum it as the firm's own fee income. A custody fee paid out
+// to the custodian moves neither, and typing it as one would quietly
+// overstate fee income and understate the client-funds control by the same
+// amount. What it reads as on a statement is a labelling question, settled
+// in cashStatementCategory, not a reason to mistype the posting.
+func settleCustodyFeeFromCash(tx *gorm.DB, actorID int64, portfolioID, clientID, orderID,
+	date, currency string, fxRate, fee float64) error {
+
+	if round2(fee) <= 0 {
+		return nil
+	}
+
+	portfolio, err := GetPortfolio(portfolioID)
+	if err != nil {
+		return err
+	}
+	cashAccount, err := cashAccountFor(portfolio.Custodian, currency)
+	if err != nil {
+		return err
+	}
+	if err := requireAccount(cashAccount); err != nil {
+		return err
+	}
+	if err := requireAccount(AccCustodyFeePayable); err != nil {
+		return err
+	}
+
+	now := time.Now()
+	narration := fmt.Sprintf("Custody fee taken from %s", portfolio.Custodian)
+	txn := &models.Transaction{
+		ID:            uuid.NewString(),
+		Reference:     generateReference(models.TxnTypeJournal),
+		TxnType:       models.TxnTypeJournal,
+		TxnDate:       date,
+		PortfolioID:   &portfolioID,
+		ClientID:      &clientID,
+		OrderID:       &orderID,
+		Currency:      currency,
+		Amount:        round2(fee),
+		FXRate:        fxRate,
+		BaseAmount:    round2(fee * fxRate),
+		DebitAccount:  AccCustodyFeePayable,
+		CreditAccount: cashAccount,
+		Narration:     narration,
+		Status:        models.TxnPosted,
+		MakerID:       actorID,
+		CheckerID:     &actorID,
+		PostedAt:      &now,
+		CreatedAt:     now,
+	}
+	if err := tx.Create(txn).Error; err != nil {
+		return err
+	}
+	return writeJournalPair(tx, txn, narration)
 }
 
 // investmentIncomeAccount maps an asset class onto the income account its
@@ -275,7 +350,7 @@ func accrueScheduledProfit(tx *gorm.DB, actorID int64, order models.Order, clien
 					"profit again once a later period is open", date, locked))
 		}
 		legs := accrualLegsFor(order.AssetClass, month.ProfitScheduleFigures, label, month.Period, clientFundsCode)
-		if _, err := postAccrualLegs(tx, actorID, order.PortfolioID, clientID, order.ID,
+		if _, err := postAccrualLegsOnly(tx, actorID, order.PortfolioID, clientID, order.ID,
 			date, order.Currency, legs); err != nil {
 			return err
 		}
