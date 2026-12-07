@@ -608,6 +608,16 @@ type Portfolio struct {
 	// default standing, the same as before this field existed.
 	ManagementFeeClientSharePct *float64 `gorm:"type:decimal(5,2)" json:"management_fee_client_share_pct"`
 
+	// Whether the daily profit monitor is allowed to touch this portfolio's
+	// own placements at all — accrual and reception both, not just the
+	// accrue-vs-receive choice SettingProfitAutoReceive makes firm-wide. On
+	// by default, same as before this existed; a cutover just captured is
+	// the common reason to turn it off, so every placement it brought in
+	// can be stepped through by hand (Accrue, then Receive) instead of the
+	// monitor racing ahead of whoever is reviewing it. See
+	// AutoPushFixedDepositProfit.
+	AutoProfitEnabled bool `gorm:"not null;default:true" json:"auto_profit_enabled"`
+
 	// True once the currency can no longer move through a plain edit —
 	// either an allocation has been saved (its own lines are struck in that
 	// currency) or the client's own opening cash receipt has already

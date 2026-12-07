@@ -1366,11 +1366,23 @@ func systemActor() *models.User {
 // month, same as clicking the button that many times — rather than only
 // the single month a human would ordinarily push. Safe to run as often as
 // anyone likes: a placement with nothing newly elapsed costs nothing.
+//
+// Two ways to keep this off a placement: SettingProfitAutoPush is the
+// firm-wide switch, off for every placement everywhere; a portfolio's own
+// AutoProfitEnabled is the narrower one, off for just that portfolio's
+// placements — a cutover just captured being the usual reason, so whoever
+// is reviewing it can step each one through by hand (Accrue, then Receive)
+// without the monitor racing ahead of them. Both default to on.
 func AutoPushFixedDepositProfit(actor *models.User) (pushed int, byCurrency map[string]float64, err error) {
 	byCurrency = map[string]float64{}
+	if !ProfitAutoPushEnabled() {
+		return 0, byCurrency, nil
+	}
 	receive := ProfitAutoReceiveEnabled()
 	var orders []models.Order
-	if err = DB.Where("status = ? AND lower(asset_class) = lower(?)", OrderApproved, fixedDepositAssetClass).
+	if err = DB.Joins("JOIN portfolios ON portfolios.id = orders.portfolio_id").
+		Where("orders.status = ? AND lower(orders.asset_class) = lower(?) AND portfolios.auto_profit_enabled",
+			OrderApproved, fixedDepositAssetClass).
 		Find(&orders).Error; err != nil {
 		return 0, nil, err
 	}
@@ -1411,6 +1423,39 @@ func AutoPushFixedDepositProfit(actor *models.User) (pushed int, byCurrency map[
 		}
 	}
 	return pushed, byCurrency, nil
+}
+
+// SetPortfolioAutoProfit opts one portfolio in or out of the automatic
+// profit monitor — see Portfolio.AutoProfitEnabled. The usual moment to
+// turn it off is right after a cutover is captured against this portfolio,
+// so every placement it just brought in can be stepped through by hand
+// instead of the next scheduled run racing ahead of whoever is reviewing
+// it; turning it back on lets the monitor resume from wherever those
+// placements then stand, the same as any other placement.
+func SetPortfolioAutoProfit(actor *models.User, portfolioID string, enabled bool) (*models.Portfolio, error) {
+	portfolio, err := GetPortfolio(portfolioID)
+	if err != nil {
+		return nil, err
+	}
+	if portfolio.AutoProfitEnabled == enabled {
+		return portfolio, nil
+	}
+	if err := DB.Model(&models.Portfolio{}).Where("id = ?", portfolioID).
+		Update("auto_profit_enabled", enabled).Error; err != nil {
+		return nil, err
+	}
+	portfolio.AutoProfitEnabled = enabled
+
+	action := "Paused automatic profit accrual"
+	detail := "The daily monitor will no longer accrue or receive profit for this portfolio's placements " +
+		"until this is turned back on."
+	if enabled {
+		action = "Resumed automatic profit accrual"
+		detail = "The daily monitor will accrue (and, if that setting is also on, receive) this portfolio's " +
+			"placements again from wherever each one currently stands."
+	}
+	RecordAudit(actor, AuditModulePortfolios, action, portfolio.Name, detail)
+	return portfolio, nil
 }
 
 // StartFixedDepositProfitMonitor runs the automatic monthly profit push

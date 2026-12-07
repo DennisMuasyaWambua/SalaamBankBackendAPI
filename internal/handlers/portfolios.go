@@ -52,6 +52,32 @@ func UpdatePortfolioHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, portfolio)
 }
 
+// SetPortfolioAutoProfitHandler PATCH /api/portfolios/{portfolioID}/auto-profit
+// — opts this one portfolio in or out of the automatic daily profit monitor,
+// independent of the firm-wide switch on the Administration screen. The
+// usual reason to turn it off is right after a cutover, so its placements
+// can be stepped through by hand instead of the monitor racing ahead.
+func SetPortfolioAutoProfitHandler(w http.ResponseWriter, r *http.Request) {
+	actor, err := currentUser(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	var input struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := decode(r, &input); err != nil {
+		writeError(w, err)
+		return
+	}
+	portfolio, err := services.SetPortfolioAutoProfit(actor, chi.URLParam(r, "portfolioID"), input.Enabled)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, portfolio)
+}
+
 // DeletePortfolioHandler DELETE /api/portfolios/{portfolioID} — only one that
 // carries no order, no posting and no balance; anything with a record is
 // closed instead.

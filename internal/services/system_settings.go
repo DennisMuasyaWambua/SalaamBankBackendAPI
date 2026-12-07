@@ -37,6 +37,14 @@ const (
 	// actually lands. Defaults to on, which is the behaviour before the two
 	// were separable.
 	SettingProfitAutoReceive = "profit_auto_receive"
+	// SettingProfitAutoPush is the monitor's own master switch — off skips
+	// every placement entirely, accrual included, regardless of
+	// SettingProfitAutoReceive or any one portfolio's own
+	// Portfolio.AutoProfitEnabled. Defaults to on. Turned off firm-wide to
+	// step every placement through by hand (see AutoPushFixedDepositProfit);
+	// a single portfolio just cut over is the narrower version of the same
+	// need, and uses its own flag instead of this one.
+	SettingProfitAutoPush = "profit_auto_push_enabled"
 
 	FiguresSourceLegacy = "legacy"
 	FiguresSourceLedger = "ledger"
@@ -47,6 +55,7 @@ var settingDefaults = map[string]string{
 	SettingMakerChecker:      "false",
 	SettingFiguresSource:     FiguresSourceLegacy,
 	SettingProfitAutoReceive: "true",
+	SettingProfitAutoPush:    "true",
 }
 
 // SystemSettings is the settings as the Administration page shows them.
@@ -54,6 +63,7 @@ type SystemSettings struct {
 	MakerCheckerEnabled bool   `json:"maker_checker_enabled"`
 	FiguresSource       string `json:"figures_source"`
 	ProfitAutoReceive   bool   `json:"profit_auto_receive"`
+	ProfitAutoPush      bool   `json:"profit_auto_push_enabled"`
 }
 
 // UpdateSystemSettingsInput changes whichever settings are given; a nil
@@ -62,6 +72,7 @@ type UpdateSystemSettingsInput struct {
 	MakerCheckerEnabled *bool   `json:"maker_checker_enabled"`
 	FiguresSource       *string `json:"figures_source"`
 	ProfitAutoReceive   *bool   `json:"profit_auto_receive"`
+	ProfitAutoPush      *bool   `json:"profit_auto_push_enabled"`
 }
 
 func settingValue(db *gorm.DB, key string) string {
@@ -95,6 +106,14 @@ func ProfitAutoReceiveEnabled() bool {
 	return err != nil || enabled
 }
 
+// ProfitAutoPushEnabled reports whether the monitor runs at all. Off leaves
+// every placement exactly where it stands until accrued or received by
+// hand — see AutoPushFixedDepositProfit.
+func ProfitAutoPushEnabled() bool {
+	enabled, err := strconv.ParseBool(settingValue(DB, SettingProfitAutoPush))
+	return err != nil || enabled
+}
+
 // LedgerIsBookOfRecord reports whether AUM and cash are read from the ledger.
 func LedgerIsBookOfRecord() bool {
 	return settingValue(DB, SettingFiguresSource) == FiguresSourceLedger
@@ -106,6 +125,7 @@ func GetSystemSettings() SystemSettings {
 		MakerCheckerEnabled: MakerCheckerEnabled(),
 		FiguresSource:       settingValue(DB, SettingFiguresSource),
 		ProfitAutoReceive:   ProfitAutoReceiveEnabled(),
+		ProfitAutoPush:      ProfitAutoPushEnabled(),
 	}
 }
 
@@ -118,6 +138,9 @@ func UpdateSystemSettings(actor *models.User, input UpdateSystemSettingsInput) (
 	}
 	if input.ProfitAutoReceive != nil {
 		changes[SettingProfitAutoReceive] = strconv.FormatBool(*input.ProfitAutoReceive)
+	}
+	if input.ProfitAutoPush != nil {
+		changes[SettingProfitAutoPush] = strconv.FormatBool(*input.ProfitAutoPush)
 	}
 	if input.FiguresSource != nil {
 		source := strings.ToLower(strings.TrimSpace(*input.FiguresSource))
