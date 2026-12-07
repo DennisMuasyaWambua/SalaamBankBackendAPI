@@ -2,6 +2,7 @@ package services
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -236,6 +237,12 @@ func CreateBill(actor *models.User, input CreateBillInput) (*models.Bill, error)
 		return nil, err
 	}
 
+	currency := currencyOrBase(input.Currency)
+	amount := round2(input.Amount)
+	if err := rejectDuplicateBill(actor.ID, supplier, expense, currency, issue, amount); err != nil {
+		return nil, err
+	}
+
 	bill := models.Bill{
 		ID:             uuid.NewString(),
 		Number:         billingNumber(input.Number, "BILL"),
@@ -244,8 +251,8 @@ func CreateBill(actor *models.User, input CreateBillInput) (*models.Bill, error)
 		IssueDate:      issue,
 		DueDate:        due,
 		ExpenseAccount: expense,
-		Currency:       currencyOrBase(input.Currency),
-		Amount:         round2(input.Amount),
+		Currency:       currency,
+		Amount:         amount,
 		Paid:           0,
 		Status:         models.BillingOpen,
 		Description:    strings.TrimSpace(input.Description),
@@ -271,6 +278,40 @@ func CreateBill(actor *models.User, input CreateBillInput) (*models.Bill, error)
 	RecordAudit(actor, AuditModuleAccounting, "Entered bill", bill.Number,
 		supplier+" "+bill.Currency+" "+plainAmount(bill.Amount))
 	return &bill, nil
+}
+
+// duplicateBillWindow is how long a repeat of the same bill, from the same
+// preparer, reads as a double submission rather than a second genuine bill —
+// a double-click or a frontend retry on a slow response lands within
+// seconds; a supplier's own second invoice for the same amount practically
+// never does. Short enough that a preparer who really does mean to enter two
+// identical bills just waits it out rather than needing an override.
+const duplicateBillWindow = 2 * time.Minute
+
+// rejectDuplicateBill refuses a bill that only auto-numbering would have let
+// through twice. billingNumber's own auto-generated number is unique to the
+// second, so two submissions of the same blank-numbered bill more than a
+// second apart — the common case for a double-click or a retried request —
+// each get a different number, sail past Bill.Number's unique index, and
+// each post their own Dr expense / Cr payables leg: a genuine double
+// posting, not merely a duplicate row. This catches that by refusing a
+// second bill with the same supplier, expense account, currency and amount
+// from the same preparer within duplicateBillWindow, regardless of what
+// number either carries.
+func rejectDuplicateBill(preparerID int64, supplier, expenseAccount, currency, issueDate string, amount float64) error {
+	var count int64
+	if err := DB.Model(&models.Bill{}).
+		Where("created_by = ? AND supplier = ? AND expense_account = ? AND currency = ? AND issue_date = ? AND amount = ? AND created_at > ?",
+			preparerID, supplier, expenseAccount, currency, issueDate, amount, time.Now().Add(-duplicateBillWindow)).
+		Count(&count).Error; err != nil {
+		return err
+	}
+	if count > 0 {
+		return Conflict(fmt.Sprintf(
+			"A bill for %s — %s %s, dated %s — was just entered; wait a couple of minutes if this is really a second, separate bill",
+			supplier, currency, plainAmount(amount), issueDate))
+	}
+	return nil
 }
 
 // PayBill clears part or all of a payable out of cash: Dr Payables, Cr Cash.
