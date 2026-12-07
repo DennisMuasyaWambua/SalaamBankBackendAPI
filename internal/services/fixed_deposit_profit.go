@@ -133,6 +133,39 @@ const (
 	detailRateChanges = "rate_changes"
 )
 
+// profitMathDetailKeys are the detail fields that feed the schedule's own
+// gross/expense/split arithmetic for a fixed deposit or sukuk — unlike the
+// rest of an order's detail fields (a label, a reference, a convention
+// name), these are struck into every ledger row ever posted against the
+// order exactly as price_rate is. They are read fresh off the order on
+// every schedule recompute, past months included, so editing one after
+// anything has posted silently moves what every already-posted month
+// *should* read without moving what was actually posted — exactly the
+// disagreement a dated rate or split change exists to avoid for the rate
+// and the split. See fixedDepositDetailsLocked.
+var profitMathDetailKeys = []string{
+	detailWithholdingTaxPct, detailFinalWithholdingTaxPct,
+	detailCustodyFeePct, detailCustodyFeeBasis,
+	detailClientSharePct, detailDayCount,
+}
+
+// fixedDepositDetailsLocked reports whether an edit would move one of a
+// fixed deposit's or sukuk's own profit-math detail fields — see
+// profitMathDetailKeys. Asset classes other than those two never use these
+// keys, so their own detail fields are free to move as orderFinancialTermsChanged
+// already allows once anything has posted.
+func fixedDepositDetailsLocked(assetClass string, before, after models.OrderDetails) bool {
+	if !isFixedDepositClass(assetClass) && !isSukukClass(assetClass) {
+		return false
+	}
+	for _, key := range profitMathDetailKeys {
+		if before[key] != after[key] {
+			return true
+		}
+	}
+	return false
+}
+
 // ProfitScheduleTerms are the rates one schedule was worked out under, and
 // travel with it so a screen never has to assume which ones were applied.
 type ProfitScheduleTerms struct {

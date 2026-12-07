@@ -653,12 +653,16 @@ type updatedOrderTerms struct {
 // date it was placed on — can no longer move: a posting already in the
 // ledger was struck from those figures, and changing them out from under
 // that posting is exactly the history-rewriting this system otherwise
-// refuses. Everything else — the instrument's own label, who it is placed
-// with, when it falls due, the rationale on file, the class's own detail
-// fields — is never struck into a ledger row, so correcting a typo in any
-// of them is unaffected by whether money has moved. A dated rate or split
-// change corrects the rate or the split *going forward* instead, without
-// that risk.
+// refuses. The same freeze catches a fixed deposit's or sukuk's own
+// withholding tax, custody fee, client share and day-count detail fields —
+// see fixedDepositDetailsLocked — since those are struck into every ledger
+// row just as surely as the rate is, even though they live in Details
+// rather than their own column. Everything else — the instrument's own
+// label, who it is placed with, when it falls due, the rationale on file,
+// every other class's own detail fields — is never struck into a ledger
+// row, so correcting a typo in any of them is unaffected by whether money
+// has moved. A dated rate or split change corrects the rate or the split
+// *going forward* instead, without that risk.
 //
 // Allowed on a liquidated placement too, for the same reason: liquidation
 // always has postings against it, so orderTermsLocked already freezes its
@@ -747,6 +751,13 @@ func UpdateOrder(actor *models.User, orderID string, input UpdateOrderInput) (*m
 				"currency, rate, placement date, ledger account and portfolio can no longer move. The " +
 				"instrument label, counterparty, maturity date, rationale and the class's own detail fields " +
 				"can still be corrected — leave the rest as it stood, or use a dated rate or split change for the rate.")
+		}
+		if fixedDepositDetailsLocked(order.AssetClass, order.Details, details) {
+			return nil, Conflict("This placement has money posted against it in the ledger, so its withholding " +
+				"tax, custody fee, client share and day-count terms can no longer move — the schedule would " +
+				"recompute every past month at the new figure without the ledger ever catching up to it. Use a " +
+				"dated split change to move the split going forward, or raise a correction with Finance if the " +
+				"figure was wrong from the start.")
 		}
 	}
 

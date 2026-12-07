@@ -1,6 +1,7 @@
 package services
 
 import (
+	"maps"
 	"testing"
 
 	"fundmanagementbackend/internal/models"
@@ -109,5 +110,61 @@ func TestOrderFinancialTermsChangedCatchesEachLockedField(t *testing.T) {
 		if !orderFinancialTermsChanged(base, check.edit(baseline)) {
 			t.Errorf("changing only the %s was not caught", check.name)
 		}
+	}
+}
+
+// A fixed deposit's or sukuk's own withholding tax, custody fee, client
+// share and day-count fields feed the schedule's own arithmetic exactly as
+// price_rate does — editing one of them once anything has posted silently
+// moves what every already-posted month *should* read without moving what
+// was actually posted, the same disagreement this whole file's checks exist
+// to prevent for the rate. This is the regression test for exactly that:
+// ODR000037 had its client_share_pct moved from 80 to 70 after five months
+// were already posted at 80/20, and nothing caught it.
+func TestFixedDepositDetailsLockedCatchesEachProfitMathField(t *testing.T) {
+	base := models.OrderDetails{
+		"withholding_tax_pct": "15", "final_withholding_tax_pct": "15",
+		"custody_fee_pct": "0.1", "custody_fee_basis": "Principal (% p.a.)",
+		"client_share_pct": "80", "day_count": "End – start (As specified)",
+	}
+	cases := []struct {
+		key, newValue string
+	}{
+		{"withholding_tax_pct", "20"},
+		{"final_withholding_tax_pct", "20"},
+		{"custody_fee_pct", "0.2"},
+		{"custody_fee_basis", "Gross profit (% of profit)"},
+		{"client_share_pct", "70"},
+		{"day_count", "Actual/365"},
+	}
+	for _, class := range []string{"Fixed Deposit", "Sukuk"} {
+		for _, check := range cases {
+			after := models.OrderDetails{}
+			maps.Copy(after, base)
+			after[check.key] = check.newValue
+			if !fixedDepositDetailsLocked(class, base, after) {
+				t.Errorf("%s: changing only %s was not caught", class, check.key)
+			}
+		}
+	}
+}
+
+// A descriptive field this check does not cover — the bank name, say —
+// moves freely even once posted, same as everywhere else in this file.
+func TestFixedDepositDetailsLockedIgnoresOtherFields(t *testing.T) {
+	before := models.OrderDetails{"bank": "Absa Bank Kenya", "client_share_pct": "70"}
+	after := models.OrderDetails{"bank": "Equity Bank", "client_share_pct": "70"}
+	if fixedDepositDetailsLocked("Fixed Deposit", before, after) {
+		t.Error("a descriptive field with no bearing on the schedule's own math was caught")
+	}
+}
+
+// Private Financing does not use these keys at all, so it is never locked
+// by this check regardless of what moves in its own Details.
+func TestFixedDepositDetailsLockedIgnoresOtherAssetClasses(t *testing.T) {
+	before := models.OrderDetails{"client_share_pct": "80"}
+	after := models.OrderDetails{"client_share_pct": "70"}
+	if fixedDepositDetailsLocked("Private Financing", before, after) {
+		t.Error("an asset class that never reads these keys was locked by them")
 	}
 }
