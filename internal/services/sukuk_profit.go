@@ -379,7 +379,7 @@ func pushSukukCoupon(tx *gorm.DB, actor *models.User, order models.Order, client
 	if err := receiptAccrual(tx, actor.ID, order, clientID, selection.Months, asOf, strict); err != nil {
 		return 0, err
 	}
-	if err := settleCustodyFeesForMonths(tx, actor, order, clientID, selection.Months); err != nil {
+	if _, err := settleCustodyFeesForMonths(tx, actor, order, clientID, selection.Months); err != nil {
 		return 0, err
 	}
 	if err := recordProfitReceivedJournal(tx, actor.ID, order.PortfolioID, clientID, order.ID,

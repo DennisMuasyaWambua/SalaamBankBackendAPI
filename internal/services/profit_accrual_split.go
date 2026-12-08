@@ -315,20 +315,25 @@ func accrueOneMonthFixedDepositProfit(tx *gorm.DB, actor *models.User, order mod
 	return round2(next.Months[0].AmountReceivable), nil
 }
 
-// settleCustodyFeesForMonths takes each received month's custody fee out of
+// settleCustodyFeesForMonths takes each named month's custody fee out of
 // custody cash — Dr Custody Fee Payable, Cr custody cash — dated the month it
-// was charged for. The accrual raised the payable; the custodian debits its
-// account when the profit arrives, so this is part of receiving, not accruing.
+// was charged for. The accrual raised the payable; this is the cash actually
+// leaving to pay the custodian, which is its own decision — see
+// SettleOutstandingCustodyFees, the only caller that still settles a fixed
+// deposit's own custody fee this way.
 //
-// A month whose fee has already been settled is skipped, so a month accrued
-// and settled under the older, accrue-time behaviour is never taken twice.
+// A month whose fee has already been settled is skipped, so asking twice, or
+// naming a month more than once, never takes the same fee out twice. Returns
+// what it actually settled, in the order's own currency — less than the
+// months' own total wherever some of them were already clear.
 func settleCustodyFeesForMonths(tx *gorm.DB, actor *models.User, order models.Order, clientID string,
-	months []ProfitScheduleMonth) error {
+	months []ProfitScheduleMonth) (float64, error) {
 
 	currency := strings.ToUpper(strings.TrimSpace(order.Currency))
 	if currency == "" {
 		currency = baseCurrency
 	}
+	var settledTotal float64
 	for _, month := range months {
 		fee := round2(month.CustodyFee)
 		date := strings.TrimSpace(month.End)
@@ -340,7 +345,7 @@ func settleCustodyFeesForMonths(tx *gorm.DB, actor *models.User, order models.Or
 			Where("order_id = ? AND txn_date = ? AND debit_account = ? AND narration LIKE ? AND status = ?",
 				order.ID, date, AccCustodyFeePayable, "Custody fee taken from%", models.TxnPosted).
 			Count(&settled).Error; err != nil {
-			return err
+			return settledTotal, err
 		}
 		if settled > 0 {
 			continue
@@ -349,21 +354,89 @@ func settleCustodyFeesForMonths(tx *gorm.DB, actor *models.User, order models.Or
 		if currency != baseCurrency {
 			rate, err := holdingExchangeRate(currency, date)
 			if err != nil {
-				return err
+				return settledTotal, err
 			}
 			fxRate = rate
 		}
 		if err := settleCustodyFeeFromCash(tx, actor.ID, order.PortfolioID, clientID, order.ID,
 			date, currency, fxRate, fee); err != nil {
-			return err
+			return settledTotal, err
 		}
 		// The fee leaves custody cash, so it leaves the portfolio's cash too —
 		// otherwise the placement book keeps cash the ledger no longer has and
 		// the cash reconciliation breaks by exactly the fees taken.
 		if err := reversePortfolioCashCredit(tx, actor, order.PortfolioID, fee, currency,
 			"custody fee taken from custody cash for "+date); err != nil {
-			return err
+			return settledTotal, err
 		}
+		settledTotal = round2(settledTotal + fee)
 	}
-	return nil
+	return settledTotal, nil
+}
+
+// SettleOutstandingCustodyFees takes every fixed-deposit placement's own
+// elapsed custody fee out of its custody cash, wherever the custodian has not
+// already been paid for it — the manual half of what a profit receipt used to
+// settle automatically (see pushFixedDepositProfit). Triggered from the
+// Payables screen's own Settle action, not from receiving profit, so a
+// custody fee sits on Custody Fee Payable (2330) for as long as the desk
+// leaves it there, the same as the final withholding tax and SIBK's own
+// share already do.
+//
+// Safe to call as often as asked: a month already settled is skipped (see
+// settleCustodyFeesForMonths), so running this twice in a row clears nothing
+// the second time. Private Financing and Sukuk still settle their own custody
+// fee at receipt — unchanged, and out of scope here.
+func SettleOutstandingCustodyFees(actor *models.User) (float64, error) {
+	var orders []models.Order
+	if err := DB.Where("status = ?", OrderApproved).Find(&orders).Error; err != nil {
+		return 0, err
+	}
+
+	asOf := time.Now().UTC().Format(dateLayout)
+	var total float64
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		for _, order := range orders {
+			if investmentAccount(order.AssetClass) != AccFixedDeposits {
+				continue
+			}
+			if order.PlacementDate == nil || order.MaturityDate == nil {
+				continue
+			}
+			schedule, err := FixedDepositProfitScheduleFor(order.ID, asOf)
+			if err != nil {
+				// A placement with nothing a schedule can be built from (no
+				// usable dates, no principal) has no custody fee to settle
+				// either — skipped rather than failing every other order's
+				// settlement over one bad row.
+				continue
+			}
+			// Only a month the accrual cursor has actually reached has ever
+			// raised the payable this settles — Elapsed alone just means the
+			// calendar has passed it, which a month sitting unaccrued (no one
+			// has pushed Receive for it yet, and the monitor has not either)
+			// still does. Settling an unaccrued month would debit Custody Fee
+			// Payable for a credit that was never posted, driving the account
+			// into a balance that reads as negative rather than merely clear.
+			var toSettle []ProfitScheduleMonth
+			for _, month := range schedule.Months {
+				if month.Accrued && round2(month.CustodyFee) > 0 {
+					toSettle = append(toSettle, month)
+				}
+			}
+			if len(toSettle) == 0 {
+				continue
+			}
+			settled, err := settleCustodyFeesForMonths(tx, actor, order, schedule.ClientID, toSettle)
+			if err != nil {
+				return err
+			}
+			total = round2(total + settled)
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return total, nil
 }

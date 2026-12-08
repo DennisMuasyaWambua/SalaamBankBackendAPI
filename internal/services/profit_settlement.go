@@ -98,12 +98,15 @@ func SettlePayables(actor *models.User, input SettlePayablesInput) ([]*models.Tr
 		return nil, err
 	}
 
+	// Custody fee is settled separately, below: it is cleared per fixed
+	// deposit, out of that placement's own custody cash, not a single
+	// anonymous posting against whichever cash account the desk names here —
+	// see SettleOutstandingCustodyFees.
 	legs := []struct {
 		code   string
 		amount float64
 		label  string
 	}{
-		{AccCustodyFeePayable, round2(input.CustodyFee), "custody fee"},
 		{AccFinalWHTPayable, round2(input.FinalWHT), "final withholding tax"},
 		{AccFeePayableSIBK, round2(input.SIBKShare), "SIBK's own management fee"},
 	}
@@ -151,12 +154,30 @@ func SettlePayables(actor *models.User, input SettlePayablesInput) ([]*models.Tr
 	if err != nil {
 		return nil, err
 	}
-	if len(posted) == 0 {
+
+	// Asking to settle the custody fee settles whatever is actually
+	// outstanding, fixed deposit by fixed deposit, out of each one's own
+	// custody cash — not the figure typed here, which is only ever a
+	// snapshot of OutstandingPayables taken when the screen loaded and may
+	// already be stale by the time Settle is clicked.
+	var custodySettled float64
+	if round2(input.CustodyFee) > 0 {
+		custodySettled, err = SettleOutstandingCustodyFees(actor)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	if len(posted) == 0 && custodySettled <= 0 {
 		return nil, BadRequest("Give at least one payable a positive amount to settle")
 	}
 
-	total := round2(input.CustodyFee + input.FinalWHT + input.SIBKShare)
-	RecordAudit(actor, AuditModuleAccounting, "Settled profit-share payables", posted[0].ID,
+	total := round2(custodySettled + input.FinalWHT + input.SIBKShare)
+	auditSubject := "no reference"
+	if len(posted) > 0 {
+		auditSubject = posted[0].ID
+	}
+	RecordAudit(actor, AuditModuleAccounting, "Settled profit-share payables", auditSubject,
 		plainAmount(total)+" cleared out of "+cash)
 	return posted, nil
 }

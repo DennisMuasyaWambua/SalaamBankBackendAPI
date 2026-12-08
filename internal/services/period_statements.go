@@ -1350,10 +1350,28 @@ func BuildDrilldown(filters DrilldownFilters) (*Drilldown, error) {
 	}
 
 	orderIDs := []string{}
-	for _, transaction := range transactions {
-		if transaction.OrderID != nil && strings.TrimSpace(*transaction.OrderID) != "" {
-			orderIDs = append(orderIDs, strings.TrimSpace(*transaction.OrderID))
+	seenOrderID := map[string]bool{}
+	addOrderID := func(id *string) {
+		if id == nil {
+			return
 		}
+		trimmed := strings.TrimSpace(*id)
+		if trimmed == "" || seenOrderID[trimmed] {
+			return
+		}
+		seenOrderID[trimmed] = true
+		orderIDs = append(orderIDs, trimmed)
+	}
+	for _, transaction := range transactions {
+		addOrderID(transaction.OrderID)
+	}
+	// A multi-line journal — a client-cutover batch raising several holdings
+	// under one transaction, say — carries no single order of its own at the
+	// transaction's own level; each line's own OrderID, where posting set
+	// one, is what actually names which placement that line belongs to. See
+	// writeJournalLines, which already writes it onto every entry.
+	for _, entry := range entries {
+		addOrderID(entry.OrderID)
 	}
 	labels, err := orderLabelLookup(orderIDs)
 	if err != nil {
@@ -1407,7 +1425,14 @@ func BuildDrilldown(filters DrilldownFilters) (*Drilldown, error) {
 		if transaction.PortfolioID != nil {
 			portfolioID = strings.TrimSpace(*transaction.PortfolioID)
 		}
-		if transaction.OrderID != nil {
+		// The line's own placement, where posting named one, stands over the
+		// transaction's — a multi-line journal has no one order of its own at
+		// the header, only each line's. Falls back to the header's, which is
+		// the only placement a transaction captured before per-line
+		// dimensions existed has ever carried.
+		if entry.OrderID != nil && strings.TrimSpace(*entry.OrderID) != "" {
+			orderID = strings.TrimSpace(*entry.OrderID)
+		} else if transaction.OrderID != nil {
 			orderID = strings.TrimSpace(*transaction.OrderID)
 		}
 
@@ -1437,6 +1462,19 @@ func BuildDrilldown(filters DrilldownFilters) (*Drilldown, error) {
 			signed = -amount
 		}
 		label := labels[orderID]
+		// A line's own InvestmentRef — the holding_id a client-cutover batch
+		// raised it against — is what names the placement where no real
+		// order was ever resolved: a cutover line's own OrderID is never set
+		// (see SubmitOnboardingBatch), only its InvestmentRef, because the
+		// holding it names may not have been raised as a live order at all.
+		// Carried through as the order number a reader sees, so several
+		// lines against the same control account still read as several
+		// different placements rather than one unexplained repeat.
+		if label.OrderNumber == "" {
+			if ref := strings.TrimSpace(entry.InvestmentRef); ref != "" {
+				label.OrderNumber = ref
+			}
+		}
 
 		// The other half of the pair this leg belongs to. Every posting is
 		// written as one debit against one credit (see writeJournalPair), so

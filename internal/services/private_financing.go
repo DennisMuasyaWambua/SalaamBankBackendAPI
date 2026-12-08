@@ -1159,7 +1159,7 @@ func collectRepayments(tx *gorm.DB, actor *models.User, order models.Order, clie
 		if len(repayments) == 1 {
 			narration = fmt.Sprintf("Profit collected on %s for %s", label, repayments[0].Period)
 		}
-		if err := settleCustodyFeesForMonths(tx, actor, order, clientID, months); err != nil {
+		if _, err := settleCustodyFeesForMonths(tx, actor, order, clientID, months); err != nil {
 			return 0, 0, err
 		}
 		if err := recordProfitReceivedJournal(tx, actor.ID, order.PortfolioID, clientID, order.ID,

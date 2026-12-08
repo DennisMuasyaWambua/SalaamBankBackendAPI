@@ -1174,9 +1174,12 @@ func pushFixedDepositProfit(tx *gorm.DB, actor *models.User, order models.Order,
 	if err := receiptAccrual(tx, actor.ID, order, schedule.ClientID, selection.Months, asOf, strict); err != nil {
 		return 0, err
 	}
-	if err := settleCustodyFeesForMonths(tx, actor, order, schedule.ClientID, selection.Months); err != nil {
-		return 0, err
-	}
+	// The custody fee stays on Custody Fee Payable (2330) until someone
+	// settles it from the Payables screen — see SettleOutstandingCustodyFees
+	// — rather than being taken out of custody cash the moment profit is
+	// received. Receiving a month's profit and paying the custodian its own
+	// fee out of it are now two separate decisions, the same way the final
+	// withholding tax and SIBK's own share already are.
 	if err := recordProfitReceivedJournal(tx, actor.ID, order.PortfolioID, schedule.ClientID, order.ID,
 		asOf.Format(dateLayout), delta, schedule.Currency, narration); err != nil {
 		return 0, err
