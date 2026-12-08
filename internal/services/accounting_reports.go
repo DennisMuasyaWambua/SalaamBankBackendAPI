@@ -8,6 +8,7 @@ import (
 	"math"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -548,6 +549,11 @@ func BuildInvestmentAccounting(assetClass string) ([]InvestmentAccountingRow, er
 		return nil, err
 	}
 
+	portfolioSharePct, err := portfolioClientSharePctLookup()
+	if err != nil {
+		return nil, err
+	}
+
 	profitReceived, investmentPosted, err := postingsByOrder()
 	if err != nil {
 		return nil, err
@@ -584,7 +590,7 @@ func BuildInvestmentAccounting(assetClass string) ([]InvestmentAccountingRow, er
 			row.MaturityDate = normaliseDate(*order.MaturityDate)
 		}
 
-		row.AccruedProfit, row.AccrualBasis = accrueProfit(order)
+		row.AccruedProfit, row.AccrualBasis = accrueProfit(order, portfolioSharePct[order.PortfolioID])
 		row.Outstanding = round2(row.AccruedProfit - row.ProfitReceived)
 
 		row.AccountingStatus = "Pending post"
@@ -602,7 +608,7 @@ func BuildInvestmentAccounting(assetClass string) ([]InvestmentAccountingRow, er
 // actually run, stopping at maturity so a matured placement does not keep
 // accruing. It returns zero and the reason wherever an accrual would be
 // meaningless — a figure that merely looks calculated is worse than none.
-func accrueProfit(order models.Order) (float64, string) {
+func accrueProfit(order models.Order, portfolioSharePct *float64) (float64, string) {
 	if !rateBearing(order.AssetClass) {
 		return 0, "Not accrued — this class carries no profit rate to accrue"
 	}
@@ -633,8 +639,49 @@ func accrueProfit(order models.Order) (float64, string) {
 		return 0, "Not accrued — the placement has not started"
 	}
 
-	return round2(order.Amount * (order.PriceRate / 100) * (days / 365)),
-		"Actual/365 on the placement rate, from the trade date"
+	gross := order.Amount * (order.PriceRate / 100) * (days / 365)
+
+	// A fixed deposit's accrual is the client's own entitled share, not the
+	// placement's whole return — the same split the profit schedule posts
+	// against the ledger (see scheduleFor in fixed_deposit_profit.go), so this
+	// screen never shows a figure the client funds ledger could not back. The
+	// asset class's own approved default stands unless the portfolio carries
+	// its own mandate split, and a flat override on the order itself, where
+	// one is set, wins over both.
+	if investmentAccount(order.AssetClass) == AccFixedDeposits {
+		sharePct := DefaultClientSharePct
+		if configured := configuredClientSharePctFor(order.AssetClass, order.PlacementDate); configured != nil {
+			sharePct = *configured
+		}
+		if portfolioSharePct != nil {
+			sharePct = *portfolioSharePct
+		}
+		if raw := strings.TrimSpace(order.Details[detailClientSharePct]); raw != "" {
+			if value, err := strconv.ParseFloat(strings.TrimSuffix(raw, "%"), 64); err == nil && value >= 0 && value <= 100 {
+				sharePct = value
+			}
+		}
+		return round2(gross * sharePct / 100),
+			"Actual/365 on the placement rate, from the trade date, at the client's " + formatPct(sharePct) + "% share"
+	}
+
+	return round2(gross), "Actual/365 on the placement rate, from the trade date"
+}
+
+// portfolioClientSharePctLookup maps each portfolio to its own fixed-deposit
+// client-share override, where it carries one — see
+// Portfolio.ManagementFeeClientSharePct. A portfolio absent from the map, or
+// mapped to nil, defers to the asset class's own approved default.
+func portfolioClientSharePctLookup() (map[string]*float64, error) {
+	var portfolios []models.Portfolio
+	if err := DB.Find(&portfolios).Error; err != nil {
+		return nil, err
+	}
+	pct := make(map[string]*float64, len(portfolios))
+	for _, portfolio := range portfolios {
+		pct[portfolio.ID] = portfolio.ManagementFeeClientSharePct
+	}
+	return pct, nil
 }
 
 // midnight drops the time of day so an accrual counts whole days.

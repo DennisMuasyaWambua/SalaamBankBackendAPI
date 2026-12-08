@@ -97,7 +97,7 @@ func TestSukukOrderAccruesOnItsCouponRate(t *testing.T) {
 		Status:     OrderApproved,
 		CreatedAt:  tradeDate,
 	}
-	accrued, basis := accrueProfit(order)
+	accrued, basis := accrueProfit(order, nil)
 	// One full year at 10% on 1,000,000 — the coupon rate was read and used.
 	if accrued != 100000 {
 		t.Errorf("accrued = %v, want 100000 (coupon rate was not applied); basis: %s", accrued, basis)
